@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cassert>
+#include <cstdio>
 
 using mt::mt7925::nic_capability_reply;
 using mt::mt7925::NicReplyKind;
@@ -56,4 +57,19 @@ int main() {
     assert(nic_capability_reply(std::span(data).first(size), seq).kind == NicReplyKind::malformed);
   data[32] = 12; // Header only, no capability count.
   assert(nic_capability_reply(data, seq).kind == NicReplyKind::malformed);
+
+  using namespace mt::mt7925;
+  int64_t rc = kStaTimeout;
+  ack[44] = mt::kMcuUniStaRecUpdate;
+  assert(uni_command_result(ack, seq, ack[44], rc) && rc == kStaMalformed);
+  ack[32] = 20;
+  assert(uni_command_result(ack, seq, ack[44], rc) && rc == 0x80000004);
+  ack[48] = ack[51] = 0;
+  assert(uni_command_result(ack, seq, ack[44], rc) && rc == 0);
+  rc = kStaTimeout;
+  assert(!uni_command_result(ack, seq + 1, ack[44], rc) && rc == kStaTimeout);
+  assert(!uni_command_result(ack, seq, kChipConfig, rc) && rc == kStaTimeout);
+  ack[38] = 4;
+  assert(!uni_command_result(ack, seq, ack[44], rc) && rc == kStaTimeout);
+  std::puts("PASS: MT7925 NIC capability and STA command results");
 }

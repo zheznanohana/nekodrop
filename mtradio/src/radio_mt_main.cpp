@@ -47,11 +47,14 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "awdl_policy.h"
+#include "sta_recovery.h"
 #include "coex_plan.h"
 #include "mt7902.h"
 #include "mt_station.h"
@@ -91,6 +94,10 @@ BOOL WINAPI on_console(DWORD) {
   return TRUE;
 }
 
+class DiagnosticOutput;
+thread_local DiagnosticOutput *radio_log_output = nullptr;
+void queue_radio_log(std::string line);
+
 void say(const char *f, ...) {
   static const auto start = Clock::now();
   const double sec = std::chrono::duration<double>(Clock::now() - start).count();
@@ -99,6 +106,12 @@ void say(const char *f, ...) {
   va_start(a, f);
   std::vsnprintf(line, sizeof(line), f, a);
   va_end(a);
+  if (radio_log_output) {
+    char prefix[48];
+    std::snprintf(prefix, sizeof(prefix), "[+%07.3fs] radio: ", sec);
+    queue_radio_log(std::string(prefix) + line + '\n');
+    return;
+  }
   std::printf("[+%07.3fs] radio: %s\n", sec, line);
   std::fflush(stdout);
 }
@@ -400,6 +413,68 @@ uint64_t now_us() {
       std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count());
 }
 
+// Keep control and timing lines separate from the replaceable bulk snapshots.
+class DiagnosticOutput {
+ public:
+  DiagnosticOutput() : worker([this](std::stop_token stop) { write(stop); }) {}
+  ~DiagnosticOutput() {
+    worker.request_stop();
+    ready.notify_all();
+  }
+
+  void offer(std::string sample, bool stall_snapshot = false) {
+    std::unique_lock lock(mutex, std::try_to_lock);
+    if (!lock || (!pending.empty() && (!stall_snapshot || pending_stall))) return;
+    pending = std::move(sample);
+    pending_stall = stall_snapshot;
+    ready.notify_one();
+  }
+
+  void offer_log(std::string line) {
+    std::lock_guard lock(mutex);
+    // shortcut: bounded backlog for a stalled service log reader.
+    if (lines.size() == 256) {
+      ++dropped;
+      return;
+    }
+    lines.push_back(std::move(line));
+    ready.notify_one();
+  }
+
+ private:
+  void write(std::stop_token stop) {
+    for (;;) {
+      std::unique_lock lock(mutex);
+      if (!ready.wait(lock, stop, [this] { return !pending.empty() || !lines.empty(); })) return;
+      std::string line;
+      const auto lost = std::exchange(dropped, 0u);
+      if (!lines.empty()) {
+        line = std::move(lines.front());
+        lines.pop_front();
+      } else {
+        line = std::exchange(pending, {});
+        pending_stall = false;
+      }
+      lock.unlock();
+      if (lost) std::printf("radio: diagnostic stdout dropped %u lines\n", lost);
+      std::fputs(line.c_str(), stdout);
+      std::fflush(stdout);
+    }
+  }
+
+  std::mutex mutex;
+  std::condition_variable_any ready;
+  std::deque<std::string> lines;
+  unsigned dropped = 0;
+  std::string pending;
+  bool pending_stall = false;
+  std::jthread worker;
+};
+
+void queue_radio_log(std::string line) {
+  radio_log_output->offer_log(std::move(line));
+}
+
 /* ---- The relay ---- */
 struct ClientMsg {
   uint16_t type;
@@ -503,10 +578,18 @@ public:
   /* The card's thread. */
   void run() {
     auto last_report = Clock::now(), last_peer_maint = last_report;
+    auto last_diagnostics = last_report;
     unsigned idle = 0;
     std::deque<ClientMsg> ctrl, data, local;
     const bool mt7925 = _dev.is_mt7925();
+    const char *diagnostics = std::getenv("NEKODROP_TRANSFER_DIAGNOSTICS");
+    if (mt7925 && diagnostics && std::strcmp(diagnostics, "1") == 0) {
+      _diagnostics.emplace();
+      radio_log_output = &*_diagnostics;
+      _dev.enable_tx_free_trace();
+    }
     while (!g_stop) {
+      bool waiting_peer_window = false;
       {
         std::lock_guard<std::mutex> lock(_mutex);
         if (_client_reset) {
@@ -515,7 +598,6 @@ public:
           std::erase_if(local, from_client);
           clear_retry_frames();
           if (mt7925 && _sta) {
-            _unicast_stall_since_us = 0;
             _unicast_ba_reset_done = false;
             _aw = {};
             _last_awdl_data_us = 0;
@@ -591,6 +673,7 @@ public:
           if (has_earlier_flow_retry(data.front())) break;
           if (!can_send_client_data(data.front(), now)) {
             ++_window_holds;
+            waiting_peer_window = true;
             break;
           }
           if (!handle(data.front())) break;
@@ -608,6 +691,9 @@ public:
           _tx_stale++;
         }
         did += _dev.poll();
+      }
+      if (!g_stop && !g_card_dead) {
+        service_sta_recovery();
       }
       if (_sta) {
         did += station_tick();
@@ -665,18 +751,113 @@ public:
       } else {
         SwitchToThread();
       }
-      if (Clock::now() - last_peer_maint > std::chrono::milliseconds(250)) {
-        if (!station_only()) maintain_peers(now_us(), data.empty());
+      const auto maintenance_interval = mt7925 && !_inflight_wcid.empty()
+                                            ? std::chrono::milliseconds(50)
+                                            : std::chrono::milliseconds(250);
+      if (Clock::now() - last_peer_maint >= maintenance_interval) {
+        if (!station_only()) maintain_peers(now_us(), data);
         last_peer_maint = Clock::now();
       }
       if (Clock::now() - last_report > std::chrono::seconds(10)) {
         report();
         last_report = Clock::now();
       }
+      const auto diagnostics_now = Clock::now();
+      if (_diagnostics && diagnostics_now - last_diagnostics >= std::chrono::seconds(1)) {
+        auto cycle = std::chrono::duration_cast<std::chrono::milliseconds>(diagnostics_now - last_diagnostics);
+        last_diagnostics = diagnostics_now;
+        report_diagnostics(data, ctrl.size(), static_cast<uint64_t>(cycle.count()), waiting_peer_window);
+      }
     }
     // A stop requested during a disconnect may end the loop before reset.
-    std::lock_guard<std::mutex> lock(_mutex);
-    _reset_done.notify_one();
+    {
+      std::lock_guard<std::mutex> lock(_mutex);
+      _reset_done.notify_one();
+    }
+    radio_log_output = nullptr;
+  }
+
+  void report_diagnostics(const std::deque<ClientMsg> &data, size_t control, uint64_t cycle,
+                          bool waiting_peer_window) {
+    const auto now = now_us();
+    uint64_t oldest = 0;
+    for (unsigned token = 0; token < _diagnostic_tokens.size(); ++token) {
+      const auto started = _diagnostic_tokens[token];
+      if (!started) continue;
+      if (const auto f = _inflight.find(token); f != _inflight.end() && f->second)
+        oldest = std::max(oldest, now - started);
+    }
+    SYSTEMTIME wall{};
+    GetLocalTime(&wall);
+    char timestamp[32];
+    std::snprintf(timestamp, sizeof(timestamp), "%04u-%02u-%02uT%02u:%02u:%02u.%03u",
+                  unsigned(wall.wYear), unsigned(wall.wMonth), unsigned(wall.wDay), unsigned(wall.wHour),
+                  unsigned(wall.wMinute), unsigned(wall.wSecond), unsigned(wall.wMilliseconds));
+    std::ostringstream out;
+    out << "transfer-diagnostics {\"layer\":\"RADIO\",\"phase\":\"sample\",\"scope\":\"global\""
+        << ",\"local_time\":\"" << timestamp << "\",\"tick_ms\":" << GetTickCount64()
+        << ",\"radio_pid\":" << GetCurrentProcessId() << ",\"cycle_ms\":" << cycle
+        << ",\"mono_us\":" << now
+        << ",\"sample_number\":" << ++_diagnostic_sample
+        << ",\"pending_data\":" << data.size() << ",\"pending_control\":" << control
+        << ",\"retry_queue\":" << _window_retry_queue.size() << ",\"inflight\":" << _mt7925_unicast_inflight
+        << ",\"completion_oldest_us\":" << oldest << ",\"completion_max_us\":" << _diagnostic_max_us
+        << ",\"completion_total_us\":" << _diagnostic_total_us
+        << ",\"oldest_queued_us\":" << (data.empty() ? 0 :
+           std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - data.front().at).count())
+        << ",\"ba_stalled\":" << (_unicast_ba_reset_done ? "true" : "false")
+        << ",\"waiting_peer_window\":" << (waiting_peer_window ? "true" : "false")
+        << ",\"software_rate\":\"" << _ladder.levels[_ladder.level].first << '"';
+    static_assert(mt::kRxRingMcu == 0 && mt::kRxRingData == 2);
+    const std::array<std::pair<const char *, uint64_t>, 15> counters{{
+        {"unicast_submitted", _diagnostic_submitted}, {"completions", _unicast_acked + _unicast_failed},
+        {"acked", _unicast_acked}, {"failed", _unicast_failed}, {"reported_tx_tries", _diagnostic_tries},
+        {"peer_retries", _window_retries}, {"peer_retry_acked", _window_retry_acked},
+        {"off_window_holds", _window_holds}, {"firmware_rate_frames", _tx_sta},
+        {"ba_stalls", _diagnostic_stalls}, {"tx_ba_agreements", _tx_ba_sessions}, {"tx_refused", _tx_refused},
+        {"rx0_descriptors", _dev.trace_rx_mcu_descriptors()}, {"rx2_descriptors", _dev.trace_rx_data_descriptors()},
+        {"tx_free_notices", _dev.rx_types[mt::kPktTypeTxrxNotify]},
+    }};
+    out << ",\"cumulative\":{";
+    for (size_t i = 0; i < counters.size(); ++i)
+      out << (i ? ",\"" : "\"") << counters[i].first << "\":" << counters[i].second;
+    out << "},\"delta\":{";
+    for (size_t i = 0; i < counters.size(); ++i) {
+      out << (i ? ",\"" : "\"") << counters[i].first << "\":" << counters[i].second - _diagnostic_previous[i];
+      _diagnostic_previous[i] = counters[i].second;
+    }
+    out << "},\"peers\":[";
+    bool first = true;
+    for (Peer &p : _peers) {
+      const auto pending = sta_inflight(p.wcid);
+      out << (first ? "" : ",") << "{\"mac\":\"" << mac_str(p.addr.data())
+          << "\",\"wcid\":" << unsigned(p.wcid)
+          << ",\"sta_ok\":" << (p.sta_ok ? "true" : "false")
+          << ",\"inflight\":" << pending.count
+          << ",\"oldest_token\":" << (pending.count ? std::to_string(pending.token) : "null")
+          << ",\"oldest_submitted_us\":" << pending.oldest
+          << ",\"last_completion_us\":" << p.tx_progress.last_completion
+          << ",\"tx_ba\":" << (p.tx_ba ? "true" : "false")
+          << ",\"addba_pending\":" << (p.addba_pending ? "true" : "false")
+          << ",\"addba_tries\":" << p.addba_tries
+          << ",\"rx_awdl_data_mpdu_delta\":" << std::exchange(p.trace_rx_data_mpdu, 0)
+          << ",\"rx_tcp_payload_segments_delta\":" << std::exchange(p.trace_rx_tcp_segments, 0)
+          << ",\"rx_tcp_payload_bytes_delta\":" << std::exchange(p.trace_rx_tcp_bytes, 0)
+          << ",\"last_rx_tcp_payload_us\":" << p.trace_last_rx_tcp_us
+          << ",\"ba_fallback\":" << (p.ba_fallback ? "true" : "false") << '}';
+      first = false;
+    }
+    out << "]}\n";
+    _diagnostic_max_us = _diagnostic_total_us = 0;
+    _diagnostics->offer_log(out.str());
+    auto late = _dev.take_late_tx_free_trace();
+    if (!late.empty()) _diagnostics->offer(std::move(late), true);
+  }
+
+  void diagnostic_tx(unsigned token) {
+    if (!_diagnostics) return;
+    if (token < _diagnostic_tokens.size()) _diagnostic_tokens[token] = now_us();
+    ++_diagnostic_submitted;
   }
 
   void report() {
@@ -1094,15 +1275,16 @@ private:
 
   unsigned mt7925_allowed_inflight(const ClientMsg *next, Clock::time_point now) const {
     if (!_dev.is_mt7925()) return 1024;
-    if (!next) return kMt7925UnicastSlots;
+    const unsigned normal_cap = kMt7925UnicastSlots;
+    if (!next) return normal_cap;
     const uint8_t *f = nullptr;
     size_t len = 0;
     if (!extract_client_frame(*next, f, len) || std::memcmp(f + 16, kAwdlBssid, 6) != 0)
-      return kMt7925UnicastSlots;
+      return normal_cap;
     Mac dst{};
     std::memcpy(dst.data(), f + 4, 6);
     const Peer *peer = find_peer_const(dst.data());
-    const unsigned cap = (peer && peer->tx_ba) ? kMt7925BaUnicastSlots : kMt7925UnicastSlots;
+    const unsigned cap = peer && peer->tx_ba ? kMt7925BaUnicastSlots : normal_cap;
     const auto it = _peer_windows.find(dst);
     if (it == _peer_windows.end()) return cap;
     awdl::PeerTxWindow w = it->second;
@@ -1116,7 +1298,9 @@ private:
 
   bool data_slot_available(const ClientMsg *next = nullptr, Clock::time_point now = Clock::now()) const {
     return _dev.tx_slots_free() > kReservedSlots &&
-           (!_dev.is_mt7925() || _mt7925_unicast_inflight < mt7925_allowed_inflight(next, now));
+           (!_dev.is_mt7925() ||
+            ((!next || _window_retry_queue.size() < kMaxWindowRetryQueue) &&
+             _mt7925_unicast_inflight < mt7925_allowed_inflight(next, now)));
   }
 
   static bool extract_client_frame(const ClientMsg &m, const uint8_t *&f, size_t &len) {
@@ -1136,12 +1320,12 @@ private:
     if (!extract_client_frame(m, f, len) || !awdl::parse_awdl_tcp(f, len, tcp) ||
         tcp.payload_bytes == 0)
       return false;
-    const uint32_t key = awdl::TcpAckTracker::flow_key(tcp.source, tcp.destination);
+    const auto key = awdl::TcpAckTracker::flow_key(tcp);
     for (const auto &r : _window_retry_queue) {
       AwDlTcp pending;
       if (awdl::parse_awdl_tcp(r.bytes.data(), r.bytes.size(), pending) &&
           pending.payload_bytes > 0 && (pending.flags & 0x05u) == 0 &&
-          awdl::TcpAckTracker::flow_key(pending.source, pending.destination) == key &&
+          awdl::TcpAckTracker::flow_key(pending) == key &&
           awdl::tcp_seq_gt(tcp.sequence, pending.sequence)) {
         return true;
       }
@@ -1252,24 +1436,6 @@ private:
       }
     }
     const bool mt7925_unicast = _dev.is_mt7925() && unicast_data;
-    bool closing_tcp = false;
-    if (mt7925_unicast && !ours && len >= 24) {
-      AwDlTcp tx_tcp;
-      if (awdl::parse_awdl_tcp(f, len, tx_tcp)) {
-        closing_tcp = (tx_tcp.flags & 0x05u) != 0;
-        _tcp_acks.note_local_tx(tx_tcp);
-        if (tx_tcp.payload_bytes > 0) {
-          const uint32_t key = awdl::TcpAckTracker::flow_key(tx_tcp.source, tx_tcp.destination);
-          _zombie_purged += std::erase_if(_window_retry_queue, [&](const RetryFrame &r) {
-            AwDlTcp old_tcp;
-            return awdl::parse_awdl_tcp(r.bytes.data(), r.bytes.size(), old_tcp) &&
-                   old_tcp.payload_bytes > 0 &&
-                   awdl::TcpAckTracker::flow_key(old_tcp.source, old_tcp.destination) == key &&
-                   old_tcp.sequence == tx_tcp.sequence;
-          });
-        }
-      }
-    }
     const bool small_ctrl_pkt = _dev.is_mt7925() && len < 800;
     const uint16_t rate = (unicast_data && !small_ctrl_pkt)
                               ? _ladder.levels[_ladder.level].second
@@ -1281,10 +1447,12 @@ private:
       _tx_refused++;
       return true;
     }
+    const bool closing_tcp = mt7925_unicast && !ours && note_tcp_sent(f, len);
     _tx++;
     _inflight[static_cast<unsigned>(token)] = unicast_data;
     if (unicast_data && !small_ctrl_pkt) _ladder_tokens.insert(static_cast<unsigned>(token));
     if (mt7925_unicast) ++_mt7925_unicast_inflight;
+    if (mt7925_unicast) diagnostic_tx(static_cast<unsigned>(token));
     if (mt7925_unicast && !ours && len >= 24 &&
         std::memcmp(f + 16, kAwdlBssid, 6) == 0) {
       Mac dst{};
@@ -1296,7 +1464,7 @@ private:
       const auto life = (closing_tcp || unestablished_probe) ? std::chrono::milliseconds(180) : kPeerRetryLifetime;
       const unsigned tries = (closing_tcp || unestablished_probe) ? 4u : kPeerRetryAttempts;
       _retry_candidates.emplace(static_cast<unsigned>(token),
-          RetryFrame{{f, f + len}, Clock::now() + life, {}, {}, sched, tries});
+          RetryFrame{{f, f + len}, Clock::now() + life, {}, {}, sched, tries, 0, ++_retry_enqueue_order});
     }
     trace_tx(static_cast<unsigned>(token), f, len, unicast_data);
     (void)ours;
@@ -1308,27 +1476,67 @@ private:
     auto it = _inflight.find(token);
     const bool unicast_data = it != _inflight.end() && it->second;
     if (it != _inflight.end()) _inflight.erase(it);
-    _inflight_wcid.erase(token);
-    if (_dev.is_mt7925() && unicast_data && _mt7925_unicast_inflight > 0) --_mt7925_unicast_inflight;
-    acked ? _tx_acked++ : _tx_failed++;
+    const auto sta = _inflight_wcid.extract(token);
+    const bool flushed = sta && sta.mapped().uncertain;
+    const bool effective_acked = sta ? sta.mapped().link_acked(acked) : acked;
+    Peer *peer = nullptr;
+    if (sta) {
+      for (auto &p : _peers) {
+        if (p.wcid == sta.mapped().wcid) {
+          peer = &p;
+          break;
+        }
+      }
+      if (peer && !flushed) peer->tx_progress.completed(now_us(), sta.mapped().submitted, acked);
+    }
+    if (_dev.is_mt7925() && unicast_data && _mt7925_unicast_inflight > 0) {
+      --_mt7925_unicast_inflight;
+      if (_diagnostics) _dev.note_relay_completion();
+    }
+    effective_acked ? _tx_acked++ : _tx_failed++;
     if (_trace_tokens.erase(token))
-      say("awdl-tcp TX complete token=%u acked=%u tries=%u", token, acked ? 1u : 0u, tries);
+      say("awdl-tcp TX complete token=%u acked=%u tries=%u%s", token, acked ? 1u : 0u, tries,
+          flushed ? " (STA_REMOVE completion)" : "");
     const bool was_retry = _retry_tokens.erase(token) > 0;
-    if (was_retry && acked) ++_window_retry_acked;
-    if (auto candidate = _retry_candidates.extract(token); candidate && !acked &&
-        candidate.mapped().attempts_left &&
-        Clock::now() < candidate.mapped().expires && _window_retry_queue.size() < kMaxWindowRetryQueue) {
-      if (_tcp_acks.is_outbound_acked(candidate.mapped().bytes.data(), candidate.mapped().bytes.size()))
+    if (was_retry && effective_acked) ++_window_retry_acked;
+    auto candidate = _retry_candidates.extract(token);
+    if (flushed && peer) ++peer->flushed_tokens;
+    if (candidate && !effective_acked) {
+      auto &frame = candidate.mapped();
+      if (_tcp_acks.is_outbound_acked(frame.bytes.data(), frame.bytes.size())) {
         ++_zombie_purged;
-      else if (was_retry)
-        _window_retry_queue.push_front(std::move(candidate.mapped()));
-      else
-        _window_retry_queue.push_back(std::move(candidate.mapped()));
+        if (flushed && peer) ++peer->flushed_tcp_acked;
+      } else if (flushed) {
+        frame.retry_after = {};
+        frame.awake_until = {};
+        frame.wcid_replay = true;
+        // A flushed frame already owned memory in _retry_candidates. Move it
+        // to the ordered prefix even if the ordinary retry queue is full.
+        awdl::enqueue_wcid_replay(_window_retry_queue, std::move(frame));
+        if (peer) ++peer->flushed_requeued;
+      } else if (frame.attempts_left && Clock::now() < frame.expires &&
+                 _window_retry_queue.size() < kMaxWindowRetryQueue) {
+        if (was_retry) {
+          const auto pos = std::find_if_not(_window_retry_queue.begin(), _window_retry_queue.end(),
+                                           [](const RetryFrame &r) { return r.wcid_replay; });
+          _window_retry_queue.insert(pos, std::move(frame));
+        } else {
+          _window_retry_queue.push_back(std::move(frame));
+        }
+      }
     }
     const bool ladder_sample = _ladder_tokens.erase(token) > 0;
     if (unicast_data) {
-      acked ? _unicast_acked++ : _unicast_failed++;
-      if (!_dev.is_mt7925() || ladder_sample) _ladder.result(acked);
+      if (_diagnostics) {
+        if (token < _diagnostic_tokens.size() && _diagnostic_tokens[token]) {
+          const auto elapsed = now_us() - std::exchange(_diagnostic_tokens[token], 0);
+          _diagnostic_max_us = std::max(_diagnostic_max_us, elapsed);
+          _diagnostic_total_us += elapsed;
+        }
+        _diagnostic_tries += tries;
+      }
+      effective_acked ? _unicast_acked++ : _unicast_failed++;
+      if ((!_dev.is_mt7925() || ladder_sample) && !flushed) _ladder.result(acked);
     }
   }
 
@@ -1346,6 +1554,8 @@ private:
     awdl::PeerTxWindow schedule;
     unsigned attempts_left;
     uint8_t sta_wcid = 0;
+    uint64_t enqueue_order = 0;
+    bool wcid_replay = false;
   };
 
   void clear_retry_frames() {
@@ -1360,32 +1570,51 @@ private:
     _tcp_acks.clear();
   }
 
+  bool note_tcp_sent(const uint8_t *frame, size_t length) {
+    AwDlTcp tcp;
+    if (!awdl::parse_awdl_tcp(frame, length, tcp)) return false;
+    _tcp_acks.note_local_tx(tcp);
+    if (tcp.payload_bytes) {
+      _zombie_purged += std::erase_if(_window_retry_queue, [&](const RetryFrame &r) {
+        AwDlTcp queued;
+        return awdl::parse_awdl_tcp(r.bytes.data(), r.bytes.size(), queued) &&
+               awdl::tcp_replaces(queued, tcp);
+      });
+    }
+    return (tcp.flags & 0x05u) != 0;
+  }
+
   void purge_acked_retries() {
     _zombie_purged += std::erase_if(_window_retry_queue, [this](const RetryFrame &r) {
       return _tcp_acks.is_outbound_acked(r.bytes.data(), r.bytes.size());
     });
-    for (auto it = _retry_candidates.begin(); it != _retry_candidates.end();) {
-      if (_tcp_acks.is_outbound_acked(it->second.bytes.data(), it->second.bytes.size())) {
-        it = _retry_candidates.erase(it);
-        ++_zombie_purged;
-      } else {
-        ++it;
-      }
-    }
   }
 
   unsigned retry_awake_frames() {
     if (_window_retry_queue.empty()) return 0;
     const auto now = Clock::now();
-    _retry_expired += std::erase_if(_window_retry_queue, [now](const RetryFrame &r) { return now >= r.expires; });
+    _retry_expired += std::erase_if(_window_retry_queue, [now](const RetryFrame &r) {
+      return !r.wcid_replay && now >= r.expires;
+    });
     _zombie_purged += std::erase_if(_window_retry_queue, [this](const RetryFrame &r) {
       return _tcp_acks.is_outbound_acked(r.bytes.data(), r.bytes.size());
     });
     if (_window_retry_queue.empty() || !_pipe.connected() ||
         _retry_tokens.size() >= kMt7925MaxRetryInflight || !data_slot_available())
       return 0;
+    std::array<bool, 256> seen_replay{};
     const auto ready = std::find_if(_window_retry_queue.begin(), _window_retry_queue.end(),
-                                    [this, now](const RetryFrame &r) {
+                                    [this, now, &seen_replay](const RetryFrame &r) {
+                                      if (seen_replay[r.sta_wcid]) return false;
+                                      if (r.wcid_replay) {
+                                        seen_replay[r.sta_wcid] = true;
+                                        if (std::any_of(_inflight_wcid.begin(), _inflight_wcid.end(),
+                                              [&r](const auto &item) {
+                                                const auto &tx = item.second;
+                                                return tx.wcid == r.sta_wcid && tx.uncertain;
+                                              }) || (_pending_sta && _pending_sta->wcid == r.sta_wcid))
+                                          return false;
+                                      }
                                       if (r.retry_after > now) return false;
                                       if (now < r.awake_until) return true;
                                       awdl::PeerTxWindow w = r.schedule;
@@ -1402,7 +1631,11 @@ private:
                                ? (kPeerRetryAttempts - ready->attempts_left)
                                : 0u;
     int id = -1;
-    if (ready->sta_wcid != 0 && tried < 8 && (fc_of(frame.data()) & 0x80u)) {
+    const Peer *peer = ready->sta_wcid ? find_peer_const(frame.data() + 4) : nullptr;
+    const bool station_retry = peer && peer->wcid == ready->sta_wcid && peer->sta_ok &&
+                               !peer->tx_ba && (ready->wcid_replay || tried < 8) &&
+                               (fc_of(frame.data()) & 0x80u);
+    if (station_retry) {
       id = _dev.transmit_sta(frame.data(), frame.size(), ready->sta_wcid, 0, false, 6u);
     } else {
       const uint16_t retry_rate = (frame.size() < 800 || tried >= 10)
@@ -1415,9 +1648,16 @@ private:
     if (id < 0) return 0;
     const auto token = static_cast<unsigned>(id);
     _inflight[token] = true;
+    if (station_retry) _inflight_wcid[token] = {ready->sta_wcid, now_us()};
     ++_mt7925_unicast_inflight;
+    diagnostic_tx(token);
     trace_tx(token, frame.data(), frame.size(), true);
     _retry_tokens.insert(token);
+    if (ready->wcid_replay) {
+      ready->wcid_replay = false;
+      ready->expires = now + kPeerRetryLifetime;
+      ready->attempts_left = std::max(ready->attempts_left, 1u);
+    }
     --ready->attempts_left;
     awdl::PeerTxWindow check = ready->schedule;
     check.inherit_sync(_master_sync);
@@ -1426,7 +1666,8 @@ private:
                              : std::chrono::milliseconds(15);
     ready->retry_after = now + spacing;
     ready->awake_until = {};
-    if (ready->attempts_left) _retry_candidates.emplace(token, std::move(*ready));
+    // Keep the candidate even on its last try in case this token is flushed.
+    _retry_candidates.emplace(token, std::move(*ready));
     _window_retry_queue.erase(ready);
     ++_tx;
     ++_window_retries;
@@ -1491,6 +1732,15 @@ private:
       }
     }
     const bool to_us = _own_set && std::memcmp(f.data + 4, _own.data(), 6) == 0;
+    if (_dev.is_mt7925() && to_us && f.len >= 16 && (f.data[1] & 0x10u) != 0) {
+      if (auto *peer = find_peer(f.data + 10)) {
+        const auto observed = now_us();
+        if (!peer->tx_progress.recent_pm(observed))
+          say("WCID peer PM=1 peer=%s wcid=%u fc=%04x at_us=%llu", mac_str(peer->addr.data()).c_str(),
+              peer->wcid, fc, static_cast<unsigned long long>(observed));
+        peer->tx_progress.last_peer_pm = observed;
+      }
+    }
     if (_dev.is_mt7925() && to_us && is_data(fc) && f.len >= 24 && f.channel == _dev.channel() &&
         std::memcmp(f.data + 16, kAwdlBssid, 6) == 0) {
       const bool pm = (f.data[1] & 0x10) != 0;
@@ -1514,7 +1764,10 @@ private:
       const uint64_t rx_now = now_us();
       if (std::memcmp(f.data + 16, kAwdlBssid, 6) == 0) {
         std::memcpy(_last_active_peer.data(), f.data + 10, 6);
-        if (Peer *p = find_peer(f.data + 10)) p->last_active_us = rx_now;
+        if (Peer *p = find_peer(f.data + 10)) {
+          p->last_active_us = rx_now;
+          if (_diagnostics) ++p->trace_rx_data_mpdu;
+        }
       }
       if (_dev.is_mt7925() && f.len >= 600 && std::memcmp(f.data + 16, kAwdlBssid, 6) == 0) {
         if (Peer *p = station(f.data + 10)) {
@@ -1554,6 +1807,17 @@ private:
   }
 
   void queue_one_rx_mpdu(const uint8_t *data, size_t len, int8_t dbm) {
+    if (_diagnostics && _own_set && std::memcmp(data + 4, _own.data(), 6) == 0 &&
+        std::memcmp(data + 16, kAwdlBssid, 6) == 0) {
+      awdl::TcpSegment tcp;
+      if (awdl::parse_awdl_tcp(data, len, tcp) && tcp.payload_bytes) {
+        if (Peer *p = find_peer(data + 10)) {
+          ++p->trace_rx_tcp_segments;
+          p->trace_rx_tcp_bytes += tcp.payload_bytes;
+          p->trace_last_rx_tcp_us = now_us();
+        }
+      }
+    }
     /* Radiotap: FLAGS and DBM_ANTSIGNAL only, as winawdl's radio. */
     _msg.assign(10, 0);
     _msg[2] = 10;
@@ -1623,14 +1887,16 @@ private:
    * the peer ourselves for TID 0 (PC to iPhone). Data to a station goes as
    * QoS data, TID 0, with our own sequence numbers. Anything failing falls
    * back to the fixed-rate path. */
-  struct Peer {
+  struct Peer : awdl::StaRecovery {
+    awdl::StaTxProgress tx_progress;
     Mac addr{};
     uint8_t wcid = 0;
-    bool sta_ok = false;
     bool ba_fallback = false;
     Mt7902::PeerCaps caps;
-    uint16_t seq = 0; /* TID 0 sequence number, last used */
+    uint16_t seq = 0, ack_seq = 0; /* Last used sequence on TID 0 and TID 6. */
+    unsigned flushed_tokens = 0, flushed_requeued = 0, flushed_tcp_acked = 0;
     uint64_t data = 0, bulk_frames = 0, rx_bulk = 0;
+    uint64_t trace_rx_data_mpdu = 0, trace_rx_tcp_segments = 0, trace_rx_tcp_bytes = 0, trace_last_rx_tcp_us = 0;
     uint64_t last_tx_ba_us = 0, tx_ba_agreed_us = 0, last_active_us = 0;
     bool tx_ba = false, addba_pending = false;
     unsigned addba_tries = 0;
@@ -1654,10 +1920,15 @@ private:
   /* The peer's station, set up on first use; nullptr where not possible. */
   Peer *station(const uint8_t *mac) {
     if (!aggregate || channel <= 14) return nullptr;
-    if (Peer *p = find_peer(mac)) return p;
+    if (Peer *p = find_peer(mac)) {
+      if (_dev.is_mt7925() && !p->sta_ok) p->demand(now_us());
+      return p;
+    }
+    if (_sta_command_active) return nullptr;
     uint8_t free_wcid = 0;
     for (uint8_t w = Mt7902::kFirstPeerWcid; w <= Mt7902::kLastPeerWcid; ++w) {
-      const bool taken = std::any_of(_peers.begin(), _peers.end(), [w](const Peer &e) { return e.wcid == w; });
+      const bool taken = (_pending_sta && _pending_sta->wcid == w) || sta_inflight(w).count ||
+                         std::any_of(_peers.begin(), _peers.end(), [w](const Peer &e) { return e.wcid == w; });
       if (!taken) {
         free_wcid = w;
         break;
@@ -1670,7 +1941,16 @@ private:
     p.last_active_us = now_us();
     auto caps = _caps.find(mac_str(mac));
     if (caps != _caps.end()) p.caps = caps->second;
-    p.sta_ok = _dev.sta_add(p.wcid, mac, p.caps);
+    if (_dev.is_mt7925()) {
+      p.demand(p.last_active_us);
+      const auto started = now_us();
+      _sta_command_active = true;
+      const bool ok = _dev.sta_add(p.wcid, p.addr.data(), p.caps);
+      _sta_command_active = false;
+      finish_sta_step(p, awdl::StaStep::add, "initial", false, started, ok, _dev.last_awdl_sta_result());
+    } else {
+      p.sta_ok = _dev.sta_add(p.wcid, mac, p.caps);
+    }
     if (p.sta_ok) g_stations_up = true;
     say("station %s: wcid %u, %s (HT cap %04x, A-MPDU params %02x)", mac_str(mac).c_str(), p.wcid,
         p.sta_ok ? "firmware rate control" : "not accepted, fixed rates", p.caps.ht_cap, p.caps.ampdu_params);
@@ -1705,38 +1985,22 @@ private:
     const uint16_t fc = fc_of(f);
     const size_t hdr = 24;
     if ((fc & 0x0300) || len > 3800) return send_frame(f, len, true); /* 4-address or oversized */
-    /* QoS data, TID 0: A-MPDUs carry QoS data only. */
+    // Pure TCP ACKs must not leave holes in MT7925 TID 0's BA sequence.
+    const uint8_t tid = awdl::awdl_tx_tid(_dev.is_mt7925(), pure_ack);
+    auto &sequence = tid == 6u ? p.ack_seq : p.seq;
     _qos.assign(f, f + hdr);
     _qos[0] = static_cast<uint8_t>(_qos[0] | 0x80);
     if (fc & 0x80) {
       _qos.insert(_qos.end(), f + hdr, f + len);
-      _qos[hdr] = static_cast<uint8_t>(_qos[hdr] & 0xf0); /* TID 0, normal ack */
+      _qos[hdr] = static_cast<uint8_t>((_qos[hdr] & 0xf0) | tid); /* normal ack */
     } else {
-      _qos.push_back(0);
+      _qos.push_back(tid);
       _qos.push_back(0);
       _qos.insert(_qos.end(), f + hdr, f + len);
     }
-    const uint16_t seq = static_cast<uint16_t>((p.seq + 1) & 0xfff);
+    const uint16_t seq = awdl::next_qos_sequence(sequence);
     _qos[22] = static_cast<uint8_t>(seq << 4);
     _qos[23] = static_cast<uint8_t>(seq >> 4);
-    bool closing_tcp = false;
-    if (_dev.is_mt7925() && !pure_ack) {
-      AwDlTcp tx_tcp;
-      if (awdl::parse_awdl_tcp(_qos.data(), _qos.size(), tx_tcp)) {
-        closing_tcp = (tx_tcp.flags & 0x05u) != 0;
-        _tcp_acks.note_local_tx(tx_tcp);
-        if (tx_tcp.payload_bytes > 0) {
-          const uint32_t key = awdl::TcpAckTracker::flow_key(tx_tcp.source, tx_tcp.destination);
-          _zombie_purged += std::erase_if(_window_retry_queue, [&](const RetryFrame &r) {
-            AwDlTcp old_tcp;
-            return awdl::parse_awdl_tcp(r.bytes.data(), r.bytes.size(), old_tcp) &&
-                   old_tcp.payload_bytes > 0 &&
-                   awdl::TcpAckTracker::flow_key(old_tcp.source, old_tcp.destination) == key &&
-                   old_tcp.sequence == tx_tcp.sequence;
-          });
-        }
-      }
-    }
     const unsigned attempts = _dev.is_mt7925() ? (pure_ack ? 6u : kMt7925StaTxAttempts) : 15u;
     const int token = _dev.transmit_sta(_qos.data(), _qos.size(), p.wcid, 0, !pure_ack && p.tx_ba, attempts);
     if (token < 0) {
@@ -1744,7 +2008,8 @@ private:
       _tx_refused++;
       return true;
     }
-    p.seq = seq;
+    const bool closing_tcp = _dev.is_mt7925() && !pure_ack && note_tcp_sent(_qos.data(), _qos.size());
+    sequence = seq;
     const uint64_t t_now = now_us();
     p.last_active_us = t_now;
     if (!pure_ack) {
@@ -1756,8 +2021,9 @@ private:
     const auto tok = static_cast<unsigned>(token);
     if (_dev.is_mt7925()) {
       _inflight[tok] = true;
-      _inflight_wcid[tok] = p.wcid;
+      _inflight_wcid[tok] = {p.wcid, t_now};
       ++_mt7925_unicast_inflight;
+      diagnostic_tx(tok);
       if (!pure_ack && std::memcmp(f + 16, kAwdlBssid, 6) == 0) {
         awdl::PeerTxWindow sched{};
         if (const auto w = _peer_windows.find(p.addr); w != _peer_windows.end()) sched = w->second;
@@ -1765,7 +2031,7 @@ private:
         const auto life = closing_tcp ? std::chrono::milliseconds(180) : kPeerRetryLifetime;
         const unsigned tries = closing_tcp ? 4u : kPeerRetryAttempts;
         _retry_candidates.emplace(
-            tok, RetryFrame{_qos, Clock::now() + life, {}, {}, sched, tries, p.wcid});
+            tok, RetryFrame{_qos, Clock::now() + life, {}, {}, sched, tries, p.wcid, ++_retry_enqueue_order});
       }
       trace_tx(tok, _qos.data(), _qos.size(), true);
     } else {
@@ -1799,7 +2065,9 @@ private:
       send_frame(r, sizeof(r), true);
       return;
     }
-    if (p.tx_ba || p.ba_fallback || p.bulk_frames < 8u || p.addba_tries >= 8)
+    if (p.tx_ba || p.ba_fallback || p.bulk_frames < 8u || p.addba_tries >= 8 ||
+        std::any_of(_window_retry_queue.begin(), _window_retry_queue.end(),
+                    [&p](const RetryFrame &r) { return r.wcid_replay && r.sta_wcid == p.wcid; }))
       return;
     const auto now = Clock::now();
     if (p.addba_pending && now - p.addba_at < std::chrono::milliseconds(200)) return;
@@ -1843,15 +2111,18 @@ private:
     r[23] = static_cast<uint8_t>(_seq >> 4);
   }
 
-  void end_peer_tx_ba(Peer &p, const char *why) {
+  void end_peer_tx_ba(Peer &p, const char *why, bool removing_sta = false) {
     if (!p.tx_ba) return;
-    _dev.sta_ba(p.wcid, p.addr.data(), 0, 0, 0, true, false);
+    p.tx_ba = false;
+    const bool disabled = removing_sta || _dev.sta_ba(p.wcid, p.addr.data(), 0, 0, 0, true, false);
+    if (!disabled && _dev.is_mt7925())
+      say("STA BA disable failed peer=%s wcid=%u mcu_rc=%lld", mac_str(p.addr.data()).c_str(),
+          p.wcid, static_cast<long long>(_dev.last_awdl_sta_result()));
     uint8_t delba[awdl::kDelbaLength] = {};
     const Mac bssid = _bssid_set ? _bssid : Mac{kAwdlBssid[0], kAwdlBssid[1], kAwdlBssid[2], kAwdlBssid[3], kAwdlBssid[4], kAwdlBssid[5]};
     _seq = static_cast<uint16_t>((_seq + 1) & 0xfff);
     awdl::build_delba(delba, p.addr.data(), _own.data(), bssid.data(), 0, true, _seq);
     send_frame(delba, sizeof(delba), true);
-    p.tx_ba = false;
     p.addba_pending = false;
     p.addba_tries = 0;
     p.ba_fallback = false;
@@ -1859,56 +2130,137 @@ private:
     say("A-MPDU to %s ended (%s)", mac_str(p.addr.data()).c_str(), why);
   }
 
-  void recover_stalled_peers() {
-    for (Peer &p : _peers) {
-      if (p.tx_ba) end_peer_tx_ba(p, "tx-stall");
-      if (p.sta_ok) {
-        _dev.sta_remove(p.wcid, p.addr.data());
-        p.sta_ok = false;
-      }
+  void sta_recovery_step(Peer &p, awdl::StaStep step, const char *reason, bool was_ok) {
+    _pending_sta = {p.wcid, step, reason, was_ok, now_us()};
+    p.sta_ok = false;
+    if (step == awdl::StaStep::remove) {
+      _dev.flush_tx();
+      awdl::mark_sta_removal(_inflight_wcid, p.wcid);
     }
-    _dev.poll();
-    for (Peer &p : _peers) {
-      p.tx_ba = false;
-      p.addba_pending = false;
-      p.addba_tries = 0;
-      p.bulk_frames = 0;
-      p.sta_ok = _dev.sta_add(p.wcid, p.addr.data(), p.caps);
-    }
-    say("reset stalled WCID TX queues (inflight=%u, free=%u)",
-        _mt7925_unicast_inflight, _dev.tx_slots_free());
+    _dev.start_awdl_sta(p.wcid, p.addr.data(), step == awdl::StaStep::add ? &p.caps : nullptr);
   }
 
-  void maintain_peers(uint64_t t, bool queue_empty) {
-    if (!_dev.is_mt7925()) return;
-    {
-      const uint64_t done_now = _unicast_acked + _unicast_failed;
-      const bool blocked =
-          _mt7925_unicast_inflight > 0 && (!queue_empty || _mt7925_unicast_inflight >= 16u);
-      if (!blocked || done_now != _last_unicast_done) {
-        _last_unicast_done = done_now;
-        _unicast_stall_since_us = 0;
-        _unicast_ba_reset_done = false;
-      } else if (!_unicast_stall_since_us) {
-        _unicast_stall_since_us = t;
-      } else if (!_unicast_ba_reset_done && t - _unicast_stall_since_us >= 350000ull) {
-        _unicast_ba_reset_done = true;
-        say("TX BA queue stalled (%u inflight, %s); flushing WCID",
-            _mt7925_unicast_inflight, _dev.tx_ring_state().c_str());
-        recover_stalled_peers();
-      } else if (t - _unicast_stall_since_us >= 2500000ull && !g_card_dead) {
-        say("TX unicast queue wedged (%u inflight for 2.5 s, %s); restarting radio",
-            _mt7925_unicast_inflight, _dev.tx_ring_state().c_str());
-        g_card_dead = true;
-        g_stop = true;
-        return;
-      }
+  void service_sta_recovery() {
+    if (!_pending_sta) return;
+    const auto rc = _dev.service_awdl_sta();
+    if (!rc) return;
+    const auto pending = *_pending_sta;
+    _pending_sta.reset();
+    for (Peer &p : _peers) {
+      if (p.wcid != pending.wcid) continue;
+      finish_sta_step(p, pending.step, pending.reason, pending.was_ok, pending.started, *rc == 0, *rc);
+      break;
     }
+  }
+
+  void finish_sta_step(Peer &p, awdl::StaStep step, const char *reason, bool was_ok,
+                       uint64_t started, bool ok, int64_t rc) {
+    const bool removing = step == awdl::StaStep::remove;
+    p.result(step, ok, now_us());
+    if (p.sta_ok) g_stations_up = true;
+    say("STA %s peer=%s wcid=%u original_sta_ok=%u remove_result=%s add_result=%s "
+        "mcu_rc=%lld sta_ok=%u tx_ba=%u start_us=%llu duration_us=%llu "
+        "flushed=%u requeued=%u tcp_acked=%u remaining=%u",
+        reason, mac_str(p.addr.data()).c_str(), p.wcid, was_ok,
+        removing ? (ok ? "ok" : "failed") : "skipped",
+        removing ? "skipped" : (ok ? "ok" : "failed"), static_cast<long long>(rc),
+        p.sta_ok, p.tx_ba, static_cast<unsigned long long>(started),
+        static_cast<unsigned long long>(now_us() - started),
+        p.flushed_tokens, p.flushed_requeued, p.flushed_tcp_acked, sta_inflight(p.wcid).count);
+  }
+
+  void recover_stalled_peer(Peer &p) {
+    // Removing this STA also retires its firmware BA state.
+    end_peer_tx_ba(p, "tx-stall", true);
+    p.addba_pending = false;
+    p.addba_tries = 0;
+    p.ba_fallback = false;
+    p.bulk_frames = 0;
+    p.flushed_tokens = p.flushed_requeued = p.flushed_tcp_acked = 0;
+    p.invalidate();
+    p.demand(now_us());
+    sta_recovery_step(p, awdl::StaStep::remove, "tx-stall", true);
+  }
+
+  awdl::StaInflight sta_inflight(uint8_t wcid) const {
+    awdl::StaInflight pending;
+    for (const auto &[token, tx] : _inflight_wcid) {
+      if (tx.wcid == wcid) pending.note(token, tx.submitted);
+    }
+    return pending;
+  }
+
+  bool check_sta_stall(uint64_t t, const std::deque<ClientMsg> &data, bool polled = false) {
+    _unicast_ba_reset_done = false;
+    for (auto &p : _peers) {
+      auto &progress = p.tx_progress;
+      const auto pending = sta_inflight(p.wcid);
+      if (!pending.count) continue;
+      const bool queued = pending.count < 16 && std::any_of(data.begin(), data.end(),
+          [&p](const ClientMsg &message) {
+            const uint8_t *frame = nullptr;
+            size_t length = 0;
+            return extract_client_frame(message, frame, length) && !std::memcmp(frame + 4, p.addr.data(), 6);
+          });
+      const auto threshold = progress.stall_threshold(t, pending, queued);
+      if (!progress.stalled(t, pending, threshold)) continue;
+      _unicast_ba_reset_done = true;
+      const bool recover = progress.can_recover(t, pending.oldest, p.sta_ok);
+      if (!recover && (progress.reported || (progress.last_recovery &&
+          t - progress.last_recovery < awdl::StaTxProgress::recovery_gap_us))) continue;
+      if (!polled) {
+        // The poll can deliver completions and change the peer list.
+        _dev.poll();
+        return check_sta_stall(now_us(), data, true);
+      }
+      const auto age = t - pending.oldest;
+      const auto quiet = t - std::max(pending.oldest, progress.last_completion);
+      say("TX completion stalled peer=%s wcid=%u inflight=%u oldest_token=%u age_ms=%llu "
+          "quiet_ms=%llu threshold_ms=%llu trigger=%s sta_ok=%u tx_ba=%u remove_pending=%u attempts=%u action=%s",
+          mac_str(p.addr.data()).c_str(), p.wcid, pending.count, pending.token,
+          static_cast<unsigned long long>(age / 1000), static_cast<unsigned long long>(quiet / 1000),
+          static_cast<unsigned long long>(threshold / 1000),
+          progress.recent_pm(t) ? "peer-pm" : pending.count >= 16 || queued ? "heavy" : "sparse",
+          p.sta_ok, p.tx_ba, p.remove_pending, progress.attempts, recover ? "recover" : "hold");
+      const bool capture = _diagnostics && t >= _next_tx_trace;
+      auto trace = capture ? _dev.tx_free_trace() : std::string{};
+      if (recover) {
+        progress.recovery(t);
+        if (_diagnostics) ++_diagnostic_stalls;
+        recover_stalled_peer(p);
+      } else {
+        progress.reported = true;
+      }
+      if (capture) {
+        _next_tx_trace = t + 5000000;
+        _diagnostics->offer("TX-free before stall action\n" + trace +
+            "TX-free after stall action\n" + _dev.tx_free_trace(), true);
+      }
+      if (recover) return true; // Only one STA command may be pending.
+    }
+    return false;
+  }
+
+  void maintain_peers(uint64_t t, const std::deque<ClientMsg> &data) {
+    if (!_dev.is_mt7925() || _pending_sta) return;
+    const bool queue_empty = data.empty();
+    if (check_sta_stall(t, data)) return;
     for (Peer &p : _peers) {
       if (p.tx_ba &&
           awdl::ba_tx_session_idle(false, _window_retry_queue.size(), queue_empty ? 0u : 1u,
                                    p.last_tx_ba_us, p.tx_ba_agreed_us, t)) {
         end_peer_tx_ba(p, "idle");
+      }
+    }
+    for (Peer &p : _peers) {
+      if (p.sta_ok) continue;
+      if (std::any_of(_window_retry_queue.begin(), _window_retry_queue.end(),
+                      [&p](const RetryFrame &r) { return r.wcid_replay && r.sta_wcid == p.wcid; }))
+        p.demand(t);
+      const auto step = p.next(t, sta_inflight(p.wcid).count != 0);
+      if (step != awdl::StaStep::none) {
+        sta_recovery_step(p, step, "retry", false);
+        return;
       }
     }
     if (_mt7925_unicast_inflight == 0 && queue_empty && _window_retry_queue.empty()) {
@@ -1919,7 +2271,11 @@ private:
               queue_rx_to_client(d, l, dbm);
             });
           }
-          if (it->sta_ok) _dev.sta_remove(it->wcid, it->addr.data());
+          if (it->remove_pending) { ++it; continue; }
+          if (it->sta_ok) {
+            sta_recovery_step(*it, awdl::StaStep::remove, "idle", true);
+            return;
+          }
           if (_last_active_peer == it->addr) _last_active_peer = {};
           say("station %s: wcid %u evicted after idle", mac_str(it->addr.data()).c_str(), it->wcid);
           it = _peers.erase(it);
@@ -1966,24 +2322,31 @@ private:
           allow_amsdu ? 1u : 0u);
     } else if (action == 1 && f.len >= 24 + 9) { /* ADDBA response */
       Peer *p = find_peer(from);
-      if (!p || !p->addba_pending || f.data[26] != p->dialog) return;
+      if (!p || !p->sta_ok || !p->addba_pending || f.data[26] != p->dialog) return;
       p->addba_pending = false;
       const uint16_t status = static_cast<uint16_t>(f.data[27] | f.data[28] << 8);
       const uint16_t params = static_cast<uint16_t>(f.data[29] | f.data[30] << 8);
       uint16_t win = static_cast<uint16_t>(params >> 6);
       if (!win || win > 64) win = 64;
-      if (status == 0 && _dev.sta_ba(p->wcid, from, 0, p->addba_ssn, win, true, true)) {
+      const uint16_t ssn = _dev.is_mt7925() ? awdl::next_qos_sequence(p->seq) : p->addba_ssn;
+      const bool installed = status == 0 && _dev.sta_ba(p->wcid, from, 0, ssn, win, true, true);
+      if (installed) {
         p->tx_ba = true;
         p->tx_ba_agreed_us = p->last_tx_ba_us = p->last_active_us = now_us();
         _tx_ba_sessions++;
         say("A-MPDU to %s agreed: window %u", mac_str(from).c_str(), win);
       } else {
-        if (_dev.is_mt7925()) p->ba_fallback = true;
+        if (_dev.is_mt7925()) {
+          p->ba_fallback = true;
+          if (status == 0)
+            say("STA BA enable failed peer=%s wcid=%u mcu_rc=%lld", mac_str(from).c_str(), p->wcid,
+                static_cast<long long>(_dev.last_awdl_sta_result()));
+        }
         say("A-MPDU to %s refused (status %u)", mac_str(from).c_str(), status);
       }
     } else if (action == 2 && f.len >= 24 + 6) { /* DELBA */
       Peer *p = find_peer(from);
-      if (!p) return;
+      if (!p || (_dev.is_mt7925() && !p->sta_ok)) return;
       const uint16_t params = static_cast<uint16_t>(f.data[26] | f.data[27] << 8);
       const bool peer_was_originator = (params & 0x0800) != 0;
       const uint8_t tid = static_cast<uint8_t>(params >> 12);
@@ -2030,7 +2393,16 @@ private:
   std::mutex _mutex;
   std::deque<ClientMsg> _queue;
   std::map<unsigned, bool> _inflight;
-  std::map<unsigned, uint8_t> _inflight_wcid;
+  std::map<unsigned, awdl::StaInflightToken> _inflight_wcid;
+  bool _sta_command_active = false;
+  struct PendingSta {
+    uint8_t wcid;
+    awdl::StaStep step;
+    const char *reason;
+    bool was_ok;
+    uint64_t started;
+  };
+  std::optional<PendingSta> _pending_sta;
   std::vector<uint8_t> _msg;
   Mac _own{}, _bssid{};
   bool _own_set = false, _bssid_set = false;
@@ -2076,6 +2448,7 @@ private:
   unsigned _trace_count = 0;
   std::set<unsigned> _trace_tokens, _retry_tokens, _ladder_tokens;
   std::map<unsigned, RetryFrame> _retry_candidates;
+  uint64_t _retry_enqueue_order = 0;
   std::deque<RetryFrame> _window_retry_queue;
   std::map<Mac, awdl::PeerTxWindow> _peer_windows;
   Mac _last_active_peer{};
@@ -2083,9 +2456,16 @@ private:
   awdl::TcpAckTracker _tcp_acks;
   mtk::RxBaReorder _rx_reorder;
   Clock::time_point _hold_since{}, _hold_off_until{}, _last_busy_at{};
-  uint64_t _unicast_acked = 0, _unicast_failed = 0, _last_unicast_done = 0, _unicast_stall_since_us = 0;
+  uint64_t _unicast_acked = 0, _unicast_failed = 0;
   bool _unicast_ba_reset_done = false;
   uint64_t _window_retries = 0, _window_retry_acked = 0, _zombie_purged = 0, _retry_expired = 0, _window_holds = 0;
+  std::optional<DiagnosticOutput> _diagnostics;
+  std::array<uint64_t, 256> _diagnostic_tokens{}; // MT7925 allocates at most 224 TX slots.
+  std::array<uint64_t, 15> _diagnostic_previous{};
+  uint64_t _diagnostic_submitted = 0, _diagnostic_tries = 0, _diagnostic_stalls = 0;
+  uint64_t _diagnostic_sample = 0;
+  uint64_t _next_tx_trace = 0;
+  uint64_t _diagnostic_max_us = 0, _diagnostic_total_us = 0;
 };
 
 /* ---- Self tests on the air ---- */
@@ -2646,7 +3026,14 @@ int main(int argc, char **argv) {
 
   Mt7902 dev(opt->mt7925);
   dev.he80 = opt->he80;
-  dev.set_logger([](const std::string &l) { std::printf("radio: %s\n", l.c_str()); std::fflush(stdout); });
+  dev.set_logger([](const std::string &l) {
+    if (radio_log_output) {
+      queue_radio_log("radio: " + l + '\n');
+      return;
+    }
+    std::printf("radio: %s\n", l.c_str());
+    std::fflush(stdout);
+  });
   dev.set_event_handler([mt7925 = opt->mt7925](const uint8_t *d, size_t len) {
     /* Unsolicited firmware events (and answers nobody waited for). */
     const size_t offset = mt7925 ? mt::mt7925::kRxHeaderExtra : 0;

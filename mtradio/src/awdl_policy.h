@@ -8,8 +8,10 @@
  */
 #pragma once
 #include "../../iwxradio/src/awdl_fcs.h"
+#include <array>
 #include <chrono>
 #include <map>
+#include <tuple>
 #include <vector>
 
 #include <cstddef>
@@ -17,6 +19,14 @@
 #include <cstring>
 
 namespace awdl {
+
+inline constexpr uint16_t next_qos_sequence(uint16_t last) {
+  return static_cast<uint16_t>((last + 1) & 0x0fffu);
+}
+
+inline constexpr uint8_t awdl_tx_tid(bool mt7925, bool pure_tcp_ack) {
+  return mt7925 && pure_tcp_ack ? 6u : 0u;
+}
 
 /* ---------------------------------------------------------- channels */
 
@@ -304,12 +314,14 @@ inline bool peer_tx_window(const uint8_t *frame, size_t length,
 }
 
 struct TcpSegment {
+  using IPv6 = std::array<uint8_t, 16>;
   uint16_t source = 0;
   uint16_t destination = 0;
   uint8_t flags = 0;
   uint32_t payload_bytes = 0;
   uint32_t sequence = 0;
   uint32_t acknowledgment = 0;
+  IPv6 source_ip{}, destination_ip{};
 };
 
 inline bool tcp_seq_leq(uint32_t a, uint32_t b) { return static_cast<int32_t>(a - b) <= 0; }
@@ -363,16 +375,21 @@ inline bool parse_awdl_tcp(const uint8_t *frame, size_t length, TcpSegment &out)
   if (tcp_header < 20u || tcp_header > tcp_length || tcp_length > length - header - 56u) return false;
   out = TcpSegment{be16(tcp), be16(tcp + 2), tcp[13], tcp_length - tcp_header,
                    be32(tcp + 4), be32(tcp + 8)};
+  std::memcpy(out.source_ip.data(), ip + 8, out.source_ip.size());
+  std::memcpy(out.destination_ip.data(), ip + 24, out.destination_ip.size());
   return true;
 }
 
-/* Tracks cumulative TCP ACKs received from the peer per (local_port, peer_port)
+/* Tracks cumulative TCP ACKs received from the peer per IPv6 socket pair
  * flow so already-acknowledged outbound data frames are never retransmitted
  * from MAC software retry queues. */
 class TcpAckTracker {
 public:
-  static uint32_t flow_key(uint16_t local_port, uint16_t peer_port) {
-    return (static_cast<uint32_t>(local_port) << 16) | peer_port;
+  using Flow = std::tuple<TcpSegment::IPv6, TcpSegment::IPv6, uint16_t, uint16_t>;
+
+  static Flow flow_key(const TcpSegment &tcp, bool incoming = false) {
+    if (incoming) return {tcp.destination_ip, tcp.source_ip, tcp.destination, tcp.source};
+    return {tcp.source_ip, tcp.destination_ip, tcp.source, tcp.destination};
   }
 
   void clear() { _acked.clear(); }
@@ -380,7 +397,7 @@ public:
   bool note_peer_rx(const uint8_t *frame, size_t len) {
     TcpSegment rx;
     if (!parse_awdl_tcp(frame, len, rx)) return false;
-    const uint32_t key = flow_key(rx.destination, rx.source);
+    const auto key = flow_key(rx, true);
     if (rx.flags & 0x04u) {
       _acked.erase(key);
       return false;
@@ -399,7 +416,7 @@ public:
   }
 
   void note_local_tx(const TcpSegment &tx) {
-    const uint32_t key = flow_key(tx.source, tx.destination);
+    const auto key = flow_key(tx);
     if ((tx.flags & 0x04u) != 0 || ((tx.flags & 0x02u) != 0 && (tx.flags & 0x10u) == 0))
       _acked.erase(key);
   }
@@ -408,7 +425,7 @@ public:
     TcpSegment tx;
     if (!parse_awdl_tcp(frame, len, tx)) return false;
     if (tx.payload_bytes == 0 || (tx.flags & 0x07u) != 0) return false;
-    const auto it = _acked.find(flow_key(tx.source, tx.destination));
+    const auto it = _acked.find(flow_key(tx));
     if (it == _acked.end()) return false;
     const uint32_t seq_end = tx.sequence + tx.payload_bytes;
     const uint32_t ahead = it->second - seq_end;
@@ -416,8 +433,14 @@ public:
   }
 
 private:
-  std::map<uint32_t, uint32_t> _acked;
+  std::map<Flow, uint32_t> _acked;
 };
+
+inline bool tcp_replaces(const TcpSegment &queued, const TcpSegment &sent) {
+  return queued.payload_bytes && sent.payload_bytes >= queued.payload_bytes &&
+         queued.sequence == sent.sequence && (sent.flags & queued.flags & 0x07u) == (queued.flags & 0x07u) &&
+         TcpAckTracker::flow_key(queued) == TcpAckTracker::flow_key(sent);
+}
 
 /* Whether the sequence names `ch` as an AWDL channel. Slots 6, 7, 14, 15 are
  * the phone's own Wi-Fi; a channel there counts only with wifi_too and when

@@ -124,8 +124,24 @@ uint32_t Mt7902::reg_addr(uint32_t addr) { /* __mt7921_reg_addr */
   return 0;
 }
 
-uint32_t Mt7902::rr(uint32_t addr) { return _proxy.read32(reg_addr(addr)); }
-void Mt7902::wr(uint32_t addr, uint32_t value) { _proxy.write32(reg_addr(addr), value); }
+void Mt7902::StaMcuTiming::reg(uint64_t elapsed) {
+  ++regs;
+  reg_us += elapsed;
+  reg_max_us = std::max(reg_max_us, elapsed);
+}
+
+uint32_t Mt7902::rr(uint32_t addr) {
+  const auto start = _mcu_timing ? trace_clock_us() : 0;
+  const auto value = _proxy.read32(reg_addr(addr));
+  if (start) _mcu_timing->reg(trace_clock_us() - start);
+  return value;
+}
+
+void Mt7902::wr(uint32_t addr, uint32_t value) {
+  const auto start = _mcu_timing ? trace_clock_us() : 0;
+  _proxy.write32(reg_addr(addr), value);
+  if (start) _mcu_timing->reg(trace_clock_us() - start);
+}
 
 uint32_t Mt7902::rmw(uint32_t addr, uint32_t mask, uint32_t value) {
   const uint32_t at = reg_addr(addr);
@@ -319,6 +335,13 @@ void Mt7902::reset_rx(RxRing &r) { /* queue reset + mt76_dma_rx_fill */
   wr(ring_reg(false, r.hw, kRingSize), r.n);
   wr(ring_reg(false, r.hw, kRingDescBase), static_cast<uint32_t>(r.desc.pa));
   r.tail = 0;
+  r.partial.clear();
+  r.discard_partial = r.refill_pending = false;
+  r.dropped_descriptors = 0;
+  r.last_drop_ctrl = r.last_drop_buf1 = r.last_drop_info = 0;
+  r.trace_visible.fill(0);
+  r.partial_visible_us = 0;
+  r.partial_read_us = 0;
   /* The card owns [dma_idx, cpu_idx): all but one descriptor. */
   wr(ring_reg(false, r.hw, kRingCpuIdx), r.n - 1);
 }
@@ -367,6 +390,8 @@ bool Mt7902::reset_and_dma(std::string &error) {
   /* TX tokens: one page per frame in flight (TXD+TXP, then the frame). */
   _tx_slots.clear();
   _tx_free_slots.clear();
+  _mt7925_token_slots.fill(0);
+  _next_mt7925_tx_token = 0;
   _tx_dirty = false;
   const uint16_t max_slots = _probe_mt7925 ? 224 : 96;
   for (uint16_t i = 0; i < max_slots; i++) {
@@ -397,15 +422,26 @@ bool Mt7902::tx_raw(TxRing &r, const void *data, size_t len, unsigned timeout_ms
   if (len > DmaPool::kPageBytes) return false;
   const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
   for (;;) {
-    const unsigned done = rr(ring_reg(true, r.hw, kRingDmaIdx)) % r.n;
-    const unsigned outstanding = (r.head + r.n - done) % r.n;
-    if (outstanding + 1 < r.bufs.size()) break;
+    if (try_tx_raw(r, data, len)) return true;
     if (_proxy.failed() || Clock::now() > deadline) {
+      const auto done = rr(ring_reg(true, r.hw, kRingDmaIdx)) % r.n;
       log(format("mt7902: TX ring %u stuck (cpu %u, dma %u)", r.hw, r.head, done));
       return false;
     }
+    const auto start = _mcu_timing ? trace_clock_us() : 0;
     Sleep(0);
+    if (start) {
+      ++_mcu_timing->waits;
+      _mcu_timing->idle_us += trace_clock_us() - start;
+    }
   }
+}
+
+bool Mt7902::try_tx_raw(TxRing &r, const void *data, size_t len, uint64_t *publish_at) {
+  if (_mcu_timing) ++_mcu_timing->tx_tries;
+  const unsigned done = rr(ring_reg(true, r.hw, kRingDmaIdx)) % r.n;
+  const unsigned outstanding = (r.head + r.n - done) % r.n;
+  if (_proxy.failed() || outstanding + 1 >= r.bufs.size()) return false;
   const DmaBuf &b = r.bufs[r.head % r.bufs.size()];
   std::memcpy(b.va, data, len);
   volatile Desc *d = desc_at(r.desc, r.head);
@@ -415,17 +451,37 @@ bool Mt7902::tx_raw(TxRing &r, const void *data, size_t len, unsigned timeout_ms
   d->ctrl = static_cast<uint32_t>(len) << kDescSdLen0Shift | kDescLastSec0;
   r.head = (r.head + 1) % r.n;
   MemoryBarrier();
+  if (publish_at) *publish_at = trace_clock_us();
   wr(ring_reg(true, r.hw, kRingCpuIdx), r.head);
   return !_proxy.failed();
 }
 
-bool Mt7902::rx_take(RxRing &r, std::vector<uint8_t> &out, bool defer_refill) {
+// RX writeback flags follow mt76_dma_should_drop_buf(); TX uses a different layout.
+static bool rx_should_drop(uint32_t ctrl, uint32_t buf1, uint32_t info) {
+  constexpr uint32_t version = bit(7), to_host_a = bit(12), pn_check_fail = bit(13), drop = bit(14);
+  constexpr uint32_t dma_fragment = bit(9);
+  if (!(ctrl & version)) return (ctrl & (to_host_a | drop)) != 0;
+  switch ((buf1 >> 12) & 15u) {
+  case 1: return true; // Repeated packet.
+  case 2: return !(info & dma_fragment); // An old packet is usable only as a DMA fragment.
+  default: return (ctrl & pn_check_fail) != 0;
+  }
+}
+
+bool Mt7902::rx_take(RxRing &r, std::vector<uint8_t> &out, bool defer_refill, bool mcu_wait) {
   out.clear();
+  const bool split_rx = is_mt7925();
+  if (split_rx) out.swap(r.partial);
   unsigned waits = 0;
+  unsigned segments = 0;
   for (;;) {
     volatile Desc *d = desc_at(r.desc, r.tail);
     const uint32_t ctrl = d->ctrl;
     if (!(ctrl & kDescDmaDone)) {
+      if (split_rx) {
+        r.partial.swap(out);
+        return false;
+      }
       if (out.empty()) return false;
       /* The rest of a frame in several segments is on its way. */
       if (++waits > 100000) {
@@ -438,7 +494,32 @@ bool Mt7902::rx_take(RxRing &r, std::vector<uint8_t> &out, bool defer_refill) {
     MemoryBarrier();
     const uint32_t len = (ctrl >> kDescSdLen0Shift) & kDescSdLen0Mask;
     const DmaBuf &b = r.bufs[r.tail];
-    out.insert(out.end(), b.va, b.va + std::min<uint32_t>(len, r.buf_len));
+    if (_trace_tx_free && !r.partial_visible_us && !r.discard_partial) {
+      r.partial_read_us = trace_clock_us();
+      r.partial_visible_us = r.trace_visible[r.tail] ? r.trace_visible[r.tail] : r.partial_read_us;
+      r.partial_desc = r.tail;
+      r.partial_writeback = {ctrl, d->buf1, d->info};
+    }
+    if (_trace_tx_free) {
+      ++r.trace_descriptors;
+      r.trace_visible[r.tail] = 0;
+    }
+    if (split_rx) {
+      const auto buf1 = d->buf1, info = d->info;
+      if (rx_should_drop(ctrl, buf1, info)) {
+        ++r.dropped_descriptors;
+        r.last_drop_ctrl = ctrl;
+        r.last_drop_buf1 = buf1;
+        r.last_drop_info = info;
+        r.discard_partial = true;
+        out.clear();
+      }
+    }
+    if (split_rx && (len > r.buf_len || out.size() + len > 0xffffu)) {
+      r.discard_partial = true;
+      out.clear();
+    }
+    if (!r.discard_partial) out.insert(out.end(), b.va, b.va + std::min<uint32_t>(len, r.buf_len));
     const bool last = (ctrl & kDescLastSec0) != 0;
     d->buf0 = static_cast<uint32_t>(b.pa);
     d->buf1 = 0;
@@ -447,17 +528,39 @@ bool Mt7902::rx_take(RxRing &r, std::vector<uint8_t> &out, bool defer_refill) {
     d->ctrl = r.buf_len << kDescSdLen0Shift;
     const unsigned refilled = r.tail;
     r.tail = (r.tail + 1) % r.n;
-    if (!defer_refill) {
+    if (defer_refill) {
+      r.refill_pending = true;
+    } else {
       MemoryBarrier();
       wr(ring_reg(false, r.hw, kRingCpuIdx), refilled);
+      r.refill_pending = false;
     }
-    if (last) return true;
+    if (last) {
+      if (_trace_tx_free && !r.discard_partial) {
+        _trace_visible_us = r.partial_visible_us;
+        _trace_read_us = r.partial_read_us;
+        _trace_rx_ring = r.hw;
+        _trace_rx_desc = r.partial_desc;
+        _trace_rx_mcu_wait = mcu_wait;
+        _trace_rx_writeback = r.partial_writeback;
+      }
+      r.partial_visible_us = 0;
+      if (!r.discard_partial) return true;
+      r.discard_partial = false;
+      // A caller which peeked the header must never receive the following frame.
+      if (!defer_refill) return false;
+    }
+    if (split_rx && ++segments == r.n) {
+      r.partial.swap(out);
+      return false;
+    }
   }
 }
 
 void Mt7902::flush_rx(RxRing &r) {
   MemoryBarrier();
   wr(ring_reg(false, r.hw, kRingCpuIdx), (r.tail + r.n - 1) % r.n);
+  r.refill_pending = false;
 }
 
 /* ---- MCU ---- */
@@ -466,24 +569,34 @@ size_t Mt7902::mcu_rx_header_size() const {
   return sizeof(McuRxd) + (_probe_mt7925 ? mt7925::kRxHeaderExtra : 0);
 }
 
-bool Mt7902::mcu_send(const Command &cmd, const void *data, size_t len, bool wait,
-                      std::vector<uint8_t> *answer, unsigned timeout_ms, bool log_timeout) {
+uint8_t Mt7902::next_mcu_seq() {
+  const auto now = (_probe_mt7925 && _awdl_seq_reserved) ? trace_clock_us() : 0;
+  for (unsigned candidate = 0; candidate < 15; ++candidate) {
+    _seq = _seq == 15 ? 1 : static_cast<uint8_t>(_seq + 1);
+    if (_awdl_sta && _awdl_sta->seq == _seq) continue;
+    if (now && _retired_awdl_seq[_seq] > now) continue;
+    _retired_awdl_seq[_seq] = 0;
+    return _seq;
+  }
+  return 0;
+}
+
+std::vector<uint8_t> Mt7902::mcu_message(const Command &cmd, const void *data, size_t len,
+                                         uint8_t seq) const {
   /* mt76_connac2_mcu_fill_message */
-  _seq = static_cast<uint8_t>((_seq + 1) & 0xf);
-  if (!_seq) _seq = 1;
+  if (len > DmaPool::kPageBytes - (cmd.uni ? sizeof(McuUniTxd) : sizeof(McuTxd))) return {};
   std::vector<uint8_t> msg;
   const uint32_t header_format = _probe_mt7925 ? kHdrFormatCmd << 14
                                               : kTxd1LongFormat | kHdrFormatCmd << 16;
   if (cmd.uni) {
     McuUniTxd u{};
     msg.resize(sizeof(u) + len);
-    if (msg.size() > DmaPool::kPageBytes) return false;
     u.txd[0] = static_cast<uint32_t>(msg.size()) | kTxTypeCmd << 23 | kTxMcuPortRxQ0 << 25;
     u.txd[1] = header_format;
     u.len = static_cast<uint16_t>(msg.size() - sizeof(u.txd));
     u.cid = cmd.cid;
     u.pkt_type = kMcuPktId;
-    u.seq = _seq;
+    u.seq = seq;
     u.s2d_index = kMcuS2dH2n;
     u.option = cmd.query ? kMcuCmdUniQueryAck : kMcuCmdUniExtAck;
     if (_probe_mt7925 && cmd.cid == mt7925::kChipConfig) u.option &= ~1u;
@@ -491,7 +604,6 @@ bool Mt7902::mcu_send(const Command &cmd, const void *data, size_t len, bool wai
     if (len) std::memcpy(msg.data() + sizeof(u), data, len);
   }
   if (!cmd.uni) msg.resize(sizeof(McuTxd) + len);
-  if (msg.size() > DmaPool::kPageBytes) return false;
   McuTxd t{};
   t.txd[0] = static_cast<uint32_t>(msg.size()) | kTxTypeCmd << 23 | kTxMcuPortRxQ0 << 25;
   t.txd[1] = header_format;
@@ -499,7 +611,7 @@ bool Mt7902::mcu_send(const Command &cmd, const void *data, size_t len, bool wai
   t.pq_id = static_cast<uint16_t>(kTxPortIdxMcu << 15 | kTxMcuPortRxQ0 << 10);
   t.cid = cmd.cid;
   t.pkt_type = kMcuPktId;
-  t.seq = _seq;
+  t.seq = seq;
   t.ext_cid = cmd.ext_cid;
   if (cmd.ext_cid || cmd.ce) {
     t.set_query = cmd.query ? kMcuQQuery : kMcuQSet;
@@ -512,25 +624,75 @@ bool Mt7902::mcu_send(const Command &cmd, const void *data, size_t len, bool wai
     std::memcpy(msg.data(), &t, sizeof(t));
     if (len) std::memcpy(msg.data() + sizeof(t), data, len);
   }
-  if (!tx_raw(_tx_mcu, msg.data(), msg.size())) return false;
-  if (!wait) return true;
+  return msg;
+}
 
-  const uint8_t seq = _seq;
+bool Mt7902::mcu_send(const Command &cmd, const void *data, size_t len, bool wait,
+                      std::vector<uint8_t> *answer, unsigned timeout_ms, bool log_timeout,
+                      int64_t *uni_result) {
+  if (uni_result) *uni_result = mt7925::kStaNotSubmitted;
+  if (_probe_mt7925 && wait) {
+    // A synchronous RX callback can enter here before the enclosing poll posts
+    // its buffers. Publish both rings so the command reply has a destination.
+    for (auto *ring : {&_rx_data, &_rx_mcu}) {
+      if (!ring->refill_pending) continue;
+      const auto cidx = ring_reg(false, ring->hw, kRingCpuIdx);
+      const auto before = _trace_tx_free ? rr(cidx) : 0;
+      flush_rx(*ring);
+      if (_trace_tx_free) {
+        const auto after = rr(cidx);
+        const auto dma = rr(ring_reg(false, ring->hw, kRingDmaIdx));
+        log(format("TX-free MCU pre-wait refill cmd=%02x at_us=%llu ring=%u "
+                   "cpu_before=%u cpu_after=%u expected=%u dma=%u tail=%u pending=%u",
+                   cmd.cid, trace_clock_us(), ring->hw, before, after,
+                   (ring->tail + ring->n - 1) % ring->n, dma, ring->tail, ring->refill_pending));
+      }
+    }
+  }
+  const uint8_t seq = next_mcu_seq();
+  if (!seq) return false;
+  const auto msg = mcu_message(cmd, data, len, seq);
+  const auto submit_start = _mcu_timing ? trace_clock_us() : 0;
+  const bool sent = !msg.empty() && tx_raw(_tx_mcu, msg.data(), msg.size());
+  if (submit_start) {
+    _mcu_timing->submit_us = trace_clock_us() - submit_start;
+    if (sent) _mcu_timing->submitted = trace_clock_us();
+  }
+  if (!sent) return false;
+  if (!wait) return true;
+  if (uni_result) *uni_result = mt7925::kStaTimeout;
+
   const auto wait_start = Clock::now();
   const auto deadline = wait_start + std::chrono::milliseconds(timeout_ms);
   std::vector<uint8_t> frame;
   unsigned idle = 0;
   while (Clock::now() < deadline) {
-    if (!rx_take(_rx_mcu, frame)) {
+    auto *timing = _mcu_timing;
+    const auto rx_start = timing ? trace_clock_us() : 0;
+    const bool received = rx_take(_rx_mcu, frame, false, true);
+    if (timing) {
+      ++timing->rx_tries;
+      timing->rx_us += trace_clock_us() - rx_start;
+    }
+    if (!received) {
       if (_probe_mt7925) {
+        const auto callback_start = timing ? trace_clock_us() : 0;
+        poll_data_tx_free();
+        const auto idle_start = timing ? trace_clock_us() : 0;
         if (Clock::now() - wait_start < std::chrono::milliseconds(4)) YieldProcessor();
         else Sleep(1);
+        if (timing) {
+          ++timing->waits;
+          timing->callback_us += idle_start - callback_start;
+          timing->idle_us += trace_clock_us() - idle_start;
+        }
       } else if (++idle > 64) {
         Sleep(1);
       }
       continue;
     }
     idle = 0;
+    if (awdl_sta_reply(frame)) continue;
     if (cmd.wait_nic_capability) {
       const auto reply = mt7925::nic_capability_reply(frame, seq);
       switch (reply.kind) {
@@ -549,6 +711,15 @@ bool Mt7902::mcu_send(const Command &cmd, const void *data, size_t len, bool wai
       case mt7925::NicReplyKind::ack:
         continue; // A successful command acknowledgement carries no capabilities.
       }
+    } else if (uni_result) {
+      const auto started = timing ? trace_clock_us() : 0;
+      const bool matched = mt7925::uni_command_result(frame, seq, static_cast<uint8_t>(cmd.cid), *uni_result);
+      if (timing) timing->match_us += trace_clock_us() - started;
+      if (matched) {
+        if (timing) timing->reply = trace_clock_us();
+        if (Clock::now() >= deadline) *uni_result = mt7925::kStaTimeout;
+        return *uni_result == 0;
+      }
     } else if (frame.size() >= mcu_rx_header_size()) {
       const auto *rxd = reinterpret_cast<const McuRxd *>(frame.data());
       const uint8_t rx_seq = _probe_mt7925 ? frame[offsetof(McuRxd, seq) + mt7925::kRxHeaderExtra]
@@ -558,7 +729,17 @@ bool Mt7902::mcu_send(const Command &cmd, const void *data, size_t len, bool wai
         return true;
       }
     }
-    handle_rx(frame);
+    const auto callback_start = timing ? trace_clock_us() : 0;
+    dispatch_mcu_wait(frame);
+    if (_probe_mt7925) poll_data_tx_free();
+    if (timing) {
+      ++timing->unmatched;
+      timing->callback_us += trace_clock_us() - callback_start;
+    }
+  }
+  if (uni_result && _probe_mt7925 && cmd.cid == kMcuUniStaRecUpdate) {
+    _awdl_seq_reserved = true;
+    _retired_awdl_seq[seq] = trace_clock_us() + 10000000;
   }
   if (!log_timeout) return false;
   log(format("%s: no answer to MCU command %s%02x/%02x (seq %u); WM ring cpu %u dma %u, event ring cpu %u dma %u tail %u",
@@ -566,6 +747,120 @@ bool Mt7902::mcu_send(const Command &cmd, const void *data, size_t len, bool wai
              rr(ring_reg(true, _tx_mcu.hw, kRingDmaIdx)), rr(ring_reg(false, _rx_mcu.hw, kRingCpuIdx)),
              rr(ring_reg(false, _rx_mcu.hw, kRingDmaIdx)), _rx_mcu.tail));
   return false;
+}
+
+void Mt7902::dispatch_mcu_wait(std::vector<uint8_t> &frame) {
+  if (_probe_mt7925 && _on_rx && frame.size() >= 8) {
+    const unsigned type = frame[3] >> 3;
+    // An MCU-ring WLAN frame can invoke Relay, which can synchronously send STA_REC again.
+    if (type == kPktTypeNormal || type == kPktTypeNormalMcu ||
+        (type == kPktTypeRxEvent && (frame[2] & 15u) == 1)) {
+      // shortcut: bound the synchronous backlog to one ring, log drops for stalled control traffic.
+      if (_mcu_deferred.size() < _rx_mcu.n) _mcu_deferred.push_back(std::move(frame));
+      else ++_mcu_deferred_drops;
+      return;
+    }
+  }
+  handle_rx(frame);
+}
+
+void Mt7902::drain_mcu_deferred() {
+  const auto generation = _rx_sync_sta_generation;
+  for (unsigned n = 0; n < 64 && !_mcu_deferred.empty(); ++n) {
+    auto frame = std::move(_mcu_deferred.front());
+    _mcu_deferred.pop_front();
+    handle_rx(frame);
+    if (generation != _rx_sync_sta_generation) break;
+  }
+}
+
+void Mt7902::prepare_awdl_sta(const void *data, size_t size) {
+  auto &sta = *_awdl_sta;
+  sta.seq = next_mcu_seq();
+  if (sta.seq) sta.msg = mcu_message(uni_cmd(kMcuUniStaRecUpdate), data, size, sta.seq);
+  if (sta.msg.empty()) sta.result = mt7925::kStaNotSubmitted;
+}
+
+std::optional<int64_t> Mt7902::service_awdl_sta() {
+  if (!_awdl_sta) return {};
+  auto &sta = *_awdl_sta;
+  const auto now = trace_clock_us();
+  if (!sta.result && now >= sta.deadline) {
+    if (sta.sent) {
+      _awdl_seq_reserved = true;
+      _retired_awdl_seq[sta.seq] = now + 10000000;
+    }
+    sta.result = sta.sent ? mt7925::kStaTimeout : mt7925::kStaNotSubmitted;
+  }
+  if (!sta.result && !sta.sent && now >= sta.next_submit) {
+    // The main loop retries a full command ring on later passes.
+    auto *previous = _mcu_timing;
+    if (sta.timing.start) _mcu_timing = &sta.timing;
+    const bool sent = try_tx_raw(_tx_mcu, sta.msg.data(), sta.msg.size(),
+                                 sta.timing.start ? &sta.timing.publish_at : nullptr);
+    _mcu_timing = previous;
+    const auto end = trace_clock_us();
+    sta.timing.submit_us += end - now;
+    sta.next_submit = end + 1000;
+    if (sent) {
+      sta.sent = end;
+      sta.timing.submitted = end;
+      sta.deadline = end + uint64_t(sta_cmd_timeout_ms) * 1000;
+    } else if (_proxy.failed()) {
+      sta.result = mt7925::kStaNotSubmitted;
+    }
+  }
+  if (!sta.result) return {};
+  const auto result = *sta.result;
+  log_sta_mcu(sta.timing, "async", sta.add ? "add" : "remove", sta.wcid, sta.seq, result);
+  _awdl_sta.reset();
+  return result;
+}
+
+
+
+bool Mt7902::awdl_sta_reply(const std::vector<uint8_t> &frame) {
+  if (!_awdl_sta && !_awdl_seq_reserved) return false;
+  constexpr size_t seq_offset = offsetof(McuRxd, seq) + mt7925::kRxHeaderExtra;
+  if (frame.size() <= seq_offset) return false;
+  const auto seq = frame[seq_offset];
+  if (!seq || seq >= _retired_awdl_seq.size()) return false;
+  int64_t result = 0;
+  if (_awdl_sta && _awdl_sta->sent && _awdl_sta->seq == seq && !_awdl_sta->result) {
+    auto &sta = *_awdl_sta;
+    const auto start = sta.timing.start ? trace_clock_us() : 0;
+    const bool matched = mt7925::uni_command_result(frame, seq, kMcuUniStaRecUpdate, result);
+    if (start) sta.timing.match_us += trace_clock_us() - start;
+    if (matched) {
+      const auto now = trace_clock_us();
+      sta.timing.reply = now;
+      sta.result = now < sta.deadline ? result : mt7925::kStaTimeout;
+      return true;
+    }
+  }
+  if (_retired_awdl_seq[seq] && mt7925::uni_command_result(frame, seq, kMcuUniStaRecUpdate, result)) {
+    _retired_awdl_seq[seq] = 0;
+    return true;
+  }
+  return false;
+}
+
+void Mt7902::log_sta_mcu(const StaMcuTiming &t, const char *mode, const char *op,
+                         unsigned wcid, unsigned seq, int64_t result) {
+  if (!t.start) return;
+  const uint64_t finish = trace_clock_us();
+  log(format("STA MCU timing mode=%s op=%s wcid=%u seq=%u rc=%lld start_us=%llu total_us=%llu "
+             "submit_us=%llu submit_elapsed_us=%llu wait_us=%llu response_us=%llu timeout_ms=%u "
+             "publish_begin_us=%llu submitted_at_us=%llu reply_at_us=%llu "
+             "tx_tries=%u rx_tries=%u waits=%u "
+             "idle_us=%llu rx_us=%llu match_us=%llu callback_us=%llu unmatched=%u "
+             "reg_calls=%u reg_us=%llu reg_max_us=%llu deferred_drops=%llu",
+             mode, op, wcid, seq, result, t.start, finish - t.start, t.submit_us,
+             (t.submitted ? t.submitted : finish) - t.start, t.submitted ? finish - t.submitted : 0,
+             t.reply && t.submitted ? t.reply - t.submitted : 0, sta_cmd_timeout_ms,
+             t.publish_at, t.submitted, t.reply,
+             t.tx_tries, t.rx_tries, t.waits, t.idle_us, t.rx_us, t.match_us, t.callback_us, t.unmatched,
+             t.regs, t.reg_us, t.reg_max_us, _mcu_deferred_drops));
 }
 
 void Mt7902::poll_events() {

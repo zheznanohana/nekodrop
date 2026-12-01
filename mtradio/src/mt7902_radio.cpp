@@ -528,18 +528,18 @@ int Mt7902::transmit_sta(const uint8_t *frame, size_t len, uint8_t wcid, uint8_t
   return queue_frame(frame, len, txd);
 }
 
+uint16_t Mt7902::allocate_mt7925_tx_token(uint16_t slot) {
+  uint16_t id;
+  do {
+    id = _next_mt7925_tx_token;
+    _next_mt7925_tx_token = static_cast<uint16_t>((id + 1u) % _mt7925_token_slots.size());
+  } while (_mt7925_token_slots[id]);
+  _mt7925_token_slots[id] = static_cast<uint16_t>(slot + 1u);
+  return id;
+}
+
 int Mt7902::queue_frame(const uint8_t *frame, size_t len, uint32_t txd[8]) {
   if (len > DmaPool::kPageBytes - kTxFrameOffset || _tx_free_slots.empty()) return -1;
-  const uint16_t token = _tx_free_slots.back();
-  const DmaBuf &page = _tx_slots[token].page;
-  std::memcpy(page.va + kTxFrameOffset, frame, len);
-  HwTxp txp{};
-  txp.msdu_id[0] = static_cast<uint16_t>(token | kMsduIdValid);
-  txp.ptr[0].buf0 = static_cast<uint32_t>(page.pa + kTxFrameOffset);
-  txp.ptr[0].len0 = static_cast<uint16_t>((len & 0xfff) | kTxdLenLast);
-  std::memcpy(page.va, txd, 8 * sizeof(uint32_t));
-  std::memcpy(page.va + kTxdSize, &txp, sizeof(txp));
-
   /* One descriptor: the TXD+TXP; the card fetches the frame itself.
    * When _tx_slots.size() < r.n (224 < 256), outstanding descriptors can never
    * reach r.n - 1, avoiding a synchronous UMDF DMA_IDX read per packet. */
@@ -548,6 +548,16 @@ int Mt7902::queue_frame(const uint8_t *frame, size_t len, uint32_t txd[8]) {
     const unsigned done = rr(0xd4300 + r.hw * 0x10 + 0xc) % r.n;
     if ((r.head + 1) % r.n == done) return -1;
   }
+  const uint16_t token = _tx_free_slots.back();
+  const uint16_t wire_token = is_mt7925() ? allocate_mt7925_tx_token(token) : token;
+  const DmaBuf &page = _tx_slots[token].page;
+  std::memcpy(page.va + kTxFrameOffset, frame, len);
+  HwTxp txp{};
+  txp.msdu_id[0] = static_cast<uint16_t>(wire_token | kMsduIdValid);
+  txp.ptr[0].buf0 = static_cast<uint32_t>(page.pa + kTxFrameOffset);
+  txp.ptr[0].len0 = static_cast<uint16_t>((len & 0xfff) | kTxdLenLast);
+  std::memcpy(page.va, txd, 8 * sizeof(uint32_t));
+  std::memcpy(page.va + kTxdSize, &txp, sizeof(txp));
   volatile Desc *d = reinterpret_cast<volatile Desc *>(r.desc.va) + r.head;
   d->buf0 = static_cast<uint32_t>(page.pa);
   d->buf1 = 0;
@@ -557,11 +567,19 @@ int Mt7902::queue_frame(const uint8_t *frame, size_t len, uint32_t txd[8]) {
   r.head = (r.head + 1) % r.n;
   _tx_slots[token].in_use = true;
   _tx_free_slots.pop_back();
+  if (_trace_tx_free && token < _trace_tx_pending.size()) {
+    const int seq = len >= 24 && (frame[0] & 0x0cu) != 0x04u
+                        ? (frame[22] >> 4) | (frame[23] << 4) : -1;
+    _trace_tx_descriptors[(r.head + r.n - 1) % r.n] = token;
+    _trace_tx_pending[token] = {++_trace_tx_serial, trace_clock_us(), 0, 0,
+                                txd[1] & 0x3ffu, (txd[1] >> 21) & 0xfu, seq};
+  }
   if (_tx_batch) {
     _tx_dirty = true;
   } else {
     MemoryBarrier();
     wr(0xd4300 + r.hw * 0x10 + 0x8, r.head);
+    if (_trace_tx_free) trace_tx_published();
   }
   return _proxy.failed() ? -1 : token;
 }
@@ -571,6 +589,70 @@ void Mt7902::flush_tx() {
   _tx_dirty = false;
   MemoryBarrier();
   wr(0xd4300 + _tx_data.hw * 0x10 + 0x8, _tx_data.head);
+  if (_trace_tx_free) trace_tx_published();
+}
+
+uint64_t Mt7902::trace_clock_us() {
+  return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+void Mt7902::trace_tx_published() {
+  const auto now = trace_clock_us();
+  for (auto seq = _trace_published; seq < _trace_tx_serial; ++seq) {
+    const auto descriptor = (_tx_data.head + _tx_data.n - (_trace_tx_serial - seq)) % _tx_data.n;
+    auto &pending = _trace_tx_pending[_trace_tx_descriptors[descriptor]];
+    if (pending.serial == seq + 1) pending.submitted_us = now;
+  }
+  _trace_published = _trace_tx_serial;
+  _trace_published_head = _tx_data.head;
+}
+
+void Mt7902::sample_tx_free_rings(uint64_t now) {
+  if (now - _trace_last_sample_us < 4000) return;
+  _trace_last_sample_us = now;
+  const auto &tx = _tx_data;
+  const auto dma = rr(0xd4300 + tx.hw * 0x10 + 0xc) % tx.n;
+  const auto behind = (_trace_published_head + tx.n - dma) % tx.n;
+  // At most 224 live tokens in a 256-entry ring, so the outstanding tail
+  // cannot wrap a whole ring. This is an observation, not a hardware timestamp.
+  if (_trace_published >= behind) {
+    const auto consumed = _trace_published - behind;
+    for (auto &pending : _trace_tx_pending)
+      if (pending.serial && pending.serial <= consumed && pending.submitted_us && !pending.dma_seen_us)
+        pending.dma_seen_us = now;
+  }
+  for (auto *r : {&_rx_data, &_rx_mcu}) {
+    bool start = r->partial.empty() && !r->discard_partial;
+    for (unsigned i = 0; i < 8 && i < r->n; ++i) {
+      const unsigned slot = (r->tail + i) % r->n;
+      const auto ctrl = (reinterpret_cast<volatile Desc *>(r->desc.va) + slot)->ctrl;
+      if (!(ctrl & kDescDmaDone)) break;
+      if (start && !r->trace_visible[slot]) r->trace_visible[slot] = now;
+      start = (ctrl & kDescLastSec0) != 0;
+    }
+  }
+  if (now - _trace_last_ring_sample_us >= 32000u) {
+    _trace_last_ring_sample_us = now;
+    const auto head = [](const RxRing &r) {
+      const auto *d = reinterpret_cast<volatile Desc *>(r.desc.va) + r.tail;
+      const auto ctrl = d->ctrl;
+      if (!(ctrl & kDescDmaDone)) return RxWriteback{ctrl};
+      MemoryBarrier();
+      return RxWriteback{ctrl, d->buf1, d->info};
+    };
+    auto &sample = _trace_ring_recent[_trace_ring_samples++ % _trace_ring_recent.size()];
+    sample = {
+        now, _trace_published_head, dma,
+        rr(0xd4500 + _rx_data.hw * 0x10 + 0x8), rr(0xd4500 + _rx_data.hw * 0x10 + 0xc), _rx_data.tail,
+        rr(0xd4500 + _rx_mcu.hw * 0x10 + 0x8), rr(0xd4500 + _rx_mcu.hw * 0x10 + 0xc), _rx_mcu.tail,
+        false, false, head(_rx_data), head(_rx_mcu)};
+    sample.data_ready = (sample.data_head.ctrl & kDescDmaDone) != 0;
+    sample.event_ready = (sample.event_head.ctrl & kDescDmaDone) != 0;
+    const auto rx_low = [](const RxRing &r, unsigned cpu, unsigned dma) {
+      return cpu < r.n && dma < r.n && (cpu + r.n - dma) % r.n <= 8;
+    };
+  }
 }
 
 void Mt7902::handle_tx_free(const uint8_t *data, size_t len) { /* mt7921_mac_tx_free */
@@ -596,7 +678,16 @@ void Mt7902::handle_tx_free(const uint8_t *data, size_t len) { /* mt7921_mac_tx_
 }
 
 void Mt7902::handle_rx(const std::vector<uint8_t> &buf) { /* mt7921_queue_rx_skb + fill_rx */
-  if (buf.size() < 8) return;
+  if (awdl_sta_reply(buf)) return;
+  if (buf.size() < 8) {
+    if (_trace_tx_free && buf.size() >= 4) {
+      uint32_t header;
+      std::memcpy(&header, buf.data(), sizeof(header));
+      if ((header >> kRxd0PktTypeShift) == kPktTypeTxrxNotify)
+        trace_tx_free(0x7fff, header, 0, 0, 0, false, false, false, trace_clock_us());
+    }
+    return;
+  }
   const uint32_t *rxd = reinterpret_cast<const uint32_t *>(buf.data());
   const uint32_t type = rxd[0] >> kRxd0PktTypeShift;
   rx_types[type & 31]++;
@@ -658,19 +749,81 @@ unsigned Mt7902::poll() {
     }
     return n;
   }
+  const auto start = _trace_tx_free ? trace_clock_us() : 0;
+  const auto gap = start && _trace_poll_start ? start - _trace_poll_start : 0;
+  if (start) {
+    _trace_poll_start = start;
+    sample_tx_free_rings(start);
+  }
+  const auto generation = _rx_sync_sta_generation;
+  drain_mcu_deferred();
   unsigned data_n = 0;
-  while (data_n < 256 && rx_take(_rx_data, _rx_scratch, true)) {
+  while (data_n < 256 && generation == _rx_sync_sta_generation && rx_take(_rx_data, _rx_scratch, true)) {
     handle_rx(_rx_scratch);
     data_n++;
   }
-  if (data_n) flush_rx(_rx_data);
+  if (_rx_data.refill_pending) flush_rx(_rx_data);
   unsigned mcu_n = 0;
-  while (rx_take(_rx_mcu, _rx_scratch, true)) {
-    handle_rx(_rx_scratch);
+  while (mcu_n < _rx_mcu.n && generation == _rx_sync_sta_generation) {
+    auto *timing = _awdl_sta && _awdl_sta->sent && !_awdl_sta->result && _awdl_sta->timing.start
+                       ? &_awdl_sta->timing : nullptr;
+    const auto rx_start = timing ? trace_clock_us() : 0;
+    const bool received = rx_take(_rx_mcu, _rx_scratch, true);
+    if (timing) {
+      ++timing->rx_tries;
+      timing->rx_us += trace_clock_us() - rx_start;
+      if (!received) ++timing->waits;
+    }
+    if (!received) break;
+    const auto callback_start = timing ? trace_clock_us() : 0;
+    if (!awdl_sta_reply(_rx_scratch)) {
+      if (_mcu_deferred.empty()) handle_rx(_rx_scratch);
+      else dispatch_mcu_wait(_rx_scratch);
+    }
+    if (timing) {
+      if (!_awdl_sta->result) ++timing->unmatched;
+      timing->callback_us += trace_clock_us() - callback_start;
+    }
     mcu_n++;
   }
-  if (mcu_n) flush_rx(_rx_mcu);
+  if (_rx_mcu.refill_pending) {
+    auto *previous = _mcu_timing;
+    if (_awdl_sta && _awdl_sta->timing.start) _mcu_timing = &_awdl_sta->timing;
+    flush_rx(_rx_mcu);
+    _mcu_timing = previous;
+  }
+  if (start) {
+    const auto duration = trace_clock_us() - start;
+    _trace_max_gap_us = std::max(_trace_max_gap_us, gap);
+    _trace_max_poll_us = std::max(_trace_max_poll_us, duration);
+    const TxFreePoll sample{start, gap, duration, data_n, mcu_n};
+    _trace_poll_recent[_trace_poll_total++ % _trace_poll_recent.size()] = sample;
+    if (gap >= 2000 || duration >= 2000)
+      _trace_poll_slow[_trace_slow_polls++ % _trace_poll_slow.size()] = sample;
+  }
   return data_n + mcu_n;
+}
+
+void Mt7902::poll_data_tx_free() {
+  auto &r = _rx_data;
+  if (!r.n || !r.desc.va) return;
+  if (_trace_tx_free) sample_tx_free_rings(trace_clock_us());
+  if (!r.partial.empty() || r.discard_partial) return;
+  // A synchronous MCU wait may reap TX-free, but must not reenter normal RX
+  // handlers (which can issue another MCU command).
+  std::vector<uint8_t> frame;
+  for (unsigned budget = 0; budget < 8; ++budget) {
+    const auto ctrl = (reinterpret_cast<volatile Desc *>(r.desc.va) + r.tail)->ctrl;
+    if ((ctrl & (kDescDmaDone | kDescLastSec0)) != (kDescDmaDone | kDescLastSec0)) break;
+    const auto len = (ctrl >> kDescSdLen0Shift) & kDescSdLen0Mask;
+    if (len < 4 || len > r.buf_len) break;
+    MemoryBarrier();
+    uint32_t header;
+    std::memcpy(&header, r.bufs[r.tail].va, sizeof(header));
+    if ((header >> kRxd0PktTypeShift) != kPktTypeTxrxNotify) break;
+    if (!rx_take(r, frame, false, true)) break;
+    handle_rx(frame);
+  }
 }
 
 std::string Mt7902::tx_ring_state() {
@@ -679,4 +832,84 @@ std::string Mt7902::tx_ring_state() {
              rr(0xd4300 + r.hw * 0x10 + 0x8), rr(0xd4300 + r.hw * 0x10 + 0xc), r.head,
              rr(0xd4500 + _rx_mcu.hw * 0x10 + 0x8), rr(0xd4500 + _rx_mcu.hw * 0x10 + 0xc),
              _tx_free_slots.size(), rr(kGloCfg));
+}
+
+std::string Mt7902::tx_free_trace() {
+  if (!_trace_tx_free) return {};
+  const auto pending = [](const RxRing &r) {
+    return ((reinterpret_cast<volatile Desc *>(r.desc.va) + r.tail)->ctrl & kDescDmaDone) != 0;
+  };
+  auto trace = "TX-free snapshot: " + tx_ring_state() +
+      fmt("; data RX cpu=%u dma=%u tail=%u ready=%u; event RX tail=%u ready=%u; records=%llu; now_us=%llu",
+          rr(0xd4500 + _rx_data.hw * 0x10 + 0x8), rr(0xd4500 + _rx_data.hw * 0x10 + 0xc),
+          _rx_data.tail, pending(_rx_data), _rx_mcu.tail, pending(_rx_mcu),
+          static_cast<unsigned long long>(_trace_tx_total), static_cast<unsigned long long>(trace_clock_us())) + '\n';
+  for (const auto *ring : {&_rx_data, &_rx_mcu})
+    trace += fmt("TX-free RX discard ring=%u descriptors=%llu last=%08x/%08x/%08x\n", ring->hw,
+                 static_cast<unsigned long long>(ring->dropped_descriptors),
+                 ring->last_drop_ctrl, ring->last_drop_buf1, ring->last_drop_info);
+  trace += fmt("TX-free poll count=%llu max_gap_us=%llu max_duration_us=%llu\n",
+               static_cast<unsigned long long>(_trace_poll_total), static_cast<unsigned long long>(_trace_max_gap_us),
+               static_cast<unsigned long long>(_trace_max_poll_us));
+  const auto poll_samples = [&trace](const auto &samples, uint64_t end, const char *kind) {
+    for (auto i = end - std::min<uint64_t>(end, samples.size()); i < end; ++i) {
+      const auto &s = samples[i % samples.size()];
+      trace += fmt("TX-free poll %s at_us=%llu gap_us=%llu duration_us=%llu data=%u events=%u\n", kind,
+                   static_cast<unsigned long long>(s.at_us), static_cast<unsigned long long>(s.gap_us),
+                   static_cast<unsigned long long>(s.duration_us), s.data_frames, s.event_frames);
+    }
+  };
+  poll_samples(_trace_poll_recent, _trace_poll_total, "recent");
+  poll_samples(_trace_poll_slow, _trace_slow_polls, "slow");
+  const auto ring_count = std::min<uint64_t>(_trace_ring_samples, _trace_ring_recent.size());
+  for (auto i = _trace_ring_samples - ring_count; i < _trace_ring_samples; ++i) {
+    const auto &s = _trace_ring_recent[i % _trace_ring_recent.size()];
+    trace += fmt("TX-free ring at_us=%llu tx_cpu=%u tx_dma=%u data_cpu=%u data_dma=%u data_tail=%u "
+                 "event_cpu=%u event_dma=%u event_tail=%u data_ready=%u event_ready=%u\n",
+                 static_cast<unsigned long long>(s.at_us), s.tx_cpu, s.tx_dma, s.data_cpu, s.data_dma,
+                 s.data_tail, s.event_cpu, s.event_dma, s.event_tail, s.data_ready, s.event_ready);
+  }
+  for (unsigned token = 0; token < _trace_tx_pending.size(); ++token) {
+    const auto &tx = _trace_tx_pending[token];
+    if (tx.serial) trace += fmt("TX-free pending token=%u serial=%llu wcid=%u tid=%u seq=%d "
+                                "allocated_us=%llu submitted_us=%llu dma_seen_us=%llu\n", token,
+                                static_cast<unsigned long long>(tx.serial), tx.wcid, tx.tid, tx.seq,
+                                static_cast<unsigned long long>(tx.queued_us),
+                                static_cast<unsigned long long>(tx.submitted_us),
+                                static_cast<unsigned long long>(tx.dma_seen_us));
+  }
+  const auto count = std::min<uint64_t>(_trace_tx_total, _trace_tx_recent.size());
+  for (auto i = _trace_tx_total - count; i < _trace_tx_total; ++i)
+    append_tx_free_event(trace, _trace_tx_recent[i % _trace_tx_recent.size()]);
+  return trace;
+}
+
+std::string Mt7902::take_late_tx_free_trace() {
+  if (_trace_late_total == _trace_late_read) return {};
+  const auto count = _trace_late_total - _trace_late_read;
+  const auto retained = std::min<uint64_t>(count, _trace_tx_late.size());
+  auto trace = fmt("TX-free late returned=%llu overwritten=%llu\n",
+                   static_cast<unsigned long long>(count),
+                   static_cast<unsigned long long>(count - retained));
+  for (auto i = _trace_late_total - retained; i < _trace_late_total; ++i)
+    append_tx_free_event(trace, _trace_tx_late[i % _trace_tx_late.size()]);
+  _trace_late_read = _trace_late_total;
+  return trace;
+}
+
+void Mt7902::append_tx_free_event(std::string &trace, const TxFreeEvent &e) {
+  trace += fmt("TX-free token=%u serial=%llu wcid=%u tid=%u seq=%d raw=%08x/%08x/%08x "
+                 "status=%u parsed=%u valid=%u released=%u relay_callback=%u relay_accounted=%u\n",
+                 e.token, static_cast<unsigned long long>(e.tx.serial), e.tx.wcid, e.tx.tid, e.tx.seq,
+                 e.header0, e.header1, e.word, e.status, e.parsed, e.valid, e.valid, e.callback, e.relay_accounted);
+  trace += fmt("TX-free timing token=%u serial=%llu allocated_us=%llu submitted_us=%llu dma_seen_us=%llu "
+                 "rx_ring=%u rx_desc=%u visible_us=%llu read_us=%llu parse_us=%llu released_us=%llu relay_us=%llu "
+                 "mcu_wait=%u rx_writeback=%08x/%08x/%08x\n",
+                 e.token, static_cast<unsigned long long>(e.tx.serial),
+                 static_cast<unsigned long long>(e.tx.queued_us), static_cast<unsigned long long>(e.tx.submitted_us),
+                 static_cast<unsigned long long>(e.tx.dma_seen_us), e.rx_ring, e.rx_desc,
+                 static_cast<unsigned long long>(e.visible_us), static_cast<unsigned long long>(e.read_us),
+                 static_cast<unsigned long long>(e.parse_us), static_cast<unsigned long long>(e.released_us),
+                 static_cast<unsigned long long>(e.relay_us), e.mcu_wait, e.writeback.ctrl, e.writeback.buf1,
+                 e.writeback.info);
 }

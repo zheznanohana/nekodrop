@@ -14,6 +14,25 @@ struct NicReply {
   uint32_t status = 0;
 };
 
+// A matching UNI command result, with no invented firmware status on host errors.
+inline constexpr int64_t kStaTimeout = -1, kStaNotSubmitted = -2, kStaMalformed = -3;
+inline bool uni_command_result(std::span<const uint8_t> frame, uint8_t seq, uint8_t cid,
+                               int64_t &result) {
+  constexpr size_t length_at = offsetof(McuRxd, len) + kRxHeaderExtra;
+  constexpr size_t event_at = offsetof(McuRxd, eid) + kRxHeaderExtra;
+  constexpr size_t payload = sizeof(McuRxd) + kRxHeaderExtra;
+  if (frame.size() < event_at + 3 || (frame[3] >> 3) != kPktTypeRxEvent ||
+      frame[event_at] != 1 || frame[event_at + 1] != seq || (frame[event_at + 2] & 4))
+    return false;
+  const size_t bytes = length_at + frame[length_at] + (frame[length_at + 1] << 8);
+  if (frame.size() > payload && bytes > payload && frame[payload] != cid) return false;
+  result = kStaMalformed;
+  if (bytes >= payload + 8 && bytes <= frame.size())
+    result = frame[payload + 4] | (uint32_t(frame[payload + 5]) << 8) |
+             (uint32_t(frame[payload + 6]) << 16) | (uint32_t(frame[payload + 7]) << 24);
+  return true;
+}
+
 // mt7925_mcu_rxd has eight descriptor words. Its len starts at the len field
 // itself and excludes DMA padding. mt7925_mcu_uni_event follows this header.
 inline NicReply nic_capability_reply(std::span<const uint8_t> frame, uint8_t seq) {

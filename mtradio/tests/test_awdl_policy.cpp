@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "awdl_policy.h"
+#include "sta_recovery.h"
 
 #undef NDEBUG
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <vector>
 
 namespace {
@@ -311,6 +313,157 @@ void test_rfc1042_wrapped_awdl_tcp() {
   assert(seg2.source == 0x2242 && seg2.destination == 0xc001 && seg2.acknowledgment == 0x00020000u);
 }
 
+void test_sta_recovery() {
+  using awdl::StaStep;
+  awdl::StaRecovery peer, healthy;
+  uint64_t now = 1;
+  peer.demand(now);
+  assert(peer.next(now, false) == StaStep::add);
+  peer.result(StaStep::add, true, now);
+  healthy = peer;
+  assert(peer.sta_ok && peer.next(now, false) == StaStep::none);
+
+  peer.invalidate();
+  assert(peer.next(now, true) == StaStep::remove);
+  peer.result(StaStep::remove, false, now);
+  assert(!peer.sta_ok && peer.remove_pending);
+  assert(peer.next(now, false) == StaStep::none);
+  now += awdl::StaRecovery::retry_us;
+  assert(peer.next(now, false) == StaStep::remove);
+  peer.result(StaStep::remove, true, now);
+  assert(peer.next(now, false) == StaStep::add);
+  peer.result(StaStep::add, false, now);
+  assert(!peer.sta_ok && peer.remove_pending);
+  now += awdl::StaRecovery::retry_us;
+  assert(peer.next(now, false) == StaStep::remove);
+  peer.result(StaStep::remove, true, now);
+  assert(peer.next(now, true) == StaStep::none);
+  peer.result(StaStep::add, true, now);
+  assert(peer.sta_ok && healthy.sta_ok);
+  assert(peer.next(now, false) == StaStep::none && healthy.next(now, false) == StaStep::none);
+
+  peer.invalidate();
+  for (unsigned i = 0; i < awdl::StaRecovery::failure_limit; ++i) {
+    peer.demand(now);
+    assert(peer.next(now, false) == StaStep::remove);
+    peer.result(StaStep::remove, false, now);
+    now += awdl::StaRecovery::retry_us;
+  }
+  peer.demand(now);
+  assert(peer.next(now, false) == StaStep::none);
+  now += awdl::StaRecovery::demand_gap_us;
+  peer.demand(now);
+  assert(peer.next(now, false) == StaStep::remove);
+  assert(healthy.sta_ok && !healthy.remove_pending);
+  std::puts("PASS: isolated STA fault recovery and bounded retries");
+}
+
+void test_sparse_sta_completion_stall() {
+  using awdl::StaTxProgress;
+  constexpr uint64_t oldest = 100;
+  StaTxProgress stalled, healthy;
+  for (unsigned count : {1u, 6u, 9u, 15u, 16u, 60u}) {
+    awdl::StaInflight inflight;
+    for (unsigned i = count; i > 0; --i) inflight.note(i, oldest + i - 1);
+    assert(inflight.count == count && inflight.token == 1 && inflight.oldest == oldest);
+    const auto threshold = count < 16 ? 500000u : 350000u;
+    assert(stalled.stall_threshold(oldest, inflight, false) == threshold);
+    assert(stalled.stall_threshold(oldest, inflight, true) == 350000);
+    assert(!stalled.stalled(oldest + threshold - 1, inflight, threshold));
+    assert(stalled.stalled(oldest + threshold, inflight, threshold));
+  }
+  awdl::StaInflight pending;
+  pending.note(7, oldest);
+  assert(stalled.stall_threshold(oldest, {}, false) == 0);
+  assert(!stalled.stalled(oldest + 500000, {}, 500000));
+  stalled.last_peer_pm = oldest + 23;
+  assert(stalled.stall_threshold(oldest + 119999, pending, false) == 120000);
+  assert(stalled.stalled(oldest + 120000, pending, 120000));
+  assert(stalled.stall_threshold(oldest + StaTxProgress::peer_pm_recent_us + 23, pending, false) == 500000);
+  assert(healthy.stall_threshold(oldest + 120000, pending, false) == 500000);
+  healthy.completed(oldest + 110000, oldest);
+  assert(!healthy.stalled(oldest + 120000, pending, 120000));
+
+  const auto first = oldest + 120000;
+  assert(!stalled.can_recover(first, oldest, false));
+  assert(stalled.can_recover(first, oldest, true));
+  stalled.recovery(first);
+  const auto second = first + StaTxProgress::recovery_gap_us;
+  assert(!stalled.can_recover(second - 1, first + 1, true));
+  assert(!stalled.can_recover(second, oldest, true)); // A token from the removed STA.
+  assert(stalled.can_recover(second, first + 1, true)); // A new sparse stall may recover.
+  stalled.recovery(second);
+  assert(!stalled.can_recover(second + StaTxProgress::recovery_gap_us, second + 1, true));
+  assert(stalled.attempts == 2);
+  stalled.completed(second + 100, second + 1, false);
+  assert(stalled.attempts == 2);
+  for (uint64_t t = second + 1000000; t <= second + 11000000; t += 1000000)
+    stalled.completed(t, t - 1);
+  assert(stalled.attempts == 0 && healthy.attempts == 0);
+  std::puts("PASS: per-WCID sparse, heavy and peer-PM stalls; bounded recovery and independent peer progress");
+}
+
+void test_wcid_replay() {
+  struct RetryFrame {
+    std::vector<uint8_t> bytes;
+    uint64_t enqueue_order;
+    bool wcid_replay;
+  };
+  awdl::TcpAckTracker ack;
+  const auto peer_ack = make_awdl_tcp_frame(8770, 51422, 0x10, 1000, 200, 0);
+  assert(ack.note_peer_rx(peer_ack.data(), peer_ack.size()));
+  std::deque<RetryFrame> queue(256); // The normal queue may already be full.
+  std::map<unsigned, awdl::StaInflightToken> tokens{{2, {1, 100}}, {5, {1, 103}},
+                                                   {8, {1, 104}}, {10, {2, 102}}};
+  awdl::mark_sta_removal(tokens, 1);
+  assert(tokens.at(10).link_acked(true));
+  for (unsigned slot : {8u, 2u, 5u, 10u}) {
+    auto entry = tokens.extract(slot);
+    const auto &tx = entry.mapped();
+    const bool covered_by_tcp_ack = slot == 5;
+    const auto bytes = make_awdl_tcp_frame(51422, 8770, 0x18,
+                                           covered_by_tcp_ack ? 100u : 200u + slot, 1000, 100);
+    if (!tx.uncertain) {
+      assert(tx.link_acked(true));
+      continue;
+    }
+    assert(!tx.link_acked(true));
+    if (!ack.is_outbound_acked(bytes.data(), bytes.size()))
+      awdl::enqueue_wcid_replay(queue, RetryFrame{bytes, slot, true});
+  }
+  assert(tokens.empty());
+  assert(queue.size() == 258 && queue[0].enqueue_order == 2 && queue[1].enqueue_order == 8);
+  assert(queue[0].wcid_replay && queue[1].wcid_replay && !queue[2].wcid_replay);
+
+  auto other_peer = make_awdl_tcp_frame(51422, 8770, 0x18, 100, 1000, 100);
+  other_peer[24 + 16 + 39] = 9; // Same TCP ports, different IPv6 destination.
+  assert(!ack.is_outbound_acked(other_peer.data(), other_peer.size()));
+  awdl::TcpSegment queued, smaller, same;
+  assert(awdl::parse_awdl_tcp(queue[0].bytes.data(), queue[0].bytes.size(), queued));
+  const auto smaller_packet = make_awdl_tcp_frame(51422, 8770, 0x18, 202, 1000, 80);
+  assert(awdl::parse_awdl_tcp(smaller_packet.data(), smaller_packet.size(), smaller));
+  assert(!awdl::tcp_replaces(queued, smaller));
+  assert(awdl::parse_awdl_tcp(queue[0].bytes.data(), queue[0].bytes.size(), same));
+  assert(awdl::tcp_replaces(queued, same));
+  std::puts("PASS: flush status is unconfirmed, full queue keeps ordered replay, and TCP ACKs are scoped per endpoint");
+}
+
+void test_mt7925_qos_sequences() {
+  uint16_t seq0 = 0xfff, seq6 = 19;
+  const auto submit = [&](bool pure_ack) {
+    const auto tid = awdl::awdl_tx_tid(true, pure_ack);
+    auto &sequence = tid == 6 ? seq6 : seq0;
+    sequence = awdl::next_qos_sequence(sequence);
+    return tid;
+  };
+  assert(submit(true) == 6 && seq6 == 20 && seq0 == 0xfff);
+  assert(submit(false) == 0 && seq0 == 0 && seq6 == 20);
+  assert(submit(true) == 6 && seq6 == 21 && awdl::next_qos_sequence(seq0) == 1);
+  assert(awdl::awdl_tx_tid(false, true) == 0);
+  std::puts("PASS: MT7925 pure ACK TID and independent sequence wrap");
+}
+
+
 } // namespace
 
 int main() {
@@ -321,6 +474,10 @@ int main() {
   test_window_inflight_tapering();
   test_dual_channel_slot_following();
   test_rfc1042_wrapped_awdl_tcp();
+  test_sta_recovery();
+  test_sparse_sta_completion_stall();
+  test_wcid_replay();
+  test_mt7925_qos_sequences();
   std::printf("PASS: all AWDL schedule, Doze-gate, inflight-tapering, slot-following & TCP zombie-purge tests succeeded\n");
   return 0;
 }

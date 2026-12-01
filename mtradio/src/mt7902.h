@@ -6,10 +6,13 @@
  * patch and RAM firmware download. No interrupts: the rings are polled. */
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -135,6 +138,12 @@ public:
   /* Diagnostics: RX packets by RXD type, and the data TX ring's indices. */
   uint64_t rx_types[32] = {};
   std::string tx_ring_state();
+  void enable_tx_free_trace() { _trace_tx_free = true; }
+  uint64_t trace_rx_data_descriptors() const { return _rx_data.trace_descriptors; }
+  uint64_t trace_rx_mcu_descriptors() const { return _rx_mcu.trace_descriptors; }
+  void note_relay_completion() { _trace_relay_us = trace_clock_us(); }
+  std::string tx_free_trace();
+  std::string take_late_tx_free_trace();
   uint32_t rx_filter_reg() { return rr(0x820e5000); /* MT_WF_RFCR(0) */ }
 
   /* ---- Peer stations (mt7902_sta.cpp): firmware rate control and A-MPDU ---- */
@@ -153,9 +162,12 @@ public:
   static constexpr uint8_t kApWcid = 9;
   /* How long STA record commands wait for the firmware's answer. */
   unsigned sta_cmd_timeout_ms = 3000;
+  int64_t last_awdl_sta_result() const { return _last_awdl_sta_result; }
   /* `omac`: the own MAC (and BSS) the peer talks to: 0 for AWDL. */
   bool sta_add(uint8_t wcid, const uint8_t peer[6], const PeerCaps &caps, uint8_t omac = 0);
   bool sta_remove(uint8_t wcid, const uint8_t peer[6], uint8_t omac = 0);
+  void start_awdl_sta(uint8_t wcid, const uint8_t peer[6], const PeerCaps *add);
+  std::optional<int64_t> service_awdl_sta();
   bool sta_ba(uint8_t wcid, const uint8_t peer[6], uint8_t tid, uint16_t ssn, uint16_t win, bool tx, bool enable,
               uint8_t omac = 0, bool amsdu = false);
   /* A QoS data frame to a peer station: the firmware's rate, Block Ack
@@ -168,7 +180,8 @@ public:
   static uint16_t tx_rate_ht(unsigned mcs);
   static uint16_t tx_rate_vht(unsigned mcs, unsigned nss = 1);
   bool mcu_send(const Command &cmd, const void *data, size_t len, bool wait,
-                std::vector<uint8_t> *answer = nullptr, unsigned timeout_ms = 3000, bool log_timeout = true);
+                std::vector<uint8_t> *answer = nullptr, unsigned timeout_ms = 3000, bool log_timeout = true,
+                int64_t *uni_result = nullptr);
 
   /* Frames and events the firmware sent that no command waited for. */
   using EventHandler = std::function<void(const uint8_t *data, size_t len)>;
@@ -177,6 +190,64 @@ public:
   void poll_events();
 
 private:
+  friend struct Mt7925RxTest;
+  struct TxFreeTrace {
+    uint64_t serial = 0;
+    uint64_t queued_us = 0, submitted_us = 0, dma_seen_us = 0;
+    unsigned wcid = 0, tid = 0;
+    int seq = -1;
+  };
+  struct RxWriteback {
+    uint32_t ctrl = 0, buf1 = 0, info = 0;
+  };
+  struct TxFreeEvent {
+    TxFreeTrace tx;
+    unsigned token;
+    uint32_t header0, header1, word, status;
+    bool parsed, valid, callback, relay_accounted;
+    unsigned rx_ring, rx_desc;
+    uint64_t visible_us, read_us, parse_us, released_us, relay_us;
+    bool mcu_wait;
+    RxWriteback writeback;
+  };
+  bool _trace_tx_free = false;
+  uint64_t _trace_relay_us = 0;
+  uint64_t _trace_tx_serial = 0, _trace_tx_total = 0;
+  uint64_t _trace_published = 0, _trace_last_sample_us = 0;
+  unsigned _trace_published_head = 0;
+  std::array<unsigned, 256> _trace_tx_descriptors{};
+  std::array<TxFreeTrace, 256> _trace_tx_pending{};
+  std::array<TxFreeEvent, 64> _trace_tx_recent{};
+  std::array<TxFreeEvent, 64> _trace_tx_late{};
+  uint64_t _trace_late_total = 0, _trace_late_read = 0;
+  static void append_tx_free_event(std::string &trace, const TxFreeEvent &event);
+  static uint64_t trace_clock_us();
+  void trace_tx_published();
+  void sample_tx_free_rings(uint64_t now);
+  struct TxFreePoll {
+    uint64_t at_us, gap_us, duration_us;
+    unsigned data_frames, event_frames;
+  };
+  uint64_t _trace_poll_start = 0, _trace_poll_total = 0, _trace_slow_polls = 0;
+  uint64_t _trace_max_gap_us = 0, _trace_max_poll_us = 0;
+  std::array<TxFreePoll, 32> _trace_poll_recent{};
+  std::array<TxFreePoll, 32> _trace_poll_slow{};
+  struct TxFreeRingSample {
+    uint64_t at_us;
+    unsigned tx_cpu, tx_dma, data_cpu, data_dma, data_tail, event_cpu, event_dma, event_tail;
+    bool data_ready, event_ready;
+    RxWriteback data_head{}, event_head{};
+  };
+  uint64_t _trace_ring_samples = 0, _trace_last_ring_sample_us = 0;
+  std::array<TxFreeRingSample, 128> _trace_ring_recent{};
+  uint64_t _trace_visible_us = 0, _trace_read_us = 0;
+  unsigned _trace_rx_ring = 0, _trace_rx_desc = 0;
+  bool _trace_rx_mcu_wait = false;
+  RxWriteback _trace_rx_writeback{};
+  void trace_tx_free(unsigned token, uint32_t header0, uint32_t header1, uint32_t word,
+                     uint32_t status, bool parsed, bool valid, bool callback,
+                     uint64_t parse_us, uint64_t released_us = 0);
+
   struct TxRing {
     unsigned hw = 0;
     unsigned n = 0;
@@ -191,6 +262,17 @@ private:
     uint32_t buf_len = 0;
     DmaBuf desc;
     std::vector<DmaBuf> bufs; /* one per descriptor */
+    // MT7925 can expose the first segment before the rest of the frame.
+    std::vector<uint8_t> partial;
+    bool discard_partial = false;
+    bool refill_pending = false;
+    uint64_t dropped_descriptors = 0;
+    uint64_t trace_descriptors = 0;
+    uint32_t last_drop_ctrl = 0, last_drop_buf1 = 0, last_drop_info = 0;
+    std::array<uint64_t, 256> trace_visible{};
+    uint64_t partial_visible_us = 0, partial_read_us = 0;
+    unsigned partial_desc = 0;
+    RxWriteback partial_writeback{};
   };
 
   uint32_t reg_addr(uint32_t addr);
@@ -199,14 +281,16 @@ private:
 
   bool alloc_tx(TxRing &r, unsigned hw, unsigned n, unsigned nbufs, std::string &error);
   bool alloc_rx(RxRing &r, unsigned hw, unsigned n, uint32_t buf_len, std::string &error);
+  void poll_data_tx_free();
   void reset_tx(TxRing &r);
   void reset_rx(RxRing &r);
   bool dma_disable(bool force);
   void dma_enable();
   /* Queues one buffer on a TX ring and rings the doorbell. */
   bool tx_raw(TxRing &r, const void *data, size_t len, unsigned timeout_ms = 1000);
+  bool try_tx_raw(TxRing &r, const void *data, size_t len, uint64_t *publish_at = nullptr);
   /* One complete frame from an RX ring (segments joined), or false if none. */
-  bool rx_take(RxRing &r, std::vector<uint8_t> &out, bool defer_refill = false);
+  bool rx_take(RxRing &r, std::vector<uint8_t> &out, bool defer_refill = false, bool mcu_wait = false);
   void flush_rx(RxRing &r);
 
   bool send_patch(const std::vector<uint8_t> &fw, std::string &error);
@@ -216,6 +300,11 @@ private:
   int patch_sem(bool get);
   bool reset_wfsys();
   size_t mcu_rx_header_size() const;
+  std::vector<uint8_t> mcu_message(const Command &cmd, const void *data, size_t len, uint8_t seq) const;
+  uint8_t next_mcu_seq();
+  bool awdl_sta_reply(const std::vector<uint8_t> &frame);
+  void dispatch_mcu_wait(std::vector<uint8_t> &frame);
+  void drain_mcu_deferred();
   const char *chip_name() const { return _probe_mt7925 ? "mt7925" : "mt7902"; }
 
   /* The pool outlives the proxy handle: closing the handle runs the close ops
@@ -243,8 +332,12 @@ private:
   bool set_rx_filter_mt7925();
   bool set_bss_qos_mt7925(uint8_t bss_idx);
   bool set_edca_mt7925(uint8_t bss_idx);
-  bool sta_add_mt7925(uint8_t wcid, const uint8_t peer[6], const PeerCaps &caps, uint8_t omac);
-  bool sta_remove_mt7925(uint8_t wcid, const uint8_t peer[6], uint8_t omac);
+  bool sta_add_mt7925(uint8_t wcid, const uint8_t peer[6], const PeerCaps &caps, uint8_t omac,
+                     bool deferred = false);
+  bool sta_rec_mt7925(uint8_t omac, const void *data, size_t size, const char *op);
+  void prepare_awdl_sta(const void *data, size_t size);
+  int64_t _last_awdl_sta_result = 0;
+  bool sta_remove_mt7925(uint8_t wcid, const uint8_t peer[6], uint8_t omac, bool deferred = false);
   bool sta_ba_mt7925(uint8_t wcid, uint8_t tid, uint16_t ssn, uint16_t win, bool tx, bool enable, uint8_t omac,
                      bool amsdu);
   int transmit_sta_mt7925(const uint8_t *frame, size_t len, uint8_t wcid, uint8_t omac, bool allow_ba,
@@ -268,6 +361,11 @@ private:
   };
   std::vector<TxSlot> _tx_slots;
   std::vector<uint16_t> _tx_free_slots;
+  // mt76 uses 8192 MT7925 IDs. Rotate wire tokens independently of DMA slots,
+  // and keep every live mapping until its real TX-free arrives.
+  uint16_t allocate_mt7925_tx_token(uint16_t slot);
+  std::array<uint16_t, 8192> _mt7925_token_slots{}; // DMA slot plus one, zero is unused.
+  uint16_t _next_mt7925_tx_token = 0;
   RxHandler _on_rx;
   TxStatusHandler _on_tx_status;
   uint8_t _channel = 0, _width = 20;
@@ -277,4 +375,28 @@ private:
   bool _sta_iface_up = false;
   std::vector<uint8_t> _rx_scratch;
   std::vector<uint8_t> _rx_unpad;
+  std::deque<std::vector<uint8_t>> _mcu_deferred;
+  uint64_t _mcu_deferred_drops = 0;
+  struct StaMcuTiming {
+    uint64_t start = 0, publish_at = 0, submitted = 0, reply = 0, submit_us = 0, rx_us = 0, match_us = 0;
+    uint64_t callback_us = 0, reg_us = 0, reg_max_us = 0, idle_us = 0;
+    unsigned tx_tries = 0, rx_tries = 0, waits = 0, unmatched = 0, regs = 0;
+    void reg(uint64_t elapsed);
+  };
+  struct PendingAwdlSta {
+    std::vector<uint8_t> msg;
+    uint8_t seq = 0, wcid = 0;
+    bool add = false;
+    uint64_t deadline = 0, next_submit = 0;
+    uint64_t sent = 0;
+    std::optional<int64_t> result;
+    StaMcuTiming timing;
+  };
+  std::optional<PendingAwdlSta> _awdl_sta;
+  std::array<uint64_t, 16> _retired_awdl_seq{};
+  bool _awdl_seq_reserved = false;
+  StaMcuTiming *_mcu_timing = nullptr;
+  uint64_t _rx_sync_sta_generation = 0;
+  void log_sta_mcu(const StaMcuTiming &timing, const char *mode, const char *op,
+                   unsigned wcid, unsigned seq, int64_t result);
 };

@@ -278,7 +278,37 @@ bool Mt7902::set_edca_mt7925(uint8_t bss_idx) {
   return mcu_send(uni_cmd(kMcuUniEdcaUpdate), &req, sizeof(req), true);
 }
 
-bool Mt7902::sta_add_mt7925(uint8_t wcid, const uint8_t peer[6], const PeerCaps &caps, uint8_t omac) {
+bool Mt7902::sta_rec_mt7925(uint8_t omac, const void *data, size_t size, const char *op) {
+  int64_t result = 0;
+  StaMcuTiming timing;
+  auto *previous = _mcu_timing;
+  const auto *bytes = static_cast<const uint8_t *>(data);
+  if (_trace_tx_free && omac == 0) {
+    timing.start = trace_clock_us();
+    _mcu_timing = &timing;
+  }
+  if (omac == 0) ++_rx_sync_sta_generation;
+  const bool ok = mcu_send(uni_cmd(kMcuUniStaRecUpdate), data, size, true, nullptr,
+                           sta_cmd_timeout_ms, true, omac == 0 ? &result : nullptr);
+  _mcu_timing = previous;
+  if (timing.start) log_sta_mcu(timing, "sync", op, bytes[1], _seq, result);
+  if (omac == 0) _last_awdl_sta_result = result;
+  return ok;
+}
+
+void Mt7902::start_awdl_sta(uint8_t wcid, const uint8_t peer[6], const PeerCaps *add) {
+  auto &sta = _awdl_sta.emplace();
+  const auto start = trace_clock_us();
+  sta.wcid = wcid;
+  sta.add = add != nullptr;
+  sta.deadline = start + 1000000; // Same submission budget as tx_raw, in separate main-loop passes.
+  if (_trace_tx_free) sta.timing.start = start;
+  if (add) sta_add_mt7925(wcid, peer, *add, 0, true);
+  else sta_remove_mt7925(wcid, peer, 0, true);
+}
+
+bool Mt7902::sta_add_mt7925(uint8_t wcid, const uint8_t peer[6], const PeerCaps &caps, uint8_t omac,
+                            bool deferred) {
   std::vector<uint8_t> b = {omac, wcid, 0, 0, 1, omac, 0, 0};
   auto add_tlv = [&](uint16_t tag, uint16_t len) -> uint8_t * {
     const size_t at = b.size();
@@ -374,13 +404,17 @@ bool Mt7902::sta_add_mt7925(uint8_t wcid, const uint8_t peer[6], const PeerCaps 
     uint8_t *htr = add_tlv(0x2b, 8);
     htr[6] = 1; /* dis_rx_hdr_tran: deliver native 802.11 */
   }
-  const bool ok = mcu_send(uni_cmd(kMcuUniStaRecUpdate), b.data(), b.size(), true, nullptr, sta_cmd_timeout_ms);
+  if (deferred) {
+    prepare_awdl_sta(b.data(), b.size());
+    return true;
+  }
+  const bool ok = sta_rec_mt7925(omac, b.data(), b.size(), "add");
   log(std::string("mt7925: station ") + std::to_string(wcid) +
       (ok ? ((he80 && omac == 0) ? " added (HE80-RX / VHT80-TX)" : " added") : " not added"));
   return ok;
 }
 
-bool Mt7902::sta_remove_mt7925(uint8_t wcid, const uint8_t peer[6], uint8_t omac) {
+bool Mt7902::sta_remove_mt7925(uint8_t wcid, const uint8_t peer[6], uint8_t omac, bool deferred) {
   std::vector<uint8_t> b = {omac, wcid, 3, 0, 1, omac, 0, 0};
   const size_t basic_at = b.size();
   b.resize(basic_at + 20 + 8 + 4, 0);
@@ -396,7 +430,11 @@ bool Mt7902::sta_remove_mt7925(uint8_t wcid, const uint8_t peer[6], uint8_t omac
   const uint16_t t_mld_off = 0x23, l_mld_off = 4;
   std::memcpy(&b[basic_at + 28], &t_mld_off, 2);
   std::memcpy(&b[basic_at + 30], &l_mld_off, 2);
-  return mcu_send(uni_cmd(kMcuUniStaRecUpdate), b.data(), b.size(), true, nullptr, sta_cmd_timeout_ms);
+  if (deferred) {
+    prepare_awdl_sta(b.data(), b.size());
+    return true;
+  }
+  return sta_rec_mt7925(omac, b.data(), b.size(), "remove");
 }
 
 bool Mt7902::sta_ba_mt7925(uint8_t wcid, uint8_t tid, uint16_t ssn, uint16_t win, bool tx, bool enable,
@@ -411,7 +449,7 @@ bool Mt7902::sta_ba_mt7925(uint8_t wcid, uint8_t tid, uint16_t ssn, uint16_t win
   req[15] = enable ? static_cast<uint8_t>(1u << tid) : 0;
   std::memcpy(req + 16, &ssn, 2);
   std::memcpy(req + 18, &win, 2);
-  return mcu_send(uni_cmd(kMcuUniStaRecUpdate), req, sizeof(req), true, nullptr, sta_cmd_timeout_ms);
+  return sta_rec_mt7925(omac, req, sizeof(req), "ba");
 }
 
 int Mt7902::transmit_sta_mt7925(const uint8_t *frame, size_t len, uint8_t wcid, uint8_t omac, bool allow_ba,
@@ -436,12 +474,34 @@ int Mt7902::transmit_sta_mt7925(const uint8_t *frame, size_t len, uint8_t wcid, 
   return queue_frame(frame, len, txd);
 }
 
+void Mt7902::trace_tx_free(unsigned token, uint32_t header0, uint32_t header1, uint32_t word,
+                          uint32_t status, bool parsed, bool valid, bool callback,
+                          uint64_t parse_us, uint64_t released_us) {
+  TxFreeTrace tx{};
+  if (valid && token < _trace_tx_pending.size()) {
+    tx = _trace_tx_pending[token];
+    _trace_tx_pending[token] = {};
+  }
+  const TxFreeEvent event =
+      {tx, token, header0, header1, word, status, parsed, valid, callback,
+       callback && _trace_relay_us, _trace_rx_ring, _trace_rx_desc, _trace_visible_us, _trace_read_us,
+       parse_us, released_us, callback ? _trace_relay_us : 0, _trace_rx_mcu_wait, _trace_rx_writeback};
+  _trace_tx_recent[_trace_tx_total++ % _trace_tx_recent.size()] = event;
+  if (tx.submitted_us && parse_us >= tx.submitted_us + 1000000)
+    _trace_tx_late[_trace_late_total++ % _trace_tx_late.size()] = event;
+}
+
 void Mt7902::handle_mt7925_rx(const std::vector<uint8_t> &buf) {
   const auto *rxd = reinterpret_cast<const uint32_t *>(buf.data());
   const unsigned type = rxd[0] >> kRxd0PktTypeShift;
   const size_t total = std::min<size_t>(rxd[0] & 0xffff, buf.size());
   if (type == kPktTypeTxrxNotify) {
-    if (total < 8 || ((rxd[1] >> 16) & 15u) < 4u) return;
+    const auto parse_start = _trace_tx_free ? trace_clock_us() : 0;
+    if (total < 8 || ((rxd[1] >> 16) & 15u) < 4u) {
+      if (parse_start) trace_tx_free(kNoToken, rxd[0], buf.size() >= 8 ? rxd[1] : 0, 0, 0,
+                                     false, false, false, parse_start);
+      return;
+    }
     unsigned remaining = (rxd[0] >> 16) & 0x3ff;
     unsigned tries = 0, status = 1;
     for (size_t i = 2; i < total / 4 && remaining; ++i) {
@@ -453,15 +513,29 @@ void Mt7902::handle_mt7925_rx(const std::vector<uint8_t> &buf) {
         continue;
       }
       for (unsigned shift = 0; shift < 30 && remaining; shift += 15) {
-        const uint16_t token = static_cast<uint16_t>((word >> shift) & kNoToken);
-        if (token == kNoToken) continue;
+        const uint16_t wire_token = static_cast<uint16_t>((word >> shift) & kNoToken);
+        if (wire_token == kNoToken) continue;
         --remaining;
-        if (token >= _tx_slots.size() || !_tx_slots[token].in_use) continue;
+        const auto parsed_at = parse_start ? trace_clock_us() : 0;
+        const unsigned slot = wire_token < _mt7925_token_slots.size() ? _mt7925_token_slots[wire_token] : 0;
+        if (!slot || slot > _tx_slots.size() || !_tx_slots[slot - 1].in_use) {
+          if (parsed_at) trace_tx_free(wire_token, rxd[0], rxd[1], word, status, true, false, false, parsed_at);
+          continue;
+        }
+        const auto token = static_cast<uint16_t>(slot - 1);
+        _mt7925_token_slots[wire_token] = 0;
         _tx_slots[token].in_use = false;
         _tx_free_slots.push_back(token);
-        if (_on_tx_status) _on_tx_status(token, status == 0, tries);
+        const auto released = parse_start ? trace_clock_us() : 0;
+        if (parse_start) _trace_relay_us = 0;
+        const bool callback = bool(_on_tx_status);
+        if (callback) _on_tx_status(token, status == 0, tries);
+        if (parsed_at) trace_tx_free(token, rxd[0], rxd[1], word, status, true, true, callback,
+                                    parsed_at, released);
       }
     }
+    if (parse_start && remaining)
+      trace_tx_free(kNoToken, rxd[0], rxd[1], 0, status, false, false, false, parse_start);
     return;
   }
   const bool firmware_frame = type == kPktTypeRxEvent && ((rxd[0] >> 16) & 15u) == 1;
