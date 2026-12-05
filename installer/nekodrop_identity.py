@@ -26,6 +26,7 @@ anonymous, visible to Everyone.
 """
 import base64
 import binascii
+import hashlib
 import logging
 import os
 import re
@@ -172,6 +173,11 @@ def sender_extra():
 def ble_hashes():
     """The beacon's four 2-byte hash prefixes (Apple ID, phone, email, second email), as hex."""
     emails, phones = record_hashes(record())
+    account = (_read('account.txt') or b'').decode('utf-8', 'ignore').strip().lower()
+    if account:
+        account_hash = hashlib.sha256(account.encode('utf-8')).hexdigest()
+        if account_hash in emails:
+            emails = [account_hash] + [h for h in emails if h != account_hash]
 
     def first2(values, i):
         return values[i][:4] if len(values) > i else '0000'
