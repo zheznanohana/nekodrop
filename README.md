@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  简体中文 · <a href="README.en.md">English</a> · <a href="../../releases/latest">下载</a> · <a href="docs/ARCHITECTURE.zh-CN.md">全景架构</a> · <a href="docs/COMPATIBILITY.zh-CN.md">网卡兼容性</a> · <a href="#自助适配网卡">自助适配网卡</a> · <a href="docs/SPONSOR.zh-CN.md">硬件补贴计划</a> · <a href="CHANGELOG.md">更新日志</a>
+  简体中文 · <a href="README.zh-TW.md">繁體中文（台灣）</a> · <a href="README.en.md">English</a> · <a href="../../releases/latest">下载</a> · <a href="docs/ARCHITECTURE.zh-CN.md">全景架构</a> · <a href="docs/COMPATIBILITY.zh-CN.md">网卡兼容性</a> · <a href="#自助适配网卡">自助适配网卡</a> · <a href="docs/SPONSOR.zh-CN.md">硬件补贴计划</a> · <a href="CHANGELOG.md">更新日志</a>
 </p>
 
 <p align="center">
