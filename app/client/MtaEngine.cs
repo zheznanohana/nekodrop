@@ -281,8 +281,11 @@ public sealed class MtaEngine : IShareProtocol
                 var w = new BluetoothLEAdvertisementWatcher
                 {
                     ScanningMode = BluetoothLEScanningMode.Active,
-                    AllowExtendedAdvertisements = true,
                 };
+                if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+                    w.AllowExtendedAdvertisements = true;
+                else
+                    Say("BLE extended advertisements unavailable on this Windows build");
                 w.Received += OnAdvertisementReceived;
                 w.Stopped += (watcher, args) =>
                 {
@@ -1517,7 +1520,10 @@ public sealed class MtaEngine : IShareProtocol
             sb.AppendLine("Adapter: NONE");
             return sb.ToString();
         }
-        sb.AppendLine($"Adapter: LE={adapter.IsLowEnergySupported}, Peripheral={adapter.IsPeripheralRoleSupported}, ExtAdv={adapter.IsExtendedAdvertisingSupported}, MaxAdvLen={adapter.MaxAdvertisementDataLength}");
+        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+            sb.AppendLine($"Adapter: LE={adapter.IsLowEnergySupported}, Peripheral={adapter.IsPeripheralRoleSupported}, ExtAdv={adapter.IsExtendedAdvertisingSupported}, MaxAdvLen={adapter.MaxAdvertisementDataLength}");
+        else
+            sb.AppendLine($"Adapter: LE={adapter.IsLowEnergySupported}, Peripheral={adapter.IsPeripheralRoleSupported}, ExtAdv=unavailable (needs Windows 10 2004)");
         sb.AppendLine();
 
         var addrMap = new Dictionary<ulong, int>();
@@ -1527,8 +1533,9 @@ public sealed class MtaEngine : IShareProtocol
         var watcher = new BluetoothLEAdvertisementWatcher
         {
             ScanningMode = BluetoothLEScanningMode.Active,
-            AllowExtendedAdvertisements = true,
         };
+        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+            watcher.AllowExtendedAdvertisements = true;
         watcher.Received += (_, e) =>
         {
             int alias;

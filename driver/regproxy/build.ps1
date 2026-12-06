@@ -3,8 +3,10 @@
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\..\..\scripts\toolchain.ps1"
 
-# 2.31: the newest UMDF Windows 10 2004-22H2 has (2.33 is Windows 11 only, issue #3).
-$umdfVersion = '2.31'
+# 2.29: declared so the driver loads on Windows 10 1903. The 26100 WDK has no
+# 2.29 headers, so toolchain.ps1 builds against the closest newer (2.31) headers
+# while this define stays 29.
+$umdfVersion = '2.29'
 $tools = Initialize-Toolchain -UmdfVersion $umdfVersion
 $umdfMajor, $umdfMinor = $umdfVersion.Split('.')
 $out = Join-Path $PSScriptRoot 'build'
