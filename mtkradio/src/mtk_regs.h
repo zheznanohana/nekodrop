@@ -287,11 +287,31 @@ constexpr uint32_t MT_AGG_ACR0_BAND0 = 0x820e2084;
 constexpr uint32_t MT_TMAC_CDTR_BAND0 = 0x820e4090;
 constexpr uint32_t MT_TMAC_ODTR_BAND0 = 0x820e4094;
 constexpr uint32_t MT_TMAC_ICR0_BAND0 = 0x820e40a4;
+constexpr uint32_t MT_TMAC_CTCR0_BAND0 = 0x820e40f4;
+constexpr uint32_t MT_TMAC_CTCR0_INS_DDLMT_REFTIME = genmask(5, 0);
+constexpr uint32_t MT_TMAC_CTCR0_INS_DDLMT_EN = bit(17);
+constexpr uint32_t MT_TMAC_CTCR0_INS_DDLMT_VHT_SMPDU_EN = bit(18);
 
 constexpr uint32_t MT_WTBL_UPDATE = 0x820d4230;
 constexpr uint32_t MT_WTBL_UPDATE_WLAN_IDX = genmask(9, 0);
 constexpr uint32_t MT_WTBL_UPDATE_ADM_COUNT_CLEAR = bit(12);
 constexpr uint32_t MT_WTBL_UPDATE_BUSY = bit(31);
+
+/* Connac2 LMAC WTBL (LWTBL) direct MMIO window and rate/capability fields (mt7915_cr.h). */
+constexpr uint32_t MT_WTBL_LMAC_BASE = 0x820d8000;
+constexpr uint32_t MT_LWTBL_DW4_LDPC_HT = bit(25);
+constexpr uint32_t MT_LWTBL_DW4_LDPC_VHT = bit(26);
+constexpr uint32_t MT_LWTBL_DW4_LDPC_HE = bit(27);
+constexpr uint32_t MT_LWTBL_DW7_CBRN = genmask(2, 0);
+constexpr uint32_t MT_LWTBL_DW7_SPE_IDX = genmask(11, 7);
+constexpr uint32_t MT_LWTBL_DW7_G2 = bit(12);
+constexpr uint32_t MT_LWTBL_DW7_G4 = bit(13);
+constexpr uint32_t MT_LWTBL_DW7_G8 = bit(14);
+constexpr uint32_t MT_LWTBL_DW7_G16 = bit(15);
+constexpr uint32_t MT_LWTBL_DW9_FCAP = genmask(22, 21);
+constexpr uint32_t MT_LWTBL_DW9_MPDU_FAIL_CNT = genmask(25, 23);
+constexpr uint32_t MT_LWTBL_DW9_MPDU_OK_CNT = genmask(28, 26);
+constexpr uint32_t MT_LWTBL_DW9_RATE_IDX = genmask(31, 29);
 
 /* --------------------------------------------------------------------------
  * WFDMA Descriptor (mt76/dma.h struct mt76_desc)
@@ -329,6 +349,9 @@ constexpr uint32_t MT_HDR_FORMAT_802_11 = 2;
 constexpr uint32_t MT_TX_PORT_IDX_MCU = 1;
 constexpr uint32_t MT_TX_MCU_PORT_RX_Q0 = 0x20;
 constexpr uint32_t MT_LMAC_AC00 = 0x00;
+constexpr uint32_t MT_LMAC_AC01 = 0x01;
+constexpr uint32_t MT_LMAC_AC02 = 0x02;
+constexpr uint32_t MT_LMAC_AC03 = 0x03;
 constexpr uint32_t MT_LMAC_ALTX0 = 0x10;
 
 constexpr uint32_t MT_TXD0_Q_IDX = genmask(31, 25);

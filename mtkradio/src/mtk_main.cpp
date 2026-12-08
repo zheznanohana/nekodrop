@@ -40,14 +40,15 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <span>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "awdl_policy.h"
-#include "awdl_schedule.h"
 #include "coex_plan.h"
+#include "mtk_awdl_tx.h"
 #include "mtk_dev.h"
 #include "mtk_station.h"
 #include "pipe_server.h"
@@ -136,36 +137,6 @@ void append_rx_wire(const mtk::RxFrame &f, std::vector<uint8_t> &batch) {
   std::memcpy(dst, &hdr, sizeof(hdr));
   std::memcpy(dst + sizeof(hdr), &rt, sizeof(rt));
   std::memcpy(dst + sizeof(hdr) + sizeof(rt), f.data, f.len);
-}
-
-/* Split an 802.11 QoS Data A-MSDU (QoS Control bit 7 = 0x80) into standard
- * non-A-MSDU QoS Data MPDUs for awdld (owl does not de-aggregate A-MSDUs). */
-void append_rx_deamsdu(const mtk::RxFrame &f, std::vector<uint8_t> &batch) {
-  if (f.len >= 26 && (f.data[0] & 0x8cu) == 0x88u) {
-    const uint16_t fc = static_cast<uint16_t>(f.data[0] | (f.data[1] << 8));
-    const size_t qos_off = ((fc & 0x0300u) == 0x0300u) ? 30u : 24u;
-    const size_t hdr_len = qos_off + 2u + ((fc & 0x8000u) ? 4u : 0u);
-    if (f.len > hdr_len + 14u && (f.data[qos_off] & 0x80u) != 0) {
-      std::vector<uint8_t> mpdu;
-      size_t off = hdr_len;
-      unsigned emitted = 0;
-      while (off + 14u <= f.len) {
-        const size_t sub_len = (static_cast<size_t>(f.data[off + 12]) << 8) | f.data[off + 13];
-        if (sub_len == 0 || off + 14u + sub_len > f.len) break;
-        mpdu.resize(hdr_len + sub_len);
-        std::memcpy(mpdu.data(), f.data, hdr_len);
-        mpdu[qos_off] &= static_cast<uint8_t>(~0x80u); /* clear A-MSDU Present */
-        std::memcpy(mpdu.data() + hdr_len, f.data + off + 14u, sub_len);
-        append_rx_wire({mpdu.data(), mpdu.size(), f.dbm, f.channel}, batch);
-        emitted++;
-        const size_t step = (14u + sub_len + 3u) & ~size_t(3u);
-        if (off + step > f.len) break;
-        off += step;
-      }
-      if (emitted > 0) return;
-    }
-  }
-  append_rx_wire(f, batch);
 }
 
 bool is_awdl_bssid(const uint8_t *frame, size_t len) {
@@ -318,6 +289,8 @@ int main(int argc, char **argv) {
       no_block_ack = true;
     } else if (a == "--he80") {
       he80 = true;
+    } else if (a == "--he-tx") {
+      dev_opts.he_tx = true;
     } else if (a == "--tap" || a == "--profile" || a == "--mac" || a == "--pipe") {
       (void)next_val(); /* accepted for compatibility with NekoDropService */
     } else if (!a.empty() && a[0] >= '0' && a[0] <= '9') {
@@ -389,7 +362,8 @@ int main(int argc, char **argv) {
     return 0;
   }
 
-  /* Full winawdl radio link daemon mode */
+  /* Full winawdl radio link daemon mode: daemon explicitly manages AWDL peers & BA. */
+  dev.set_auto_snoop_ba(false);
   PipeServer pipe(RADIO_LINK_PIPE_NAME, stopping, 1u << 19);
   if (!pipe.valid()) {
     log_line("bring-up failed: cannot create named pipe " RADIO_LINK_PIPE_NAME);
@@ -449,9 +423,14 @@ int main(int argc, char **argv) {
   Clock::time_point running_since{};
   std::thread tap_thread;
 
+  std::function<void(unsigned, bool, unsigned)> on_awdl_tx_status;
   uint64_t awdl_tx_acked = 0, awdl_tx_failed = 0;
-  dev.set_tx_status_handler([&](unsigned token, bool acked, unsigned) {
+  dev.set_tx_status_handler([&](unsigned token, bool acked, unsigned tries) {
     if (sta_dev && sta_dev->on_tx_status(token, acked)) return;
+    if (on_awdl_tx_status) {
+      on_awdl_tx_status(token, acked, tries);
+      return;
+    }
     if (acked) awdl_tx_acked++;
     else awdl_tx_failed++;
   });
@@ -543,13 +522,68 @@ int main(int argc, char **argv) {
   std::memcpy(own_mac.data(), default_mac, 6);
   uint16_t mgmt_seq = 0;
 
-  /* Peer AWDL schedule & country/channel learning (reused from iwxradio). */
-  awdl_sched::PeerSchedule sched{};
-  sched.assumeZero = true;
-  uint8_t sched_peer[6] = {};
-  bool have_sched_peer = false;
-  uint64_t gate_since_us = 0;
-  uint64_t gate_limit_us = 0;
+  using Mac = std::array<uint8_t, 6>;
+  struct AwdlPeer {
+    Mac mac{};
+    uint8_t wcid = 0;
+    bool sta_ok = false;
+    bool tx_ba = false;
+    bool ba_fallback = false;
+    bool addba_pending = false;
+    uint8_t dialog = 0;
+    unsigned addba_tries = 0;
+    uint16_t seq = 0;
+    uint16_t ack_seq = 0;
+    uint16_t addba_ssn = 0;
+    uint64_t data_frames = 0;
+    uint64_t bulk_frames = 0;
+    uint64_t rx_bulk = 0;
+    uint64_t addba_sent_us = 0;
+    uint64_t last_tx_ba_us = 0;
+    uint64_t tx_ba_agreed_us = 0;
+    uint64_t last_active_us = 0;
+    uint64_t awake_until_us = 0;
+    mtk::awdl_tx::AwdlRateLadder rate_ladder;
+    size_t wtbl_rate_level = 999u;
+    uint64_t last_wtbl_check_us = 0;
+    bool wtbl_rate_ok = false;
+  };
+  struct RetryFrame {
+    std::vector<uint8_t> bytes;
+    uint64_t expires_us = 0;
+    uint64_t awake_until_us = 0;
+    uint64_t retry_after_us = 0;
+    unsigned attempts_left = 0;
+    unsigned initial_attempts = 0;
+    uint8_t sta_wcid = 0;
+    uint64_t enqueue_order = 0;
+  };
+
+  /* Peer AWDL schedule, WTBL peer table, TCP ACK tracker & country/channel learning. */
+  std::vector<AwdlPeer> peers;
+  std::map<Mac, mtk::awdl_tx::PeerTxSchedule> peer_scheds;
+  mtk::awdl_tx::PauseSafety pause_safety;
+  mtk::awdl_tx::TcpAckTracker tcp_acks;
+  std::map<unsigned, bool> inflight_unicast;
+  std::map<unsigned, uint8_t> inflight_wcid;
+  std::map<unsigned, uint8_t> inflight_rate_wcid;
+  std::set<unsigned> retry_tokens;
+  std::map<unsigned, RetryFrame> retry_candidates;
+  std::deque<RetryFrame> retry_q;
+  std::vector<RetryFrame> flushed_requeue;
+  unsigned unicast_inflight = 0;
+  uint64_t retry_enqueue_seq = 0;
+  uint64_t last_peer_awdl_us = 0;
+  uint64_t last_peer_pm_us = 0;
+  uint64_t wcid_tx_done = 0, last_wcid_done = 0, unicast_stall_since_us = 0;
+  bool unicast_ba_reset_done = false, flushing_stalled_wcid = false;
+  unsigned wcid_consecutive_stalls = 0;
+  uint64_t unicast_acked = 0, unicast_failed = 0, unicast_tries_sum = 0;
+  uint64_t tx_sta_frames = 0, rx_ba_sessions = 0, tx_ba_sessions = 0;
+  uint64_t window_retries = 0, window_retry_acked = 0, zombie_purged = 0;
+  uint64_t retry_expired = 0, window_holds = 0, wcid_recoveries = 0;
+  uint64_t hold_total_us = 0, hold_since_diag_us = 0, pause_cap_hits = 0, wtbl_reapplies = 0;
+  std::map<Mac, std::array<uint8_t, 16>> logged_peer_scheds;
   uint8_t peer_seq[16] = {};
   unsigned peer5g = 0;
   awdl::PeerCountry peer_country;
@@ -655,8 +689,9 @@ int main(int argc, char **argv) {
     // cut active uploads in both directions (#54, #56). Yield background scans
     // for 15 s after AWDL data or while an active peer sync is fresh (#66, #87).
     const uint64_t t = now_us();
+    const bool peer_fresh = last_peer_awdl_us && t >= last_peer_awdl_us && (t - last_peer_awdl_us) < 3000000ull;
     if (scan.background && (scan.next == 0 || scan.home) &&
-        ((last_awdl_data_us && t - last_awdl_data_us < 15000000u) || sched.fresh(t))) {
+        ((last_awdl_data_us && t - last_awdl_data_us < 15000000u) || peer_fresh)) {
       scan.active = false;
       log_line("scan: yielded to AirDrop traffic");
       log_line("event: scan-interrupted air-drop");
@@ -752,6 +787,7 @@ int main(int argc, char **argv) {
     }
     if (std::memcmp(next_away, away, 16) != 0) {
       std::memcpy(away, next_away, 16);
+      for (auto &[mac, ps] : peer_scheds) ps.set_own_away(away);
       unsigned n = 0;
       for (uint8_t a : away) n += a;
       log_fmt("timeshare: %u of 16 entries on the router's channel %u (%s)", n, s,
@@ -769,6 +805,12 @@ int main(int argc, char **argv) {
     }
     here_last_us = t;
     if (want == at && w == dev.width_mhz() && !move_failed) {
+      if (ps_asked) {
+        ps_asked = false;
+        if (at_router && sta_dev->associated() && sta && sta->state() == WifiStation::State::Running) {
+          sta_dev->send_null(false);
+        }
+      }
       if (sta_dev) sta_dev->on_channel(at_router);
       return false;
     }
@@ -778,6 +820,7 @@ int main(int argc, char **argv) {
     const bool running = sta && sta->state() == WifiStation::State::Running;
     if (want != at && at_router && sta_dev->associated() && running) {
       if (!ps_asked) {
+        sta_dev->on_channel(false);
         sta_dev->send_null(true);
         ps_asked = true;
         ps_at = Clock::now();
@@ -790,6 +833,9 @@ int main(int argc, char **argv) {
     ps_asked = false;
     if (sta_dev) sta_dev->on_channel(false);
     dev.kick_tx();
+    if (want != at && !at_router && unicast_inflight > 0) {
+      dev.drain_tx_completions(6);
+    }
     const auto t0 = Clock::now();
     const bool ok = dev.set_channel(want, w);
     const uint64_t us = static_cast<uint64_t>(
@@ -850,36 +896,704 @@ int main(int argc, char **argv) {
     return move_to(want, want > 14 ? want_w : 20u);
   };
 
-  struct QueuedTx {
-    std::vector<uint8_t> frame;
-    mtk::TxParams params;
-  };
-  constexpr size_t kUnicastQueueMax = 256;
-  std::deque<QueuedTx> unicast_q;
-  std::deque<PendingCmd> awdl_tx_q;
+  constexpr unsigned kReservedTxSlots = 16;
+  constexpr unsigned kUnicastInflightMax = 48;
+  constexpr unsigned kBaUnicastInflightMax = 80;
+  constexpr unsigned kMaxRetryInflight = 24;
+  constexpr size_t kMaxCtrlLane = 512;
+  constexpr size_t kMaxDataLane = 4096;
+  constexpr size_t kMaxRetryQueue = 256;
+  constexpr unsigned kPeerRetryAttempts = 100;
+  constexpr uint64_t kPeerRetryLifetimeUs = 3500000ull;
+  constexpr uint64_t kPeerRetrySpacingUs = 4000ull;
+  constexpr uint8_t kAwdlStaTxAttempts = 10u;
 
+  std::deque<PendingCmd> ctrl_q;
+  std::deque<PendingCmd> data_q;
+  std::vector<uint8_t> qos_buf;
+  std::vector<uint8_t> amsdu_scratch;
   std::vector<uint8_t> rx_batch;
   rx_batch.reserve(128 * 1024);
   mtk::RxBaReorder ba_reorder;
-  std::vector<std::array<uint8_t, 33>> addba_responses;
+  std::vector<std::vector<uint8_t>> pending_ba_actions;
+  std::vector<Mac> pending_rx_bulk_peers;
+  bool tcp_ack_advanced = false;
   uint64_t last_active_us = 0;
   constexpr uint64_t kSpinWindowUs = 5000; /* 5 ms active spin before Sleep(1) */
   auto last_report = Clock::now();
+  auto last_peer_maint = last_report;
   uint64_t rx_total = 0, rx_awdl = 0, rx_to_us = 0, rx_self = 0;
+
+  auto active_bssid = [&]() -> const uint8_t * {
+    return filter_active ? bssid_filter.data() : mtk::awdl_tx::kAwdlBssid;
+  };
+
+  auto ofdm6_params = []() -> mtk::TxParams {
+    mtk::TxParams p{};
+    p.is_ht = false;
+    p.is_vht = false;
+    p.rate_mbps = 6;
+    return p;
+  };
+
+  auto find_peer = [&](const uint8_t *mac) -> AwdlPeer * {
+    for (auto &p : peers) {
+      if (std::memcmp(p.mac.data(), mac, 6) == 0) return &p;
+    }
+    return nullptr;
+  };
+
+  auto ensure_peer = [&](const uint8_t *mac) -> AwdlPeer * {
+    if (no_block_ack || awdl_channel <= 14) return nullptr;
+    if (auto *p = find_peer(mac)) return p;
+    const int wcid = dev.ensure_awdl_peer(mac);
+    AwdlPeer p{};
+    std::memcpy(p.mac.data(), mac, 6);
+    p.wcid = wcid > 0 ? static_cast<uint8_t>(wcid) : 0u;
+    p.sta_ok = wcid > 0;
+    p.last_active_us = now_us();
+    peers.push_back(p);
+    return &peers.back();
+  };
+
+  auto purge_acked_retries = [&]() {
+    zombie_purged += std::erase_if(retry_q, [&](const RetryFrame &r) {
+      return tcp_acks.is_outbound_acked(r.bytes.data(), r.bytes.size());
+    });
+    for (auto it = retry_candidates.begin(); it != retry_candidates.end();) {
+      if (tcp_acks.is_outbound_acked(it->second.bytes.data(), it->second.bytes.size())) {
+        it = retry_candidates.erase(it);
+        zombie_purged++;
+      } else {
+        ++it;
+      }
+    }
+  };
+
+  auto clear_retry_state = [&]() {
+    retry_candidates.clear();
+    retry_tokens.clear();
+    retry_q.clear();
+    flushed_requeue.clear();
+    peer_scheds.clear();
+    pause_safety = {};
+    tcp_acks.clear();
+    last_peer_pm_us = 0;
+    last_peer_awdl_us = 0;
+  };
+
+  auto emit_rx = [&](const uint8_t *d, size_t n, uint8_t ch, int8_t rssi) {
+    if (!pipe.connected()) return;
+    mtk::awdl_tx::deamsdu_for_awdld(d, n, amsdu_scratch,
+                                     [&](const uint8_t *mpdu, size_t mlen, bool) {
+                                       if (tcp_acks.note_peer_rx(mpdu, mlen)) {
+                                         tcp_ack_advanced = true;
+                                       }
+                                       append_rx_wire({mpdu, mlen, rssi, ch}, rx_batch);
+                                     });
+  };
+
+  auto end_peer_tx_ba = [&](AwdlPeer &p, const char *why) {
+    if (!p.tx_ba) return;
+    (void)dev.set_awdl_tx_ba(p.wcid, p.mac.data(), 0, 0, 0, false, false);
+    uint8_t delba[mtk::awdl_tx::kDelbaFrameLen]{};
+    mgmt_seq = static_cast<uint16_t>((mgmt_seq + 1u) & 0x0fffu);
+    mtk::awdl_tx::build_delba(delba, p.mac.data(), own_mac.data(), active_bssid(), 0, true,
+                              mgmt_seq);
+    (void)dev.transmit_tracked(delba, sizeof(delba), ofdm6_params(), true);
+    p.tx_ba = false;
+    p.addba_pending = false;
+    p.addba_tries = 0;
+    p.ba_fallback = false;
+    p.bulk_frames = 0;
+    log_fmt("A-MPDU TX to %s ended (%s)", mac_str(p.mac.data()).c_str(), why);
+  };
+
+  auto maybe_ask_tx_ba = [&](AwdlPeer &p, uint64_t now) {
+    if (no_block_ack || !p.sta_ok || p.tx_ba || p.ba_fallback || p.bulk_frames < 8u ||
+        p.addba_tries >= 8u || !retry_q.empty()) {
+      return;
+    }
+    if (p.addba_pending && now >= p.addba_sent_us && (now - p.addba_sent_us) < 200000ull) return;
+    if (auto it = peer_scheds.find(p.mac); it != peer_scheds.end()) {
+      it->second.set_own_away(timeshare ? away : nullptr);
+      if (it->second.valid(now) && it->second.has_channel(awdl_channel) &&
+          it->second.remaining_open_us(now, awdl_channel) < 4000ull) {
+        return;
+      }
+    }
+    p.addba_pending = true;
+    p.addba_tries++;
+    p.addba_sent_us = now;
+    p.dialog = static_cast<uint8_t>(p.dialog == 255u ? 1u : p.dialog + 1u);
+    p.addba_ssn = static_cast<uint16_t>((p.seq + 1u) & 0x0fffu);
+    uint8_t req[mtk::awdl_tx::kAddbaFrameLen]{};
+    mgmt_seq = static_cast<uint16_t>((mgmt_seq + 1u) & 0x0fffu);
+    mtk::awdl_tx::build_addba_request(req, p.mac.data(), own_mac.data(), active_bssid(), p.dialog,
+                                      0u, mtk::awdl_tx::kBaWindowMax, p.addba_ssn, mgmt_seq);
+    (void)dev.transmit_tracked(req, sizeof(req), ofdm6_params(), true);
+  };
+
+  auto allowed_inflight = [&](const uint8_t *dst_mac, uint64_t now) -> unsigned {
+    const AwdlPeer *p = dst_mac ? find_peer(dst_mac) : nullptr;
+    const unsigned cap = (p && p->tx_ba) ? kBaUnicastInflightMax : kUnicastInflightMax;
+    if (!dst_mac) return cap;
+    Mac dst{};
+    std::memcpy(dst.data(), dst_mac, 6);
+    auto it = peer_scheds.find(dst);
+    const bool sched_valid =
+        it != peer_scheds.end() && it->second.valid(now) && it->second.has_channel(awdl_channel);
+    const uint8_t sched_ch = sched_valid ? it->second.channel_at(now) : 0u;
+    /* PM=0 override only applies when peer schedule says unspecified/sleep (ch==0) or our
+     * channel, never when the peer explicitly moved away to another channel (e.g. ch 6). */
+    if (p && now < p->awake_until_us && (sched_ch == 0u || sched_ch == awdl_channel) &&
+        (!timeshare || away[aw_clock.entry(now)] == 0)) {
+      pause_safety.allow_pause(false, now);
+      return cap;
+    }
+    if (it == peer_scheds.end()) return cap;
+    it->second.set_own_away(timeshare ? away : nullptr);
+    if (!sched_valid) {
+      pause_safety.allow_pause(false, now);
+      return cap;
+    }
+    const unsigned rec = it->second.recommended_inflight(now, awdl_channel, cap);
+    if (rec == 0) {
+      const bool was_paused = pause_safety.paused;
+      if (pause_safety.allow_pause(true, now)) return 0u;
+      if (was_paused) pause_cap_hits++;
+      return 2u;
+    }
+    pause_safety.allow_pause(false, now);
+    return rec;
+  };
+
+  auto extract_cmd_frame = [](const PendingCmd &m, const uint8_t *&f, size_t &flen) -> bool {
+    if (m.type != RADIO_LINK_TX || m.payload.size() < 4) return false;
+    const size_t rt =
+        static_cast<size_t>(m.payload[2]) | (static_cast<size_t>(m.payload[3]) << 8);
+    if (rt >= m.payload.size() || m.payload.size() - rt < 24) return false;
+    f = m.payload.data() + rt;
+    flen = m.payload.size() - rt;
+    return true;
+  };
+
+  auto is_unicast_data_cmd = [&](const PendingCmd &m) -> bool {
+    const uint8_t *f = nullptr;
+    size_t flen = 0;
+    if (!extract_cmd_frame(m, f, flen)) return false;
+    return (f[0] & 0x0cu) == 0x08u && (f[4] & 1u) == 0;
+  };
+
+  auto has_earlier_flow_retry = [&](const PendingCmd &m) -> bool {
+    if (retry_q.empty()) return false;
+    const uint8_t *f = nullptr;
+    size_t flen = 0;
+    mtk::awdl_tx::TcpSegment tcp{};
+    if (!extract_cmd_frame(m, f, flen) || !mtk::awdl_tx::parse_awdl_tcp(f, flen, tcp) ||
+        tcp.payload_bytes == 0) {
+      return false;
+    }
+    const uint32_t key = mtk::awdl_tx::TcpAckTracker::flow_key(tcp.source, tcp.destination);
+    for (const auto &r : retry_q) {
+      mtk::awdl_tx::TcpSegment pending{};
+      if (mtk::awdl_tx::parse_awdl_tcp(r.bytes.data(), r.bytes.size(), pending) &&
+          pending.payload_bytes > 0 && (pending.flags & 0x05u) == 0 &&
+          mtk::awdl_tx::TcpAckTracker::flow_key(pending.source, pending.destination) == key &&
+          mtk::awdl_tx::tcp_seq_gt(tcp.sequence, pending.sequence)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  auto send_decline_addba = [&](const uint8_t *req_frame) {
+    uint8_t resp[33]{};
+    resp[0] = 0xd0u;
+    std::memcpy(resp + 4, req_frame + 10, 6);
+    std::memcpy(resp + 10, own_mac.data(), 6);
+    std::memcpy(resp + 16, req_frame + 16, 6);
+    mgmt_seq = static_cast<uint16_t>((mgmt_seq + 1u) & 0x0fffu);
+    const uint16_t sc = static_cast<uint16_t>(mgmt_seq << 4);
+    resp[22] = static_cast<uint8_t>(sc & 0xffu);
+    resp[23] = static_cast<uint8_t>(sc >> 8);
+    resp[24] = 3u;
+    resp[25] = 1u;
+    resp[26] = req_frame[26];
+    resp[27] = 37u; /* declined */
+    resp[29] = req_frame[27];
+    resp[30] = req_frame[28];
+    (void)dev.transmit_tracked(resp, sizeof(resp), ofdm6_params(), true);
+  };
+
+  auto process_ba_action = [&](const std::vector<uint8_t> &frame, uint64_t now) {
+    if (frame.size() < 28) return;
+    const uint8_t action = frame[25];
+    const uint8_t *from = frame.data() + 10;
+    if (action == 0u && frame.size() >= 33u) {
+      const uint8_t token = frame[26];
+      const uint16_t req_params = static_cast<uint16_t>(frame[27] | (frame[28] << 8));
+      const uint16_t seqctl = static_cast<uint16_t>(frame[31] | (frame[32] << 8));
+      const bool immediate = (req_params & 2u) != 0;
+      const bool peer_amsdu = (req_params & 1u) != 0;
+      const uint8_t tid = static_cast<uint8_t>((req_params >> 2) & 0x0fu);
+      uint16_t win = static_cast<uint16_t>((req_params >> 6) & 0x03ffu);
+      if (win == 0 || win > mtk::awdl_tx::kBaWindowMax) win = mtk::awdl_tx::kBaWindowMax;
+      const uint16_t ssn = static_cast<uint16_t>((seqctl >> 4) & 0x0fffu);
+      AwdlPeer *p = immediate ? ensure_peer(from) : nullptr;
+      if (!p || !p->sta_ok || tid >= 8u) {
+        send_decline_addba(frame.data());
+        return;
+      }
+      p->last_active_us = now;
+      if (p->tx_ba && now >= p->last_tx_ba_us && (now - p->last_tx_ba_us) >= 1000000ull) {
+        end_peer_tx_ba(*p, "peer restarted session");
+      }
+      const bool allow_amsdu = he80 && peer_amsdu;
+      if (!dev.set_awdl_rx_ba(p->wcid, from, tid, ssn, win, allow_amsdu, true)) {
+        send_decline_addba(frame.data());
+        return;
+      }
+      ba_reorder.on_addba(from, tid, ssn, win, now, emit_rx);
+      uint8_t resp[33]{};
+      resp[0] = 0xd0u;
+      std::memcpy(resp + 4, from, 6);
+      std::memcpy(resp + 10, own_mac.data(), 6);
+      std::memcpy(resp + 16, frame.data() + 16, 6);
+      mgmt_seq = static_cast<uint16_t>((mgmt_seq + 1u) & 0x0fffu);
+      const uint16_t sc = static_cast<uint16_t>(mgmt_seq << 4);
+      resp[22] = static_cast<uint8_t>(sc & 0xffu);
+      resp[23] = static_cast<uint8_t>(sc >> 8);
+      resp[24] = 3u;
+      resp[25] = 1u;
+      resp[26] = token;
+      const uint16_t rsp_params = static_cast<uint16_t>((allow_amsdu ? 1u : 0u) | 2u |
+                                                        (static_cast<uint16_t>(tid) << 2) |
+                                                        (win << 6));
+      resp[29] = static_cast<uint8_t>(rsp_params & 0xffu);
+      resp[30] = static_cast<uint8_t>(rsp_params >> 8);
+      (void)dev.transmit_tracked(resp, sizeof(resp), ofdm6_params(), true);
+      rx_ba_sessions++;
+      log_fmt("A-MPDU RX from %s accepted: wcid=%u tid=%u win=%u amsdu=%u",
+              mac_str(from).c_str(), p->wcid, tid, win, allow_amsdu ? 1u : 0u);
+    } else if (action == 1u && frame.size() >= 33u) {
+      mtk::awdl_tx::AddbaAnswer ans{};
+      if (!mtk::awdl_tx::parse_addba_response(frame.data(), frame.size(), own_mac.data(), ans)) {
+        return;
+      }
+      AwdlPeer *p = find_peer(from);
+      if (!p || !p->addba_pending || ans.token != p->dialog || ans.tid != 0u) return;
+      p->addba_pending = false;
+      const uint16_t live_ssn = static_cast<uint16_t>((p->seq + 1u) & 0x0fffu);
+      if (ans.status == 0 && ans.immediate &&
+          dev.set_awdl_tx_ba(p->wcid, from, 0u, live_ssn, ans.window, false, true)) {
+        p->tx_ba = true;
+        p->tx_ba_agreed_us = p->last_tx_ba_us = p->last_active_us = now;
+        tx_ba_sessions++;
+        log_fmt("A-MPDU TX to %s agreed: wcid=%u win=%u ssn=%u", mac_str(from).c_str(), p->wcid,
+                ans.window, live_ssn);
+      } else {
+        p->ba_fallback = true;
+        log_fmt("A-MPDU TX to %s refused (status=%u)", mac_str(from).c_str(), ans.status);
+      }
+    } else if (action == 2u && frame.size() >= 28u) {
+      const uint16_t params = static_cast<uint16_t>(frame[26] | (frame[27] << 8));
+      const bool peer_was_originator = ((params >> 11) & 1u) != 0;
+      const uint8_t tid = static_cast<uint8_t>((params >> 12) & 0x0fu);
+      if (AwdlPeer *p = find_peer(from)) {
+        if (p->sta_ok && tid < 8u) {
+          if (peer_was_originator) {
+            (void)dev.set_awdl_rx_ba(p->wcid, from, tid, 0, 0, false, false);
+          } else {
+            (void)dev.set_awdl_tx_ba(p->wcid, from, tid, 0, 0, false, false);
+          }
+        }
+        if (!peer_was_originator && tid == 0u) {
+          p->tx_ba = false;
+          p->addba_pending = false;
+          p->addba_tries = 0;
+          p->bulk_frames = 0;
+        }
+      }
+      if (peer_was_originator) {
+        ba_reorder.on_delba(from, tid, emit_rx);
+      }
+    }
+  };
+
+  on_awdl_tx_status = [&](unsigned token, bool acked, unsigned tries) {
+    auto it = inflight_unicast.find(token);
+    const bool was_unicast = (it != inflight_unicast.end() && it->second);
+    if (it != inflight_unicast.end()) inflight_unicast.erase(it);
+    const bool was_wcid = inflight_wcid.erase(token) > 0;
+    const auto rit = inflight_rate_wcid.find(token);
+    const uint8_t rate_wcid = (rit != inflight_rate_wcid.end()) ? rit->second : 0u;
+    if (rit != inflight_rate_wcid.end()) inflight_rate_wcid.erase(rit);
+    const bool flushed_wcid = flushing_stalled_wcid && was_wcid;
+    if (was_wcid && !flushed_wcid) wcid_tx_done++;
+    if (was_unicast && unicast_inflight > 0) unicast_inflight--;
+    const bool effective_acked = flushed_wcid ? false : acked;
+    if (rate_wcid != 0 && !flushed_wcid) {
+      for (auto &p : peers) {
+        if (p.wcid == rate_wcid) {
+          p.rate_ladder.note(effective_acked, dev.width_mhz());
+          break;
+        }
+      }
+    }
+    if (effective_acked) awdl_tx_acked++;
+    else awdl_tx_failed++;
+    if (was_unicast) {
+      unicast_tries_sum += tries;
+      if (effective_acked) unicast_acked++;
+      else unicast_failed++;
+    }
+    const bool was_retry = retry_tokens.erase(token) > 0;
+    if (was_retry && effective_acked) window_retry_acked++;
+    if (auto cand = retry_candidates.extract(token);
+        cand && !effective_acked && cand.mapped().attempts_left > 0 &&
+        now_us() < cand.mapped().expires_us) {
+      if (tcp_acks.is_outbound_acked(cand.mapped().bytes.data(), cand.mapped().bytes.size())) {
+        zombie_purged++;
+      } else if (flushed_wcid) {
+        cand.mapped().retry_after_us = 0;
+        cand.mapped().awake_until_us = 0;
+        flushed_requeue.push_back(std::move(cand.mapped()));
+      } else if (retry_q.size() < kMaxRetryQueue) {
+        if (was_retry) retry_q.push_front(std::move(cand.mapped()));
+        else retry_q.push_back(std::move(cand.mapped()));
+      }
+    }
+  };
+
+  auto recover_stalled_peers = [&]() {
+    for (auto &p : peers) {
+      if (p.tx_ba) end_peer_tx_ba(p, "tx-stall");
+    }
+    dev.drain_tx_completions(10);
+    flushing_stalled_wcid = true;
+    flushed_requeue.clear();
+    for (auto &p : peers) {
+      if (p.sta_ok) {
+        (void)dev.remove_awdl_peer(p.wcid, p.mac.data());
+        p.sta_ok = false;
+      }
+    }
+    dev.drain_tx_completions(25);
+    flushing_stalled_wcid = false;
+    unsigned requeued = 0;
+    if (!flushed_requeue.empty()) {
+      std::sort(flushed_requeue.begin(), flushed_requeue.end(),
+                [](const RetryFrame &a, const RetryFrame &b) {
+                  return a.enqueue_order < b.enqueue_order;
+                });
+      for (auto it = flushed_requeue.rbegin(); it != flushed_requeue.rend(); ++it) {
+        if (retry_q.size() < kMaxRetryQueue &&
+            !tcp_acks.is_outbound_acked(it->bytes.data(), it->bytes.size())) {
+          retry_q.push_front(std::move(*it));
+          requeued++;
+        }
+      }
+      flushed_requeue.clear();
+    }
+    for (auto &p : peers) {
+      p.tx_ba = false;
+      p.addba_pending = false;
+      p.addba_tries = 0;
+      p.ba_fallback = false;
+      p.bulk_frames = 0;
+      const int wcid = dev.ensure_awdl_peer(p.mac.data());
+      p.wcid = wcid > 0 ? static_cast<uint8_t>(wcid) : 0u;
+      p.sta_ok = wcid > 0;
+      p.wtbl_rate_level = 999u;
+      p.wtbl_rate_ok = false;
+    }
+    wcid_recoveries++;
+    log_fmt("reset stalled WCID TX queues (wcid_inflight=%zu, unicast=%u, requeued=%u, free=%u)",
+            inflight_wcid.size(), unicast_inflight, requeued, dev.tx_slots_free());
+  };
+
+  auto maintain_peers = [&](uint64_t now, bool queue_empty) {
+    const bool has_wcid_inflight = !inflight_wcid.empty();
+    if (!has_wcid_inflight || wcid_tx_done != last_wcid_done) {
+      if (wcid_tx_done != last_wcid_done) wcid_consecutive_stalls = 0;
+      last_wcid_done = wcid_tx_done;
+      unicast_stall_since_us = 0;
+      unicast_ba_reset_done = false;
+    } else if (!unicast_stall_since_us) {
+      unicast_stall_since_us = now;
+    } else {
+      const uint64_t flush_us = mtk::awdl_tx::wcid_stall_threshold_us(
+          inflight_wcid.size(), queue_empty, now, last_peer_pm_us);
+      if (!unicast_ba_reset_done && flush_us > 0 && (now - unicast_stall_since_us) >= flush_us) {
+        unicast_ba_reset_done = true;
+        log_fmt("TX BA queue stalled (wcid_inflight=%zu, unicast=%u, free=%u); flushing WCID",
+                inflight_wcid.size(), unicast_inflight, dev.tx_slots_free());
+        recover_stalled_peers();
+        if (inflight_wcid.empty()) {
+          last_wcid_done = wcid_tx_done;
+          unicast_stall_since_us = 0;
+          unicast_ba_reset_done = false;
+          wcid_consecutive_stalls++;
+        }
+      }
+    }
+
+    for (auto &p : peers) {
+      if (p.tx_ba && mtk::awdl_tx::tx_ba_idle_expired(!inflight_wcid.empty(),
+                                                      !queue_empty || !retry_q.empty(),
+                                                      p.last_tx_ba_us, p.tx_ba_agreed_us, now)) {
+        end_peer_tx_ba(p, "idle");
+      }
+    }
+
+    if (unicast_inflight == 0 && inflight_wcid.empty() && queue_empty && retry_q.empty()) {
+      for (auto it = peers.begin(); it != peers.end();) {
+        if (!it->tx_ba && it->last_active_us && now >= it->last_active_us &&
+            (now - it->last_active_us) >= 45000000ull) {
+          for (uint8_t tid = 0; tid < 8u; ++tid) {
+            ba_reorder.on_delba(it->mac.data(), tid, emit_rx);
+          }
+          if (it->sta_ok) (void)dev.remove_awdl_peer(it->wcid, it->mac.data());
+          log_fmt("AWDL peer %s (wcid=%u) evicted after idle", mac_str(it->mac.data()).c_str(),
+                  it->wcid);
+          it = peers.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+  };
+
+  auto drain_retry_queue = [&](uint64_t now) -> size_t {
+    if (retry_q.empty()) return 0;
+    retry_expired += std::erase_if(retry_q, [&](const RetryFrame &r) {
+      return now >= r.expires_us;
+    });
+    zombie_purged += std::erase_if(retry_q, [&](const RetryFrame &r) {
+      return tcp_acks.is_outbound_acked(r.bytes.data(), r.bytes.size());
+    });
+    size_t sent = 0;
+    while (!retry_q.empty() && retry_tokens.size() < kMaxRetryInflight &&
+           dev.tx_slots_free() > kReservedTxSlots) {
+      auto ready = std::find_if(retry_q.begin(), retry_q.end(), [&](const RetryFrame &r) {
+        if (r.retry_after_us > now) return false;
+        const uint8_t *dst = r.bytes.size() >= 10 ? r.bytes.data() + 4 : nullptr;
+        const unsigned lim = allowed_inflight(dst, now);
+        if (unicast_inflight >= lim) return false;
+        if (now < r.awake_until_us) return true;
+        if (!dst) return true;
+        Mac m{};
+        std::memcpy(m.data(), dst, 6);
+        auto it = peer_scheds.find(m);
+        if (it == peer_scheds.end()) return true;
+        it->second.set_own_away(timeshare ? away : nullptr);
+        if (it->second.valid(now) && it->second.has_channel(awdl_channel)) {
+          return it->second.remaining_open_us(now, awdl_channel) > 0;
+        }
+        return true;
+      });
+      if (ready == retry_q.end()) break;
+
+      auto &frame = ready->bytes;
+      frame[1] |= 0x08u; /* 802.11 Retry bit */
+      const unsigned tried = ready->initial_attempts > ready->attempts_left
+                                 ? (ready->initial_attempts - ready->attempts_left)
+                                 : 0u;
+      const AwdlPeer *peer = frame.size() >= 10 ? find_peer(frame.data() + 4) : nullptr;
+      int tok = -1;
+      uint8_t used_wcid = 0;
+      if (ready->sta_wcid != 0 && tried < 6u && (frame[0] & 0x80u) != 0 && peer && peer->sta_ok &&
+          peer->wcid == ready->sta_wcid && !peer->tx_ba) {
+        tok = dev.transmit_awdl_qos(frame.data(), frame.size(), ready->sta_wcid, false, 6u, false);
+        used_wcid = ready->sta_wcid;
+      } else {
+        mtk::TxParams rp{};
+        if (frame.size() < 800u || tried >= 10u) {
+          rp.rate_mbps = 6u;
+        } else if (tried < 2u) {
+          rp.is_ht = true;
+          rp.mcs = 2u;
+          rp.bw = 0u;
+        } else if (tried < 5u) {
+          rp.rate_mbps = 24u;
+        } else {
+          rp.rate_mbps = 12u;
+        }
+        tok = dev.transmit_tracked(frame.data(), frame.size(), rp, false);
+      }
+      if (tok < 0) break;
+
+      const unsigned utok = static_cast<unsigned>(tok);
+      inflight_unicast[utok] = true;
+      if (used_wcid != 0) inflight_wcid[utok] = used_wcid;
+      unicast_inflight++;
+      retry_tokens.insert(utok);
+      ready->attempts_left--;
+      bool sched_valid = false;
+      if (frame.size() >= 10) {
+        Mac m{};
+        std::memcpy(m.data(), frame.data() + 4, 6);
+        if (auto it = peer_scheds.find(m); it != peer_scheds.end()) {
+          sched_valid = it->second.valid(now) && it->second.has_channel(awdl_channel);
+        }
+      }
+      ready->retry_after_us = now + (sched_valid ? kPeerRetrySpacingUs : 15000ull);
+      ready->awake_until_us = 0;
+      if (ready->attempts_left > 0) {
+        retry_candidates.emplace(utok, std::move(*ready));
+      }
+      retry_q.erase(ready);
+      window_retries++;
+      sent++;
+    }
+    return sent;
+  };
+
+  auto send_unicast_data = [&](const PendingCmd &c, uint64_t now) -> bool {
+    const uint8_t *frame = nullptr;
+    size_t flen = 0;
+    mtk::TxParams tx_params{};
+    if (!mtk::parse_tx_radiotap(c.payload.data(), c.payload.size(), frame, flen, tx_params)) {
+      return true;
+    }
+    last_awdl_data_us = now;
+
+    mtk::awdl_tx::TcpSegment tx_tcp{};
+    const bool has_tcp = mtk::awdl_tx::parse_awdl_tcp(frame, flen, tx_tcp);
+    const bool pure_ack = has_tcp && mtk::awdl_tx::is_pure_tcp_ack(tx_tcp);
+    const bool closing_tcp = has_tcp && ((tx_tcp.flags & 0x05u) != 0);
+    if (has_tcp) {
+      tcp_acks.note_local_tx(tx_tcp);
+      if (tx_tcp.payload_bytes > 0) {
+        const uint32_t key =
+            mtk::awdl_tx::TcpAckTracker::flow_key(tx_tcp.source, tx_tcp.destination);
+        zombie_purged += std::erase_if(retry_q, [&](const RetryFrame &r) {
+          mtk::awdl_tx::TcpSegment old_tcp{};
+          return mtk::awdl_tx::parse_awdl_tcp(r.bytes.data(), r.bytes.size(), old_tcp) &&
+                 old_tcp.payload_bytes > 0 &&
+                 mtk::awdl_tx::TcpAckTracker::flow_key(old_tcp.source, old_tcp.destination) ==
+                     key &&
+                 old_tcp.sequence == tx_tcp.sequence;
+        });
+      }
+    }
+
+    if (!no_block_ack && awdl_channel > 14 && flen >= 24) {
+      AwdlPeer *p = (flen >= 800u) ? ensure_peer(frame + 4) : find_peer(frame + 4);
+      if (p) p->last_active_us = now;
+      if (p && p->sta_ok) {
+        if (flen >= 800u) p->bulk_frames++;
+        const bool send_bulk_qos = (flen >= 800u);
+        const bool send_ack_qos =
+            !send_bulk_qos && pure_ack && (p->rx_bulk >= 2u || p->bulk_frames >= 2u);
+        if (send_bulk_qos || send_ack_qos) {
+          const uint8_t tid = send_ack_qos ? 6u : 0u;
+          const uint16_t next_seq =
+              static_cast<uint16_t>(((tid == 6u ? p->ack_seq : p->seq) + 1u) & 0x0fffu);
+          if (mtk::awdl_tx::to_qos_data(frame, flen, tid, next_seq, qos_buf)) {
+            const uint8_t rem_tries = send_ack_qos ? 6u : kAwdlStaTxAttempts;
+            mtk::TxParams qos_rate{};
+            const mtk::TxParams *rate_ptr = nullptr;
+            if (!send_ack_qos) {
+              const auto &rl = p->rate_ladder.current(dev.width_mhz());
+              qos_rate.is_vht = rl.is_vht;
+              qos_rate.is_ht = rl.is_ht;
+              qos_rate.mcs = rl.mcs;
+              qos_rate.nss = rl.nss;
+              qos_rate.bw = rl.bw;
+              qos_rate.sgi = rl.sgi;
+              qos_rate.rate_mbps = rl.ofdm_mbps;
+              if (p->wtbl_rate_level != p->rate_ladder.level) {
+                p->wtbl_rate_ok = dev.set_awdl_peer_rate(p->wcid, qos_rate);
+                p->wtbl_rate_level = p->rate_ladder.level;
+                p->last_wtbl_check_us = now;
+              } else if (p->wtbl_rate_ok && now >= p->last_wtbl_check_us &&
+                         (now - p->last_wtbl_check_us) >= 20000ull) {
+                p->last_wtbl_check_us = now;
+                if (dev.repair_awdl_peer_rate(p->wcid, qos_rate, p->rate_ladder.consec_fail == 0u)) {
+                  wtbl_reapplies++;
+                }
+              }
+              /* Use WTBL rate table (no MT_TXD2_FIX_RATE) when programmed so Connac2
+               * aggregates full 64-frame VHT80 2SS A-MPDUs; fallback to FIX_RATE only if not. */
+              rate_ptr = p->wtbl_rate_ok ? nullptr : &qos_rate;
+            }
+            const int tok = dev.transmit_awdl_qos(qos_buf.data(), qos_buf.size(), p->wcid,
+                                                  !send_ack_qos && p->tx_ba, rem_tries, false,
+                                                  rate_ptr);
+            if (tok < 0) {
+              return dev.tx_slots_free() != 0;
+            }
+            if (tid == 6u) p->ack_seq = next_seq;
+            else p->seq = next_seq;
+            if (!send_ack_qos) {
+              p->data_frames++;
+              if (p->tx_ba) p->last_tx_ba_us = now;
+            }
+            tx_sta_frames++;
+            const unsigned utok = static_cast<unsigned>(tok);
+            inflight_unicast[utok] = true;
+            inflight_wcid[utok] = p->wcid;
+            if (!send_ack_qos) inflight_rate_wcid[utok] = p->wcid;
+            unicast_inflight++;
+            if (!send_ack_qos && is_awdl_bssid(qos_buf.data(), qos_buf.size())) {
+              const uint64_t life = closing_tcp ? 180000ull : kPeerRetryLifetimeUs;
+              const unsigned tries = closing_tcp ? 4u : kPeerRetryAttempts;
+              retry_candidates.emplace(
+                  utok, RetryFrame{qos_buf, now + life, 0, 0, tries, tries, p->wcid,
+                                   ++retry_enqueue_seq});
+            }
+            if (!send_ack_qos) maybe_ask_tx_ba(*p, now);
+            return true;
+          }
+        }
+      }
+    }
+
+    /* Small control/handshake frames or non-BA fallback: keep <800B frames on safe 6 Mbps OFDM. */
+    mtk::TxParams fp = tx_params;
+    if (flen < 800u) {
+      fp.is_ht = false;
+      fp.is_vht = false;
+      fp.rate_mbps = 6u;
+    }
+    const int tok = dev.transmit_tracked(frame, flen, fp, false);
+    if (tok < 0) {
+      return dev.tx_slots_free() != 0;
+    }
+    const unsigned utok = static_cast<unsigned>(tok);
+    inflight_unicast[utok] = true;
+    unicast_inflight++;
+    if (is_awdl_bssid(frame, flen)) {
+      const bool unestablished = (find_peer(frame + 4) == nullptr);
+      const uint64_t life = (closing_tcp || unestablished) ? 180000ull : kPeerRetryLifetimeUs;
+      const unsigned tries = (closing_tcp || unestablished) ? 4u : kPeerRetryAttempts;
+      retry_candidates.emplace(
+          utok, RetryFrame{{frame, frame + flen}, now + life, 0, 0, tries, tries, 0,
+                           ++retry_enqueue_seq});
+    }
+    return true;
+  };
 
   while (!stopping()) {
     size_t tx_sent = 0;
     bool did_local = false;
 
-    /* Separate local commands (TAP Ethernet, scans, rejoins, radio settings)
-     * from AWDL TX so station traffic and scans never wait behind AWDL frames. */
+    /* Separate local commands, AWDL control/mgmt, and unicast AWDL data lanes. */
     std::deque<PendingCmd> local_q;
     {
       std::lock_guard<std::mutex> lk(cmd_mu);
-      while (!cmds.empty() && local_q.size() + awdl_tx_q.size() < 1024) {
+      while (!cmds.empty() && local_q.size() + ctrl_q.size() < 2048) {
         PendingCmd &m = cmds.front();
-        if (m.type == RADIO_LINK_TX) awdl_tx_q.push_back(std::move(m));
-        else local_q.push_back(std::move(m));
+        if (m.type != RADIO_LINK_TX) {
+          local_q.push_back(std::move(m));
+        } else if (is_unicast_data_cmd(m)) {
+          if (data_q.size() < kMaxDataLane) data_q.push_back(std::move(m));
+        } else {
+          if (ctrl_q.size() >= kMaxCtrlLane) ctrl_q.pop_front();
+          ctrl_q.push_back(std::move(m));
+        }
         cmds.pop_front();
       }
     }
@@ -887,9 +1601,14 @@ int main(int argc, char **argv) {
       PendingCmd shm_tx;
       shm_tx.type = RADIO_LINK_TX;
       const uint64_t t_now = now_us();
-      while (awdl_tx_q.size() < 1024 && pipe.pop_shm_tx(shm_tx.payload)) {
+      while (data_q.size() < kMaxDataLane && pipe.pop_shm_tx(shm_tx.payload)) {
         shm_tx.at_us = t_now;
-        awdl_tx_q.push_back(std::move(shm_tx));
+        if (is_unicast_data_cmd(shm_tx)) {
+          data_q.push_back(std::move(shm_tx));
+        } else {
+          if (ctrl_q.size() >= kMaxCtrlLane) ctrl_q.pop_front();
+          ctrl_q.push_back(std::move(shm_tx));
+        }
         shm_tx.payload.clear();
       }
     }
@@ -910,13 +1629,18 @@ int main(int argc, char **argv) {
         if (ch != awdl_channel) {
           log_fmt("channel %u -> %u", awdl_channel, ch);
           awdl_channel = ch;
-          sched.reset();
-          have_sched_peer = false;
-          gate_since_us = 0;
-          unicast_q.clear();
+          clear_retry_state();
+          data_q.clear();
         }
       } else if (c.type == RADIO_LINK_SET_ADDRESS && c.payload.size() >= 6) {
         dev.kick_tx();
+        if (std::memcmp(own_mac.data(), c.payload.data(), 6) != 0) {
+          clear_retry_state();
+          ba_reorder.clear();
+          peers.clear();
+          inflight_wcid.clear();
+          inflight_rate_wcid.clear();
+        }
         std::memcpy(own_mac.data(), c.payload.data(), 6);
         dev.set_address(own_mac.data());
       } else if (c.type == RADIO_LINK_SET_BSSID_FILTER && c.payload.size() >= 6) {
@@ -930,25 +1654,21 @@ int main(int argc, char **argv) {
 
     if (schedule()) did_local = true;
 
-    /* Send AWDL TX on its own channel, including the scan's home windows. */
+    /* Send AWDL control/mgmt frames first (PSF/MIF/broadcast), dropping stale >40 ms. */
     const bool on_awdl_ch = (dev.channel() == awdl_channel && (!scan.active || scan.home));
     if (on_awdl_ch) {
       const uint64_t now = now_us();
-      while (!awdl_tx_q.empty()) {
-        const PendingCmd &c = awdl_tx_q.front();
+      while (!ctrl_q.empty()) {
+        const PendingCmd &c = ctrl_q.front();
+        if (now > c.at_us && now - c.at_us > 40000ull) {
+          tx_stale++;
+          ctrl_q.pop_front();
+          continue;
+        }
         const uint8_t *frame = nullptr;
         size_t flen = 0;
         mtk::TxParams tx_params{};
         if (mtk::parse_tx_radiotap(c.payload.data(), c.payload.size(), frame, flen, tx_params)) {
-          const bool is_data = (frame[0] & 0x0cu) == 0x08u;
-          const bool is_unicast = flen >= 10 && (frame[4] & 1u) == 0;
-          if (!is_data && now > c.at_us && now - c.at_us > 40000) {
-            /* Held while off channel: AWDL sync timestamps are stale. */
-            tx_stale++;
-            awdl_tx_q.pop_front();
-            continue;
-          }
-          if (is_data && is_unicast) last_awdl_data_us = now;
           if (awdl::is_awdl_action(frame, flen)) {
             unsigned counter = 0, period = 0;
             if (frame_sync(frame, flen, counter, period)) aw_clock.note(c.at_us, counter, period);
@@ -959,28 +1679,22 @@ int main(int argc, char **argv) {
               }
             }
           }
-          const bool to_sched_peer = !no_block_ack && is_data && is_unicast && have_sched_peer &&
-                                     std::memcmp(frame + 4, sched_peer, 6) == 0;
-          if (to_sched_peer && sched.known()) {
-            if (unicast_q.size() >= kUnicastQueueMax) unicast_q.pop_front();
-            unicast_q.push_back({std::vector<uint8_t>(frame, frame + flen), tx_params});
-          } else {
-            if (!dev.transmit(frame, flen, tx_params, false)) break;
-            tx_sent++;
-          }
+          if (dev.transmit_tracked(frame, flen, tx_params, false) < 0) break;
+          tx_sent++;
         }
-        awdl_tx_q.pop_front();
+        ctrl_q.pop_front();
       }
       dev.kick_tx();
     } else {
-      /* While away from AWDL's channel, bound the backlog and drop stale frames. */
-      while (awdl_tx_q.size() > 256) {
-        awdl_tx_q.pop_front();
+      while (ctrl_q.size() > 256) {
+        ctrl_q.pop_front();
         tx_stale++;
       }
     }
 
-    addba_responses.clear();
+    pending_ba_actions.clear();
+    pending_rx_bulk_peers.clear();
+    tcp_ack_advanced = false;
     rx_batch.clear();
     const size_t got = dev.poll([&](const mtk::RxFrame &f) {
       rx_total++;
@@ -998,41 +1712,38 @@ int main(int argc, char **argv) {
         }
       }
 
-      /* Our own transmissions heard back (#137): taken as a peer, they made
-       * the node sync to itself and announce its own channel as the peer's,
-       * which moved the radio (a full WFSYS reset each time) and kept the
-       * real peers' frames out of the schedule. Nothing we sent is news. */
+      /* Our own transmissions heard back (#137): ignore. */
       if (f.len >= 16 && std::memcmp(f.data + 10, own_mac.data(), 6) == 0) {
         rx_self++;
         return;
       }
       const uint64_t heard = now_us();
-      if (!no_block_ack && f.len >= 16 && f.channel == awdl_channel && on_awdl_ch) {
-        const uint8_t *from = f.data + 10;
-        const bool is_sched = have_sched_peer && std::memcmp(from, sched_peer, 6) == 0;
-        const bool want = is_sched || !sched.fresh(heard);
-        if (want && awdl::is_awdl_action(f.data, f.len)) {
-          awdl_sched::PeerSyncInfo info{};
-          bool bad = false;
-          if (awdl_sched::peerSyncFromAction(f.data, f.len, &info, &bad)) {
-            if (!is_sched) {
-              sched.reset();
-              std::memcpy(sched_peer, from, 6);
-              have_sched_peer = true;
-              gate_since_us = 0;
-            }
-            sched.notePeerFrame(heard);
-            sched.note(info, heard, awdl_channel);
-          } else if (is_sched) {
-            if (bad) sched.invalidate();
-            else sched.notePeerFrame(heard);
-          }
-        } else if (is_sched) {
-          sched.notePeerFrame(heard);
-        }
-      }
       if (awdl::is_awdl_action(f.data, f.len)) {
         rx_awdl++;
+        if (f.channel == awdl_channel && on_awdl_ch && f.len >= 40) {
+          last_peer_awdl_us = heard;
+          Mac src{};
+          std::memcpy(src.data(), f.data + 10, 6);
+          auto &ps = peer_scheds[src];
+          ps.set_own_away(timeshare ? away : nullptr);
+          if (ps.note_awdl_action(f.data, f.len, heard) && ps.has_seq) {
+            std::array<uint8_t, 16> cur{};
+            std::memcpy(cur.data(), ps.channels, 16);
+            auto &prev = logged_peer_scheds[src];
+            if (prev != cur) {
+              prev = cur;
+              unsigned on_ch = 0;
+              std::string seq_s;
+              for (unsigned i = 0; i < 16u; ++i) {
+                if (i) seq_s += ",";
+                seq_s += std::to_string(cur[i]);
+                if (cur[i] == awdl_channel) on_ch++;
+              }
+              log_fmt("peer-sched %s: [%s] (%u/16 on ch %u)", mac_str(src.data()).c_str(),
+                      seq_s.c_str(), on_ch, awdl_channel);
+            }
+          }
+        }
         uint8_t seq[16];
         if (awdl::peer_sequence(f.data, f.len, seq) && std::memcmp(seq, peer_seq, 16) != 0) {
           std::memcpy(peer_seq, seq, 16);
@@ -1048,70 +1759,48 @@ int main(int argc, char **argv) {
         }
       }
 
-      if (f.len >= 24 && (f.data[0] & 0x0cu) == 0x08u &&
-          std::memcmp(f.data + 4, own_mac.data(), 6) == 0) {
-        rx_to_us++;
-        last_awdl_data_us = heard;
+      if (f.len >= 16 && (f.data[1] & 0x10u) != 0 && find_peer(f.data + 10) != nullptr) {
+        last_peer_pm_us = heard;
       }
 
-      /* Auto-answer 802.11 ADDBA Request (awdld/OWL does not send ADDBA Response,
-       * so without this MT7922 never activates HW RX BlockAck / A-MPDU). */
-      if (!no_block_ack && on_awdl_ch && f.len >= 33 && (f.data[0] & 0xfcu) == 0xd0u &&
-          std::memcmp(f.data + 4, own_mac.data(), 6) == 0 && f.data[24] == 3u &&
-          f.data[25] == 0u) {
-        const uint8_t token = f.data[26];
-        const uint16_t req_params = static_cast<uint16_t>(f.data[27] | (f.data[28] << 8));
-        const uint16_t seqctl = static_cast<uint16_t>(f.data[31] | (f.data[32] << 8));
-        const bool immediate = (req_params & 2u) != 0;
-        if (immediate && addba_responses.size() < 8) {
-          /* Keep amsdu=0 in ADDBA Response (awdld does not parse A-MSDU directly;
-           * append_rx_deamsdu still safely splits any A-MSDU a peer might send). */
-          (void)he80;
-          const uint16_t amsdu = 0u;
-          const uint8_t tid = static_cast<uint8_t>((req_params >> 2) & 0x0fu);
-          uint16_t win = static_cast<uint16_t>((req_params >> 6) & 0x03ffu);
-          if (win == 0 || win > 64) win = 64;
-          const uint16_t ssn = static_cast<uint16_t>((seqctl >> 4) & 0x0fffu);
-          ba_reorder.on_addba(f.data + 10, tid, ssn, win, heard,
-                              [&](const uint8_t *d, size_t n, uint8_t ch, int8_t rssi) {
-                                if (pipe.connected()) append_rx_deamsdu({d, n, rssi, ch}, rx_batch);
-                              });
-          std::array<uint8_t, 33> resp{};
-          resp[0] = 0xd0u;
-          std::memcpy(resp.data() + 4, f.data + 10, 6);
-          std::memcpy(resp.data() + 10, own_mac.data(), 6);
-          std::memcpy(resp.data() + 16, f.data + 16, 6);
-          const uint16_t sc = static_cast<uint16_t>((++mgmt_seq) << 4);
-          resp[22] = static_cast<uint8_t>(sc & 0xffu);
-          resp[23] = static_cast<uint8_t>(sc >> 8);
-          resp[24] = 3u;
-          resp[25] = 1u;
-          resp[26] = token;
-          const uint16_t rsp_params =
-              static_cast<uint16_t>(amsdu | 2u | (static_cast<uint16_t>(tid) << 2) | (win << 6));
-          resp[29] = static_cast<uint8_t>(rsp_params & 0xffu);
-          resp[30] = static_cast<uint8_t>(rsp_params >> 8);
-          addba_responses.push_back(resp);
+      const bool to_us_data = f.len >= 24 && (f.data[0] & 0x0cu) == 0x08u &&
+                              std::memcmp(f.data + 4, own_mac.data(), 6) == 0;
+      if (to_us_data) {
+        rx_to_us++;
+        last_awdl_data_us = heard;
+        if (is_awdl_bssid(f.data, f.len)) {
+          const bool pm = (f.data[1] & 0x10u) != 0;
+          if (AwdlPeer *p = find_peer(f.data + 10)) {
+            p->last_active_us = heard;
+            p->awake_until_us = pm ? 0ull : (heard + 12000ull);
+            if (f.len >= 600u) p->rx_bulk++;
+          } else if (f.len >= 600u && pending_rx_bulk_peers.size() < 4) {
+            Mac src{};
+            std::memcpy(src.data(), f.data + 10, 6);
+            pending_rx_bulk_peers.push_back(src);
+          }
+          if (!pm && !retry_q.empty()) {
+            for (auto &r : retry_q) {
+              if (r.bytes.size() >= 10 && std::memcmp(r.bytes.data() + 4, f.data + 10, 6) == 0) {
+                r.awake_until_us = heard + 4000ull;
+              }
+            }
+          }
+          if (tcp_acks.note_peer_rx(f.data, f.len)) tcp_ack_advanced = true;
         }
-        return;
-      } else if (!no_block_ack && on_awdl_ch && f.len >= 28 && (f.data[0] & 0xfcu) == 0xd0u &&
-                 std::memcmp(f.data + 4, own_mac.data(), 6) == 0 && f.data[24] == 3u &&
-                 f.data[25] == 2u) {
-        const uint16_t params = static_cast<uint16_t>(f.data[26] | (f.data[27] << 8));
-        if ((params >> 11) & 1u) {
-          const uint8_t tid = static_cast<uint8_t>((params >> 12) & 0x0fu);
-          ba_reorder.on_delba(f.data + 10, tid,
-                              [&](const uint8_t *d, size_t n, uint8_t ch, int8_t rssi) {
-                                if (pipe.connected()) append_rx_deamsdu({d, n, rssi, ch}, rx_batch);
-                              });
+      }
+
+      /* Defer Block Ack Action frames until dev.poll() finishes so MCU commands
+       * never re-enter MtkDevice::_rx_pkt_buf mid-ring. */
+      if (!no_block_ack && on_awdl_ch && f.len >= 28 && (f.data[0] & 0xfcu) == 0xd0u &&
+          std::memcmp(f.data + 4, own_mac.data(), 6) == 0 && f.data[24] == 3u) {
+        if (pending_ba_actions.size() < 16) {
+          pending_ba_actions.emplace_back(f.data, f.data + f.len);
         }
         return;
       } else if (!no_block_ack && on_awdl_ch && f.len >= 20 && f.data[0] == 0x84u &&
                  std::memcmp(f.data + 4, own_mac.data(), 6) == 0) {
-        ba_reorder.on_bar(f.data, f.len, heard,
-                          [&](const uint8_t *d, size_t n, uint8_t ch, int8_t rssi) {
-                            if (pipe.connected()) append_rx_deamsdu({d, n, rssi, ch}, rx_batch);
-                          });
+        ba_reorder.on_bar(f.data, f.len, heard, emit_rx);
         return;
       }
 
@@ -1121,27 +1810,74 @@ int main(int argc, char **argv) {
       }
       if (!no_block_ack && on_awdl_ch && f.len >= 26 && (f.data[0] & 0x8cu) == 0x88u &&
           std::memcmp(f.data + 4, own_mac.data(), 6) == 0) {
-        if (ba_reorder.process(f.data, f.len, f.channel, f.dbm, heard,
-                               [&](const uint8_t *d, size_t n, uint8_t ch, int8_t rssi) {
-                                 append_rx_deamsdu({d, n, rssi, ch}, rx_batch);
-                               })) {
+        if (ba_reorder.process(f.data, f.len, f.channel, f.dbm, heard, emit_rx)) {
           return;
         }
       }
-      append_rx_deamsdu(f, rx_batch);
+      emit_rx(f.data, f.len, f.channel, f.dbm);
     });
 
     if (pipe.connected() && !no_block_ack) {
-      ba_reorder.flush_expired(now_us(),
-                               [&](const uint8_t *d, size_t n, uint8_t ch, int8_t rssi) {
-                                 append_rx_deamsdu({d, n, rssi, ch}, rx_batch);
-                               });
+      ba_reorder.flush_expired(now_us(), emit_rx);
+    }
+    if (tcp_ack_advanced) purge_acked_retries();
+    if (!rx_batch.empty()) pipe.send_raw(rx_batch);
+
+    if (on_awdl_ch && !pending_rx_bulk_peers.empty()) {
+      const uint64_t now = now_us();
+      for (const auto &mac : pending_rx_bulk_peers) {
+        if (AwdlPeer *p = ensure_peer(mac.data())) {
+          p->rx_bulk++;
+          p->last_active_us = now;
+        }
+      }
+    }
+    if (on_awdl_ch && !pending_ba_actions.empty()) {
+      const uint64_t now = now_us();
+      for (const auto &act : pending_ba_actions) {
+        process_ba_action(act, now);
+        tx_sent++;
+      }
     }
 
-    if (!rx_batch.empty()) pipe.send_raw(rx_batch);
-    if (on_awdl_ch && !addba_responses.empty()) {
-      for (const auto &resp : addba_responses) {
-        if (dev.transmit(resp.data(), resp.size(), 6u, false)) tx_sent++;
+    /* Drain software retries first, then new unicast AWDL data with slot-edge tapering. */
+    if (on_awdl_ch) {
+      const uint64_t now = now_us();
+      const size_t retried = drain_retry_queue(now);
+      if (retried > 0) {
+        dev.kick_tx();
+        tx_sent += retried;
+      }
+      unsigned burst = 0;
+      while (!data_q.empty()) {
+        const uint8_t *f = nullptr;
+        size_t flen = 0;
+        if (extract_cmd_frame(data_q.front(), f, flen) && tcp_acks.is_outbound_acked(f, flen)) {
+          data_q.pop_front();
+          zombie_purged++;
+          continue;
+        }
+        if (dev.tx_slots_free() <= kReservedTxSlots) break;
+        const uint8_t *dst = (f && flen >= 10) ? (f + 4) : nullptr;
+        const unsigned lim = allowed_inflight(dst, now);
+        if (lim == 0) {
+          window_holds++;
+          if (!hold_since_diag_us) hold_since_diag_us = now;
+          break;
+        }
+        if (hold_since_diag_us) {
+          if (now > hold_since_diag_us) hold_total_us += (now - hold_since_diag_us);
+          hold_since_diag_us = 0;
+        }
+        if (unicast_inflight >= lim) break;
+        if (has_earlier_flow_retry(data_q.front())) break;
+        if (!send_unicast_data(data_q.front(), now)) break;
+        data_q.pop_front();
+        tx_sent++;
+        if (++burst >= 64u) {
+          dev.kick_tx();
+          burst = 0;
+        }
       }
       dev.kick_tx();
     }
@@ -1170,36 +1906,11 @@ int main(int argc, char **argv) {
       }
     }
 
-    /* Drain queued unicast AWDL Data frames when on AWDL's channel. */
-    if (on_awdl_ch && !unicast_q.empty()) {
-      const uint64_t now = now_us();
-      bool gate_closed = false;
-      if (have_sched_peer && sched.known() && sched.fresh(now)) {
-        const auto gate = sched.sendGate(now, false, 0);
-        if (gate == awdl_sched::PeerSchedule::SendGate::Away) {
-          if (!gate_since_us) {
-            gate_since_us = now;
-            gate_limit_us = sched.pauseLimitUS(now);
-            if (gate_limit_us > 16000) gate_limit_us = 16000;
-          }
-          if (now - gate_since_us < gate_limit_us) gate_closed = true;
-        } else {
-          gate_since_us = 0;
-          gate_limit_us = 0;
-        }
-      } else {
-        gate_since_us = 0;
-        gate_limit_us = 0;
-      }
-      if (!gate_closed) {
-        while (!unicast_q.empty()) {
-          const auto &q = unicast_q.front();
-          if (!dev.transmit(q.frame.data(), q.frame.size(), q.params, false)) break;
-          unicast_q.pop_front();
-          tx_sent++;
-        }
-        dev.kick_tx();
-      }
+    const auto maint_interval =
+        !inflight_wcid.empty() ? std::chrono::milliseconds(50) : std::chrono::milliseconds(250);
+    if (Clock::now() - last_peer_maint >= maint_interval) {
+      maintain_peers(now_us(), data_q.empty());
+      last_peer_maint = Clock::now();
     }
 
     if (Clock::now() - last_report > std::chrono::seconds(10)) {
@@ -1208,6 +1919,36 @@ int main(int argc, char **argv) {
               static_cast<unsigned long long>(rx_to_us), static_cast<unsigned long long>(rx_self),
               static_cast<unsigned long long>(awdl_tx_acked),
               static_cast<unsigned long long>(awdl_tx_failed));
+      const uint64_t uc_done = unicast_acked + unicast_failed;
+      const double avg_tries = uc_done ? static_cast<double>(unicast_tries_sum) / uc_done : 0.0;
+      const char *cur_rate = (!peers.empty() && peers[0].sta_ok)
+                                 ? peers[0].rate_ladder.current(dev.width_mhz()).name
+                                 : "none";
+      std::string wtbl_info;
+      if (dev_opts.verbose) {
+        if (!peers.empty() && peers[0].sta_ok) wtbl_info += " | " + dev.wtbl_diag(peers[0].wcid);
+        if (station_on_air() && sta_dev->associated()) {
+          wtbl_info += " | " + dev.wtbl_diag(mtk::MtkDevice::kApWcid);
+        }
+      }
+      log_fmt("awdl-tx: peers=%zu rate=%s qos=%llu rx_ba=%llu tx_ba=%llu uc_ok=%llu uc_fail=%llu "
+              "tries=%.2f retries=%llu/%llu ack_purged=%llu expired=%llu holds=%llu "
+              "hold_ms=%llu pcaps=%llu reapply=%llu wcid_resets=%llu dq=%zu free=%u%s",
+              peers.size(), cur_rate, static_cast<unsigned long long>(tx_sta_frames),
+              static_cast<unsigned long long>(rx_ba_sessions),
+              static_cast<unsigned long long>(tx_ba_sessions),
+              static_cast<unsigned long long>(unicast_acked),
+              static_cast<unsigned long long>(unicast_failed), avg_tries,
+              static_cast<unsigned long long>(window_retry_acked),
+              static_cast<unsigned long long>(window_retries),
+              static_cast<unsigned long long>(zombie_purged),
+              static_cast<unsigned long long>(retry_expired),
+              static_cast<unsigned long long>(window_holds),
+              static_cast<unsigned long long>(hold_total_us / 1000ull),
+              static_cast<unsigned long long>(pause_cap_hits),
+              static_cast<unsigned long long>(wtbl_reapplies),
+              static_cast<unsigned long long>(wcid_recoveries), data_q.size(),
+              dev.tx_slots_free(), wtbl_info.c_str());
       if (sta && sta_dev) {
         const MtkStation::Stats &s = sta_dev->stats();
         unsigned router = 0;
@@ -1252,10 +1993,18 @@ int main(int argc, char **argv) {
 
     if (got > 0 || did_local || tx_sent > 0) {
       last_active_us = now_us();
-    } else if (now_us() - last_active_us < kSpinWindowUs) {
-      SwitchToThread();
     } else {
-      Sleep(1);
+      const uint64_t t = now_us();
+      const bool recent_data = last_awdl_data_us && (t - last_awdl_data_us) < 80000ull;
+      const bool switch_due =
+          timeshare && away[aw_clock.entry(t + 2000)] != away[aw_clock.entry(t + 4000)];
+      if (unicast_inflight > 0 || recent_data || ps_asked || switch_due) {
+        YieldProcessor();
+      } else if (t - last_active_us < kSpinWindowUs) {
+        SwitchToThread();
+      } else {
+        Sleep(1);
+      }
     }
   }
 

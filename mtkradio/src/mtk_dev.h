@@ -63,6 +63,7 @@ public:
     std::string firmware_dir;
     std::string country = "US";
     bool verbose = false;
+    bool he_tx = false;
   };
 
   struct PeerCaps {
@@ -86,11 +87,12 @@ public:
   using TxStatusHandler = std::function<void(unsigned token, bool acked, unsigned tries)>;
   using StopCheck = std::function<bool()>;
 
-  explicit MtkDevice(Logger log) : _log(std::move(log)) {}
+  explicit MtkDevice(Logger log) : _log(std::move(log)) { _token_to_slot.fill(-1); }
   ~MtkDevice();
 
   void set_tx_status_handler(TxStatusHandler h) { _on_tx_status = std::move(h); }
   void set_stop_check(StopCheck fn) { _stopping = std::move(fn); }
+  void set_auto_snoop_ba(bool enable) { _auto_snoop_ba = enable; }
 
   /* Safe hardware probe: opens RegProxy, reads MT_HW_CHIPID/REV, tests driver-own. */
   bool probe(std::string &error);
@@ -116,6 +118,21 @@ public:
   bool sta_ba(uint8_t wcid, const uint8_t peer[6], uint8_t tid, uint16_t ssn, uint16_t win,
               bool tx, bool enable, uint8_t omac = 0);
 
+  /* Explicit AWDL peer WTBL & RX/TX Block Ack management (slots 1..17). */
+  int ensure_awdl_peer(const uint8_t mac[6]);
+  bool remove_awdl_peer(uint8_t wcid, const uint8_t mac[6]);
+  bool set_awdl_rx_ba(uint8_t wcid, const uint8_t mac[6], uint8_t tid, uint16_t ssn,
+                      uint16_t winsize, bool amsdu, bool enable);
+  bool set_awdl_tx_ba(uint8_t wcid, const uint8_t mac[6], uint8_t tid, uint16_t ssn,
+                      uint16_t winsize, bool amsdu, bool enable);
+  /* Program Connac2 LWTBL rate/BW/SGI registers for AWDL peer `wcid` directly via MMIO
+   * so hardware TX A-MPDU runs at VHT80 2SS without MT_TXD2_FIX_RATE disabling aggregation. */
+  bool set_awdl_peer_rate(uint8_t wcid, const TxParams &rate);
+  /* Fast MMIO watchdog: detects if WM firmware's periodic IBSS RA overwrote LWTBL DW7/DW9/DW10
+   * back to legacy OFDM (or left RATE_IDX degraded) and restores it in <5 us. Returns true
+   * when a repair write was performed. */
+  bool repair_awdl_peer_rate(uint8_t wcid, const TxParams &rate, bool reset_rate_idx);
+
   /* MCU timeouts for runtime channel moves and STA/BA commands (ms). */
   unsigned move_timeout_ms = 3000;
   unsigned sta_cmd_timeout_ms = 3000;
@@ -135,8 +152,18 @@ public:
                    bool no_ack = false, bool force_altx = false);
   /* QoS data frame via firmware rate control for `wcid` under `omac`. Returns token or -1. */
   int transmit_sta(const uint8_t *frame, size_t len, uint8_t wcid, uint8_t omac = 0);
+  /* AWDL QoS data frame via peer `wcid`, optionally aggregated under TX BA and/or fixed TX rate. */
+  int transmit_awdl_qos(const uint8_t *frame, size_t len, uint8_t wcid, bool allow_ba,
+                        uint8_t rem_tx_count = 12, bool kick = false,
+                        const TxParams *fixed_rate = nullptr);
+  /* Fixed-rate raw 802.11 TX returning its MSDU token (or -1 if TX slots are full). */
+  int transmit_tracked(const uint8_t *frame, size_t len, const TxParams &params,
+                       bool kick = false);
   /* Flushes deferred TX ring CIDX doorbell write (one BAR0 MMIO write per batch). */
   void kick_tx();
+  /* Drains TX-free notifications for up to `max_ms` while deferring 802.11 RX frames. */
+  void drain_tx_completions(unsigned max_ms);
+  unsigned tx_slots_free() const { return static_cast<unsigned>(_tx_free_slots.size()); }
 
   /* Polls RX data + MCU rings and invokes `on_rx` for each received 802.11 frame. */
   size_t poll(const RxHandler &on_rx);
@@ -147,6 +174,7 @@ public:
   uint32_t hw_rev() const { return _hw_rev; }
   uint8_t channel() const { return _channel; }
   unsigned width_mhz() const { return _width_mhz; }
+  std::string wtbl_diag(uint8_t wcid);
 
   /* Low-level register helpers (exposed for diagnostics). */
   uint32_t rr(uint32_t addr);
@@ -206,7 +234,9 @@ private:
   void restore_rx_filter();
   void handle_tx_free(const uint8_t *data, size_t len);
   void handle_rx_meta(const uint8_t *buf, size_t len);
-  int queue_tx_frame(const uint8_t *frame, size_t len, const uint32_t txd[8], bool kick);
+  void reclaim_stale_tx_slots(uint64_t now, uint64_t max_age_ms = 1500);
+  int queue_tx_frame(const uint8_t *frame, size_t len, const uint32_t txd[8], bool kick,
+                     uint8_t wcid = 0);
   bool parse_rx_packet(const uint8_t *buf, size_t len, RxFrame &out);
 
   int find_peer_wcid(const uint8_t mac[6]);
@@ -241,6 +271,13 @@ private:
     int8_t dbm;
     uint8_t channel;
   };
+  struct TxSlot {
+    DmaBuf buf;
+    bool in_use = false;
+    uint16_t token = 0;
+    uint8_t wcid = 0;
+    uint64_t queued_ms = 0;
+  };
 
   Logger _log;
   TxStatusHandler _on_tx_status;
@@ -264,10 +301,13 @@ private:
   std::array<uint8_t, 6> _sta_bssid{};
   bool _sta_iface_up = false;
   bool _verbose = false;
+  bool _he_tx = false;
+  bool _auto_snoop_ba = true;
   bool _dma_running = false;
   bool _tx_pending_kick = false;
   bool _fw_loaded = false;
   bool _rx_path_set = false;
+  uint64_t _last_stale_check_ms = 0;
 
   Ring _tx_data;
   Ring _tx_fwdl;
@@ -275,6 +315,10 @@ private:
   Ring _rx_mcu;
   Ring _rx_mcu_wa;
   Ring _rx_data;
+
+  std::vector<TxSlot> _tx_slots;
+  std::vector<uint16_t> _tx_free_slots;
+  std::array<int16_t, 8192> _token_to_slot{};
 
   std::array<PeerEntry, MT792X_WTBL_RESERVED> _peers{}; /* slots 1..18 */
   std::array<PendingAddba, 32> _pending_addba{};

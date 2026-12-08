@@ -26,6 +26,10 @@ if ($LASTEXITCODE -ne 0) { throw "cmake configure failed ($LASTEXITCODE)" }
 if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }
 & (Join-Path $build 'ccmp_test.exe')
 if ($LASTEXITCODE -ne 0) { throw "ccmp_test failed ($LASTEXITCODE)" }
+& (Join-Path $build 'mtk_patch_test.exe')
+if ($LASTEXITCODE -ne 0) { throw "mtk_patch_test failed ($LASTEXITCODE)" }
+& (Join-Path $build 'mtk_awdl_test.exe')
+if ($LASTEXITCODE -ne 0) { throw "mtk_awdl_test failed ($LASTEXITCODE)" }
 
 $fwDest = Join-Path $build 'firmware'
 New-Item -ItemType Directory -Force $fwDest | Out-Null
