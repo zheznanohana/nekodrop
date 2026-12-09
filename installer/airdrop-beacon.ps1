@@ -1,6 +1,6 @@
 # Sends the Bluetooth advertisement an Apple device sends before an AirDrop,
-# so that devices nearby turn AWDL on and announce themselves. It carries no
-# identity: only receivers visible to everyone react. Runs until it is killed;
+# so that nearby devices turn AWDL on and announce themselves. The engine
+# supplies contact hash prefixes when an Apple ID identity is configured.
 # airdrop\sender.py starts and stops it. -DryRun builds it and sends nothing.
 # Windows PowerShell 5.1 only: PowerShell 7 cannot load the Bluetooth API so.
 #
@@ -92,20 +92,19 @@ public static class AirDropBeaconWatch {
     try { [IO.Directory]::Delete($compileDir, $true) } catch { }
   }
 
-  # Type 5 (AirDrop), 18 bytes: eight zeros, version 1, four two-byte hashes
-  # of the sender's contact details, a zero. With an Apple ID identity the
-  # engine passes the owner's prefixes (Apple ID, phone, email, second email)
-  # in NEKODROP_BLE_HASHES, so iPhones set to Contacts Only wake for a known
-  # sender; otherwise fresh random bytes are generated on each start/repulse.
+  # Type 5 (AirDrop), 18-byte v3 payload: 0x40, a fresh three-byte tag,
+  # four zeros, version 0x03, four two-byte contact hash prefixes, and 0x00.
+  # The hash slots are zeroed when the engine has no identity.
   function New-AirDropPayload {
+    $rng = New-Object Random
+    $tag = New-Object byte[] 3
+    $rng.NextBytes($tag)
     $hashes = New-Object byte[] 8
     $known = $env:NEKODROP_BLE_HASHES
     if ($known -match '^[0-9a-fA-F]{16}$') {
       for ($i = 0; $i -lt 8; $i++) { $hashes[$i] = [Convert]::ToByte($known.Substring(2 * $i, 2), 16) }
-    } else {
-      (New-Object Random).NextBytes($hashes)
     }
-    return [byte[]](@(0x05, 0x12) + (,0 * 8) + @(0x01) + $hashes + @(0x00))
+    return [byte[]](@(0x05, 0x12, 0x40) + $tag + (,0 * 4) + @(0x03) + $hashes + @(0x00))
   }
 
   function Start-AirDropPublisher {

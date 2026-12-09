@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Unit tests for nekodrop's patched AirDrop engine."""
 import gzip
+import hashlib
 import http.client
 import io
 import json
@@ -21,6 +22,7 @@ sys.path.insert(0, sys.argv[1])
 del sys.argv[1]
 
 import engine  # noqa: E402
+import nekodrop_identity  # noqa: E402
 import receiver  # noqa: E402
 import sender  # noqa: E402
 import transfer  # noqa: E402
@@ -182,6 +184,57 @@ class MediaCapabilitiesTests(unittest.TestCase):
         self.assertEqual(caps['Version'], 1)
         self.assertIn('hvc1', caps['Codecs'])
         self.assertIn('public.heic', caps['ContainerFormats'])
+
+
+class AppleIdBeaconHashTests(unittest.TestCase):
+    """The BLE v3 slots follow Apple's Apple-ID, phone, email, email order."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.original_dir = nekodrop_identity.DIR
+        self.addCleanup(setattr, nekodrop_identity, 'DIR', self.original_dir)
+        nekodrop_identity.DIR = self.folder.name
+        for name in ('certificate.der', 'key.pk8.der'):
+            Path(self.folder.name, name).write_bytes(b'synthetic')
+
+    def write_record(self, emails, phones):
+        def array(name, values):
+            return '<key>%s</key><array>%s</array>' % (
+                name, ''.join('<string>%s</string>' % value for value in values))
+
+        record = ('<plist><dict>%s%s</dict></plist>' % (
+            array('ValidatedEmailHashes', emails), array('ValidatedPhoneHashes', phones))).encode()
+        Path(self.folder.name, 'validation_record.cms').write_bytes(record)
+
+    def test_normalized_account_email_is_first_email_slot(self):
+        account = 'Owner@Example.com'
+        account_hash = hashlib.sha256(account.lower().encode()).hexdigest()
+        other_email = '1' * 64
+        phone = '2' * 64
+        self.write_record([other_email, account_hash, '3' * 64], [phone, '4' * 64])
+        Path(self.folder.name, 'account.txt').write_text('  OWNER@example.COM\r\n', encoding='utf-8')
+
+        self.assertEqual(
+            nekodrop_identity.ble_hashes(),
+            account_hash[:4] + phone[:4] + account_hash[:4] + other_email[:4],
+        )
+
+    def test_missing_or_unmatched_account_preserves_record_order(self):
+        emails = ['a' * 64, 'b' * 64]
+        phone = 'c' * 64
+        self.write_record(emails, [phone])
+        for account in (None, 'not-the-owner@example.com'):
+            with self.subTest(account=account):
+                account_path = Path(self.folder.name, 'account.txt')
+                if account is None:
+                    account_path.unlink(missing_ok=True)
+                else:
+                    account_path.write_text(account, encoding='utf-8')
+                self.assertEqual(
+                    nekodrop_identity.ble_hashes(),
+                    emails[0][:4] + phone[:4] + emails[0][:4] + emails[1][:4],
+                )
 
 
 class BeaconCoordinationTests(unittest.TestCase):
