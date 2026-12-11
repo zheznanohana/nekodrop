@@ -142,6 +142,7 @@ public sealed record PluginManifest(
     static readonly Regex KeyPattern = new("^[A-Za-z][A-Za-z0-9_]{0,31}$", RegexOptions.CultureInvariant);
     static readonly Regex ModulePattern = new("^[a-z][a-z0-9]{1,31}$", RegexOptions.CultureInvariant);
     static readonly Regex FilePattern = new(@"^[A-Za-z0-9_.\-]{1,64}(\.\*)?$", RegexOptions.CultureInvariant);
+        static readonly Regex ServicePattern = new("^[A-Za-z][A-Za-z0-9_]{0,63}$", RegexOptions.CultureInvariant);
 
     /// <summary>1: the beta's format (send and receive granted, no calls). 2: permissions enforced.</summary>
     public int Api { get; init; } = 1;
@@ -152,6 +153,8 @@ public sealed record PluginManifest(
     public string Module { get; init; } = "";
     /// <summary>For a built-in module: the top-level names in {app} that only it has.</summary>
     public IReadOnlyList<string> Files { get; init; } = [];
+        /// <summary>Windows services the elevated installer stops+disables on install and restores on remove. Official (reviewed) plugins only.</summary>
+    public IReadOnlyList<string> Stops { get; init; } = [];
 
     /// <summary>What nekodrop lets this module do. Api 1 manifests keep what the beta allowed.</summary>
     public bool Has(string permission) => Api >= 2
@@ -351,11 +354,15 @@ public sealed record PluginManifest(
             if (files.Any(f => !FilePattern.IsMatch(f))) throw new FormatException("plugin.json: files are top-level names in the install folder");
         }
 
+                var stops = List(o["stops"]).Distinct().ToList();
+        if (stops.Count > 4) throw new FormatException("plugin.json: at most 4 services to stop");
+        if (stops.Any(s => !ServicePattern.IsMatch(s))) throw new FormatException("plugin.json: a service name must be 1-64 of A-Z a-z 0-9 _");
+
         return new PluginManifest(id, Texts(o["name"], "name", true), Texts(o["description"], "description", false), version, kind, category, min,
             type, file.Replace('/', '\\'), args, permissions, requires, firewall,
             Str(o, "publisher", required: false), Str(o, "homepage", required: false))
         {
-            Api = api, Settings = settings, Builtin = isBuiltin, Module = module, Files = files,
+            Api = api, Settings = settings, Builtin = isBuiltin, Module = module, Files = files, Stops = stops,
         };
     }
 
