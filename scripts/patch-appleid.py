@@ -943,3 +943,69 @@ if AIDC_MARK not in text:
         sys.exit('main.rs: deferred sign-in log moved')
     text = text.replace(old, 'signed in; AirDrop identity is pending (--refresh)', 1)
     path.write_text(text, encoding='utf-8')
+
+# Mainland China accounts (#457): the CardDAV home Apple names can be a partition
+# such as p218-contacts.icloud.com that has no DNS record, while the same partition
+# answers at p218-contacts.icloud.com.cn. Only a request that got no answer at all
+# goes there, and only for those host names.
+CN_MARK = 'nekodrop: mainland contacts partition (#457)'
+path = pathlib.Path(sys.argv[1]) / 'crates' / 'appleid' / 'src' / 'contacts.rs'
+text = path.read_text(encoding='utf-8')
+if CN_MARK not in text:
+    old = 'async fn dav(method: &str, url: &str, auth: &str, depth: &str, body: &str) -> Result<(u16, String), String> {'
+    new = '''/// nekodrop: mainland contacts partition (#457). https://p218-contacts.icloud.com...
+/// as https://p218-contacts.icloud.com.cn...; None for any other address.
+fn mainland_partition(url: &str) -> Option<String> {
+    const HOST: &str = "-contacts.icloud.com";
+    let rest = url.strip_prefix("https://p")?;
+    let digits = rest.find(|c: char| !c.is_ascii_digit())?;
+    let tail = rest[digits..].strip_prefix(HOST)?;
+    if digits == 0 || !(tail.is_empty() || tail.starts_with('/') || tail.starts_with(':')) {
+        return None;
+    }
+    Some(format!("https://p{}{HOST}.cn{tail}", &rest[..digits]))
+}
+
+async fn dav(method: &str, url: &str, auth: &str, depth: &str, body: &str) -> Result<(u16, String), String> {
+    match dav_once(method, url, auth, depth, body).await {
+        Ok(answer) => Ok(answer),
+        Err(first) => match mainland_partition(url) {
+            Some(cn) => {
+                say!("the contacts server did not answer; trying its icloud.com.cn address");
+                dav_once(method, &cn, auth, depth, body).await.map_err(|second| format!("{first}; {second}"))
+            }
+            None => Err(first),
+        },
+    }
+}
+
+''' + old.replace('fn dav(', 'fn dav_once(')
+    if text.count(old) != 1:
+        sys.exit('contacts.rs: the CardDAV request moved; update patch-appleid.py')
+    text = text.replace(old, new, 1)
+    old = '''    #[test]
+    fn reads_a_carddav_report() {'''
+    new = '''    #[test]
+    fn names_the_mainland_partition() {
+        assert_eq!(
+            mainland_partition("https://p218-contacts.icloud.com:443/1/carddavhome/").as_deref(),
+            Some("https://p218-contacts.icloud.com.cn:443/1/carddavhome/")
+        );
+        assert_eq!(mainland_partition("https://p7-contacts.icloud.com").as_deref(), Some("https://p7-contacts.icloud.com.cn"));
+        for other in [
+            "https://contacts.icloud.com/",
+            "https://p-contacts.icloud.com/",
+            "https://p218-contacts.icloud.com.cn/1/",
+            "https://p218-contacts.icloud.com.example/1/",
+            "http://p218-contacts.icloud.com/1/",
+        ] {
+            assert_eq!(mainland_partition(other), None, "{other}");
+        }
+    }
+
+''' + old
+    if text.count(old) != 1:
+        sys.exit('contacts.rs: the CardDAV test moved; update patch-appleid.py')
+    text = text.replace(old, new, 1)
+    path.write_text(text, encoding='utf-8')
+    print('appleid: mainland iCloud contacts partitions fall back to icloud.com.cn')

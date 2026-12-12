@@ -1,10 +1,40 @@
 # Changelog / 更新日志
 
 > Release channels / 发布通道：
-> - **Stable（稳定版 / Latest）**：长期保留、经过稳定基线锁定的版本。当前稳定版为 **`v2.9.0`**（首个稳定基线为 `v0.1.22`）。
+> - **Stable（稳定版 / Latest）**：长期保留、经过稳定基线锁定的版本。当前稳定版为 **`v3.0.3`**（首个稳定基线为 `v0.1.22`）。
 > - **Hourly（每时预览版 / Pre-release）**：持续迭代的预览版（客户端默认也会收到；取消勾选「包括预览版」就只收稳定版）；GitHub Releases 保留最新 5 个非稳定版（预览版、测试版），稳定版从 v2.8.0 起全部保留，历史 Git Tag 全部保留。
 
 ---
+
+## v3.0.3 (Stable / 稳定版)
+
+> 新的稳定版，替代 `v2.9.0`，包含 `v2.9.1`–`v3.0.1` 的全部改动，主要内容列在下面，细节见 [CHANGELOG.md](https://github.com/zheznanohana/nekodrop/blob/main/CHANGELOG.md)。直接覆盖安装即可升级，设置、接收目录和 AirDrop 身份都会保留。测试版 `v3.0.2-alpha` 里的 Rust 后端不在这一版里。 / New **Stable**, superseding `v2.9.0`, with everything from `v2.9.1`–`v3.0.1`. The main changes are below; details are in CHANGELOG.md. It installs over your current version and keeps settings, the receive folder and the AirDrop identity. The Rust backend from the `v3.0.2-alpha` test build is not part of this release.
+
+**v3.0.1 之后新增的修复 / New since v3.0.1**
+- **修复部分中国大陆 Apple ID 读不到 iCloud 通讯录**（[#457](https://github.com/zheznanohana/nekodrop/issues/457)，感谢 @Kaidi5 的排查）：Apple 有时给出一个无法解析的通讯录服务器地址，登录成功后联系人数量仍是 0。现在会自动改用同一台服务器的 `icloud.com.cn` 地址。 / **Fixed iCloud contacts not loading for some mainland China Apple IDs** (#457, thanks @Kaidi5 for the analysis): Apple can name a contacts server whose address does not resolve, so sign-in worked but no contacts were read. nekodrop now tries the same server at its `icloud.com.cn` address.
+
+**自 v2.9.0 以来：AirDrop / Since v2.9.0: AirDrop**
+- **全新的原生 AirDrop 引擎，传输提速约 30%**：同一个 846 MB 文件、同一台 iPhone，从 57.3 提高到 74.6 MB/s，启动更快，占用的内存和 CPU 更少。 / **A new native AirDrop engine, about 30% faster**: the same 846 MB file to the same iPhone went from 57.3 to 74.6 MB/s, with a faster start and less memory and CPU use.
+- **「保持原格式」时，iPhone 直接发 HEIC 和 HEVC 原片**（[#444](https://github.com/zheznanohana/nekodrop/pull/444)，感谢 @eitelkeit0708），不再先转成 JPEG 和 H.264。 / **With "keep original format", iPhones send HEIC and HEVC as they are** (#444, thanks @eitelkeit0708) instead of converting to JPEG and H.264 first.
+- **发图片时对方能看到缩略图**（[#436](https://github.com/zheznanohana/nekodrop/pull/436)，感谢 @eitelkeit0708），**收到的文件可以保留原来的时间**（[#392](https://github.com/zheznanohana/nekodrop/pull/392)，感谢 @mihomoQ，默认关闭）。 / **Outgoing images carry a thumbnail** (#436, thanks @eitelkeit0708), and **received files can keep their original dates** (#392, thanks @mihomoQ; off by default).
+- **接收时不再被后台搜索和蓝牙广播拖慢**（[#446](https://github.com/zheznanohana/nekodrop/pull/446)、[#393](https://github.com/zheznanohana/nekodrop/issues/393)，感谢 @eitelkeit0708 和 @YiHoooong）。 / **Background discovery and the Bluetooth beacon no longer slow down a receive** (#446, #393, thanks @eitelkeit0708 and @YiHoooong).
+- **修复 iOS 26/27 上部分 iPhone 突然收发不了**（[#440](https://github.com/zheznanohana/nekodrop/pull/440)、[#231](https://github.com/zheznanohana/nekodrop/issues/231)，感谢 @eitelkeit0708）。 / **Fixed some iPhones on iOS 26/27 suddenly not sending or receiving** (#440, #231, thanks @eitelkeit0708).
+
+**自 v2.9.0 以来：网卡 / Since v2.9.0: cards**
+- **MT7922 / RZ616 升为 Diamond（钻石）**（[#387](https://github.com/zheznanohana/nekodrop/pull/387)，感谢 @YiHoooong）：实测发送 47.8 MB/s、接收 41.5 MB/s。 / **MT7922 / RZ616 moves to Diamond** (#387, thanks @YiHoooong): measured at 47.8 MB/s sending and 41.5 MB/s receiving.
+- **Intel BE200 可以边上网边 AirDrop**（[#438](https://github.com/zheznanohana/nekodrop/pull/438)、[#439](https://github.com/zheznanohana/nekodrop/pull/439)，感谢 @Anira-Dev）：跨信道最高 25.8 MB/s，Wi-Fi 不掉线。 / **Intel BE200 runs AirDrop beside Wi-Fi** (#438, #439, thanks @Anira-Dev): up to 25.8 MB/s across channels without dropping Wi-Fi.
+- **新支持 Panther Lake 笔记本上的 AX211**（[#428](https://github.com/zheznanohana/nekodrop/pull/428)，感谢 @zero1025）和 **TP-Link RTL8832CU USB 网卡**（实验性，[#391](https://github.com/zheznanohana/nekodrop/pull/391)，感谢 @imReker）。 / **New cards**: the AX211 in Panther Lake laptops (#428, thanks @zero1025) and the TP-Link RTL8832CU USB adapter (experimental, #391, thanks @imReker).
+- **网卡卡住时更容易恢复**：5 GHz 信道反复卡住时自动改用 6 信道（[#286](https://github.com/zheznanohana/nekodrop/issues/286)，感谢 @hq999999）；MT7921 / MT7922 完全收不到信号时会提示怎么做（[#403](https://github.com/zheznanohana/nekodrop/issues/403)，感谢 @teamnils）。 / **Better recovery from a stuck card**: AirDrop moves to channel 6 when a 5 GHz channel keeps stalling (#286, thanks @hq999999), and an MT7921 / MT7922 that hears nothing says what to do (#403, thanks @teamnils).
+
+**自 v2.9.0 以来：上网、登录和其他 / Since v2.9.0: Wi-Fi, sign-in and the rest**
+- **Apple ID 登录更可靠**（[#421](https://github.com/zheznanohana/nekodrop/issues/421)）：Apple 服务器出错或证书服务器断线时自动重试，不用再输一遍密码和验证码。 / **More reliable Apple ID sign-in** (#421): server errors and dropped certificate requests are retried without asking for the password and code again.
+- **用过 VPN 之后，不再出现「Wi-Fi 已连接但网页打不开」**；按需模式传完文件后，**网络唤醒设置不再被清掉**（[#412](https://github.com/zheznanohana/nekodrop/issues/412)，感谢 @JiPengLin）。 / **No more "connected, but no page opens" after using a VPN**, and **Wake-on-LAN settings survive an on-demand transfer** (#412, thanks @JiPengLin).
+- **装了 Hyper-V 或 ZeroTier 时，安卓互传能连上电脑**（[#407](https://github.com/zheznanohana/nekodrop/issues/407)，感谢 @s793016）；**AltServer、iTunes Wi-Fi 同步等局域网发现不再失灵**（[#411](https://github.com/zheznanohana/nekodrop/pull/411)，感谢 @pedestrian139）。 / **Android Share reaches the PC with Hyper-V or ZeroTier installed** (#407, thanks @s793016), and **LAN discovery for AltServer and iTunes Wi-Fi sync works again** (#411, thanks @pedestrian139).
+- **LocalSend 来件默认要你确认**（[#415](https://github.com/zheznanohana/nekodrop/pull/415)，感谢 @charleszhang309）；**修复更新包下载完、程序却还停在旧版本**。 / **LocalSend offers ask first by default** (#415, thanks @charleszhang309), and **an update can no longer download and leave the old version installed**.
+
+**贡献者 / Contributors**
+
+- 感谢 @Futaoj 的 v3 后端重构，以及上面提到的每一位。 / Thanks to @Futaoj for the v3 backend refactor, and to everyone named above.
 
 ## v3.0.1 (Preview / 预览版)
 
