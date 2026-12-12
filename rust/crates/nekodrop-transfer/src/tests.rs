@@ -67,6 +67,16 @@ fn missing_prefixes_and_escape() {
     if made.is_ok() {
         assert!(!is_inside_folder(&link.join("missing"), &root));
         assert!(!is_inside_folder(&root.join("missing/../link/new"), &root));
+        assert!(!is_inside_folder(&link.join("inner/file"), &link.join("other")));
+        assert!(is_inside_folder(&link.join("inner/file"), &root));
+    }
+    let nowhere = root.join("nowhere");
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_dir(root.join("gone"), &nowhere);
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(root.join("gone"), &nowhere);
+    if made.is_ok() {
+        assert!(!is_inside_folder(&nowhere.join("file"), &root));
     }
 }
 #[test]

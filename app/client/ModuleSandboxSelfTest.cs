@@ -255,7 +255,7 @@ static class ModuleSandboxSelfTest
                     lock (events)
                     {
                         Check(events.Any(e => e.Contains("\"peer\"") && e.Contains("outbox")), "sample: a device appears");
-                        Check(events.Any(e => e.Contains("\"sent\"")), "sample: the send completes");
+                        Check(events.Any(e => e.Contains("\"sent\"")), "sample: the send completes; it said: " + string.Join(" ", events));
                     }
                     Check(File.Exists(Path.Combine(data, "outbox", "payload.txt")), "sample: the file lands in its data folder");
                     Console.WriteLine("module sandbox self-test: the sample module ran in its sandbox");

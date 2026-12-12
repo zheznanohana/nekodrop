@@ -53,6 +53,9 @@ pub fn is_inside_folder(file: &Path, folder: &Path) -> bool {
 // Fail closed for dangling symlinks, inaccessible paths and loops.
 fn resolve(path: &Path) -> Option<PathBuf> {
     let absolute = strip_verbatim(&std::env::current_dir().ok()?.join(path));
+    if !absolute.components().any(|c| c == Component::ParentDir) {
+        return resolve_deepest(&absolute);
+    }
     let mut out = PathBuf::new();
     for part in absolute.components() {
         match part {
@@ -72,6 +75,30 @@ fn resolve(path: &Path) -> Option<PathBuf> {
         }
     }
     Some(out)
+}
+// Without "..", resolving the deepest component that exists resolves them all. A
+// plugin's sandbox may open its own folder but not look at the ones above it.
+fn resolve_deepest(absolute: &Path) -> Option<PathBuf> {
+    for existing in absolute.ancestors() {
+        match fs::canonicalize(existing) {
+            Ok(real) => {
+                let rest = absolute.strip_prefix(existing).ok()?;
+                let real = strip_verbatim(&real);
+                return Some(match rest.as_os_str().is_empty() {
+                    true => real,
+                    false => real.join(rest),
+                });
+            }
+            // Missing, unless it is a link that leads nowhere.
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && existing
+                        .symlink_metadata()
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {}
+            Err(_) => return None,
+        }
+    }
+    None
 }
 fn strip_verbatim(path: &Path) -> PathBuf {
     #[cfg(windows)]
