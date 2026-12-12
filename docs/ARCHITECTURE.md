@@ -11,7 +11,7 @@ This is the **target architecture** for nekodrop. The Windows client handles int
 ## How does a file reach another device?
 
 1. **Choose a device.** Start from the radar in `nekodrop.exe`, the tray, or the Explorer context menu. The client routes the request to the appropriate engine and displays approvals, progress, and results. A relay rule can forward a received file to another engine based on the devices involved.
-2. **Select the protocol.** The Rust core loads engines on demand. Each engine handles its own discovery, handshake, and transfer. [`nekodrop-transfer`](../rust/crates/nekodrop-transfer) provides shared file naming, disk space checks, progress tracking, and atomic writes.
+2. **Select the protocol.** The Rust core loads engines on demand. Each engine handles its own discovery, handshake, and transfer. [`nekodrop-transfer`](https://github.com/zheznanohana/nekodrop/tree/v3.0.2-alpha/rust/crates/nekodrop-transfer) provides shared file naming, disk space checks, progress tracking, and atomic writes.
 3. **Use the appropriate network.** AirDrop uses `awdl0`, the IPv6 interface provided by `awdld` and Wintun. LocalSend, Quick Share, Huawei Share, MTA, and Xiaomi Share can use the LAN. Native Windows Wi-Fi and Ethernet bypass the radio programs shown below the LAN. In concurrent mode, a TAP adapter bridges LAN traffic to the radio.
 
 ## What manages the adapter?

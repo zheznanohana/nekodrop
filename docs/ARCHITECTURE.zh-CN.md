@@ -11,7 +11,7 @@
 ## 一份文件怎么到达对方？
 
 1. **选择设备。** 在 `nekodrop.exe` 的雷达、托盘或资源管理器右键菜单中选择接收方。客户端把请求交给对应的协议引擎，显示确认、进度和结果。跨生态中继按设备规则把收到的文件交给另一个引擎。
-2. **匹配协议。** Rust 核心按需加载引擎。各引擎处理自己的发现、握手和收发流程；[`nekodrop-transfer`](../rust/crates/nekodrop-transfer) 统一处理文件名、磁盘空间、传输进度和原子写入。
+2. **匹配协议。** Rust 核心按需加载引擎。各引擎处理自己的发现、握手和收发流程；[`nekodrop-transfer`](https://github.com/zheznanohana/nekodrop/tree/v3.0.2-alpha/rust/crates/nekodrop-transfer) 统一处理文件名、磁盘空间、传输进度和原子写入。
 3. **选择网络。** AirDrop 经 `awdld` 和 Wintun 提供的 IPv6 接口 `awdl0` 收发。LocalSend、Quick Share、华为分享、互传联盟和小米互传可走局域网。使用 Windows 原生 Wi-Fi 或有线网络时，文件不经过下方的无线电程序；并发模式下，TAP 虚拟网卡负责桥接。
 
 ## 谁在管理网卡？
