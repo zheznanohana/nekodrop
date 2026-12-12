@@ -24,7 +24,7 @@ A `.nekoplugin` is a zip. At its root:
 
 ```
 plugin.json      the manifest
-bridge.py        the entry (or an .exe)
+folder-drop.exe  the native executable
 ...              anything else the module needs
 ```
 
@@ -44,7 +44,7 @@ complete module that needs no network: start from it.
   "kind": "transport",
   "category": "protocol",
   "minNekodrop": "2.7.4",
-  "entry": { "type": "python", "script": "bridge.py", "args": [] },
+  "entry": { "type": "exe", "program": "folder-drop.exe", "args": [] },
   "permissions": ["lan", "send-files", "receive-files", "notify"],
   "firewall": ["tcp:49152-49160", "udp:5683"],
   "settings": [
@@ -63,10 +63,10 @@ complete module that needs no network: start from it.
 | `version`, `minNekodrop` | `1.2` to `1.2.3.4`. A module is not loaded by an older nekodrop. |
 | `kind` | `transport` (a share protocol). nekodrop's own modules may also be `ui`, `account` or `integration`. |
 | `category` | One of the categories above; `protocol` when left out. |
-| `entry.type` | `python`: `entry.script` runs in nekodrop's bundled Python 3.12 (`python -I -X utf8 -u`). `exe`: `entry.program` is started directly. The file must be inside the package. |
+| `entry.type` | Only `exe` is accepted. Set `entry.program` to an executable inside the package. There is no interpreter fallback. |
 | `entry.args` | Extra arguments, placed before nekodrop's own. |
 | `permissions` | What the module may do through nekodrop (below). Shown to the user, in plain words, before installing. Unknown names are refused. |
-| `firewall` | Up to 8 `tcp:` / `udp:` ports or ranges, 1024–65535; needs `lan`. For an `.exe` module the store adds inbound rules for that program, local subnet only, and removes them on uninstall. A Python module runs in nekodrop's Python, which already takes the local subnet. |
+| `firewall` | Up to 8 `tcp:` / `udp:` ports or ranges, 1024–65535; needs `lan`. For an `.exe` module the store adds inbound rules for that program, local subnet only, and removes them on uninstall. |
 | `settings` | Up to 20 options nekodrop shows in Settings (below). |
 | `requires` | Ids of modules it needs (reserved). |
 
@@ -74,9 +74,12 @@ Only nekodrop's own manifests may use `"builtin": true`, `"module"` (its name
 in `modules.json`), `"files"` (its top-level names in the install folder),
 `"@key"` texts (a nekodrop UI string) and leave out `entry`.
 
-`python -I` does not put the script's folder on `sys.path`: add it yourself
-(`sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))`) if the module
-has its own Python files. Bundle pure-Python dependencies in the package.
+Build the native sample from the repository root before packaging:
+
+```powershell
+cargo build --locked --manifest-path rust/Cargo.toml -p nekodrop-transfer --example folder-drop
+Copy-Item rust/target/debug/examples/folder-drop.exe docs/plugins/folder-drop/ -Force
+```
 
 ### Permissions
 
@@ -110,7 +113,7 @@ Every third-party module runs in its own Windows **AppContainer**, the sandbox
 UWP apps use, so permissions hold for the whole program, not only for what it
 asks nekodrop to do:
 
-* **Files**: it can read its own package and nekodrop's Python (Setup makes the
+* **Files**: it can read its own package (Setup makes the
   install folder readable to AppContainers) and write only its `--data` folder,
   the save folder when it has `receive-files`, and folders the user picked for it
   in a `folder` setting. A file the user sends with the module is opened to it,

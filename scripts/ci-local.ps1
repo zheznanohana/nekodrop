@@ -64,6 +64,12 @@ if (-not $Quick) {
     python -I scripts\test-airdrop-loopback.py build\stage\nekodrop-airdrop.exe
   }
 
+  Step 'native sample module' {
+    cargo build --locked --manifest-path rust/Cargo.toml -p nekodrop-transfer --example folder-drop
+    if ($LASTEXITCODE) { throw "folder-drop failed to build" }
+    Copy-Item rust/target/debug/examples/folder-drop.exe docs/plugins/folder-drop/ -Force
+  }
+
   Step 'client self-tests (nekodrop.exe --list-selftests)' {
     $exe = 'build\stage\nekodrop.exe'
     $tests = @(& $exe --list-selftests | ForEach-Object { $_.Trim() } | Where-Object { $_ })

@@ -280,12 +280,11 @@ public sealed record PluginManifest(
         if (o["entry"] is JsonObject entry)
         {
             type = entry["type"] is JsonValue tv && tv.TryGetValue<string>(out var ts) ? ts : "";
-            file = entry[type == "python" ? "script" : "program"] is JsonValue fv && fv.TryGetValue<string>(out var fs) ? fs.Trim() : "";
-            if (type is not ("python" or "exe")) throw new FormatException("plugin.json: entry.type must be \"python\" or \"exe\"");
+            file = entry["program"] is JsonValue fv && fv.TryGetValue<string>(out var fs) ? fs.Trim() : "";
+            if (type != "exe") throw new FormatException("plugin.json: native exe entry required; install an updated plugin");
             if (!EntryPattern.IsMatch(file) || file.Contains("..") || Path.IsPathRooted(file))
                 throw new FormatException("plugin.json: the entry must be a file inside the plugin folder");
-            if (type == "python" && !file.EndsWith(".py", StringComparison.OrdinalIgnoreCase)) throw new FormatException("plugin.json: entry.script must be a .py file");
-            if (type == "exe" && !file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) throw new FormatException("plugin.json: entry.program must be an .exe file");
+            if (!file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) throw new FormatException("plugin.json: entry.program must be an .exe file");
             args = List(entry["args"]);
             if (args.Count > 16 || args.Any(a => a.Length > 200)) throw new FormatException("plugin.json: entry.args is too long");
         }
@@ -478,9 +477,6 @@ public sealed partial class PluginBridgeEngine : BridgeEngine
     public bool Allows(string permission) => Manifest.Has(permission) && !_denied.Contains(permission);
 
     protected override string Label => Manifest.DisplayName;
-    protected override string Folder => "";
-    protected override string Script => Manifest.Entry;
-    protected override string Root => Directory;
     public override string StoppedEvent => "plugin-stopped:" + Manifest.Id;
     volatile bool _held;
     /// <summary>
@@ -694,9 +690,7 @@ public sealed partial class PluginBridgeEngine : BridgeEngine
         var file = Path.GetFullPath(Path.Combine(Directory, Manifest.Entry));
         if (!file.StartsWith(Path.GetFullPath(Directory).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase) || !File.Exists(file))
             return null;
-        if (Manifest.EntryType == "exe") return (file, [.. Manifest.Args]);
-        string python = Path.Combine(AppContext.BaseDirectory, "python", "python.exe");
-        return File.Exists(python) ? (python, ["-I", "-X", "utf8", "-u", file, .. Manifest.Args]) : null;
+        return Manifest.EntryType == "exe" ? (file, [.. Manifest.Args]) : null;
     }
 
     internal JsonObject? TestIncoming(JsonObject o) => Incoming(o);

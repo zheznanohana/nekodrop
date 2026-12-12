@@ -562,7 +562,7 @@ mod tests {
                     "description": { "en": "Demo plugin" },
                     "version": "1.0.0",
                     "kind": "transport",
-                    "entry": { "type": "python", "script": "bridge.py" },
+                    "entry": { "type": "exe", "program": "bridge.exe" },
                     "permissions": ["send-files"]
                 },
                 "download": "https://github.com/org/demo/releases/download/v1.0.0/demo.nekoplugin",
@@ -629,7 +629,7 @@ mod tests {
       "kind": "transport",
       "category": "protocol",
       "minNekodrop": "2.0.0",
-      "entry": { "type": "python", "script": "bridge.py" },
+      "entry": { "type": "exe", "program": "bridge.exe" },
       "permissions": ["lan", "send-files", "notify"],
       "firewall": ["tcp:49152-49160", "udp:5683"],
       "publisher": "Example"

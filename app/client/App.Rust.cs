@@ -33,12 +33,19 @@ public sealed partial class App
     // activate a second implementation on the same ports.
     ProtocolSpec DesktopSpec(ProtocolSpec spec, PluginBridgeEngine? plugin = null)
     {
-        if (_desktop is null) return spec;
+        ProtocolSpec Unavailable(string reason) => spec with
+        {
+            Detect = () => Readiness.No(reason),
+            Create = () => throw new InvalidOperationException(reason)
+        };
+        if (_desktop is null) return Unavailable("requires nekodrop-cli.exe");
         var probe = new RustProtocol(_desktop, spec.Name, plugin);
         string binary = plugin is null ? probe.WireName : "plugin-host";
-        if (!File.Exists(Path.Combine(_desktop.Root, $"nekodrop-{binary}.exe"))) return spec;
+        if (!File.Exists(Path.Combine(_desktop.Root, $"nekodrop-{binary}.exe")))
+            return Unavailable($"requires nekodrop-{binary}.exe");
         if (plugin is not null && !Path.GetFullPath(PluginHost.Root).Equals(
-                Path.Combine(_desktop.Root, "plugins"), StringComparison.OrdinalIgnoreCase)) return spec;
+                Path.Combine(_desktop.Root, "plugins"), StringComparison.OrdinalIgnoreCase))
+            return Unavailable("plugin directory must match the Rust core");
         return spec with
         {
             Detect = () => Readiness.Yes,

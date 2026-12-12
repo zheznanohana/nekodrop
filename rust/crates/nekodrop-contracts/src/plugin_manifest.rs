@@ -333,22 +333,14 @@ fn parse_entry(
         .as_object()
         .ok_or_else(|| bad("\"entry\" must be an object"))?;
     let entry_type = req_string(entry, "type")?;
-    if entry_type != "python" && entry_type != "exe" {
-        return Err(bad("entry.type must be \"python\" or \"exe\""));
+    if entry_type != "exe" {
+        return Err(bad("native exe entry required; install an updated plugin"));
     }
-    let file_key = if entry_type == "python" {
-        "script"
-    } else {
-        "program"
-    };
-    let file = req_string(entry, file_key)?;
+    let file = req_string(entry, "program")?;
     if !validate_entry_file(&file) {
         return Err(bad("the entry must be a file inside the plugin folder"));
     }
-    if entry_type == "python" && !file.to_ascii_lowercase().ends_with(".py") {
-        return Err(bad("entry.script must be a .py file"));
-    }
-    if entry_type == "exe" && !file.to_ascii_lowercase().ends_with(".exe") {
+    if !file.to_ascii_lowercase().ends_with(".exe") {
         return Err(bad("entry.program must be an .exe file"));
     }
 
@@ -1013,7 +1005,7 @@ mod tests {
         "version": "2.0.0",
         "kind": "transport",
         "category": "protocol",
-        "entry": { "type": "python", "script": "main.py" },
+        "entry": { "type": "exe", "program": "main.exe" },
         "firewall": ["tcp:49152-49160"],
         "permissions": ["lan", "send-files", "notify"]
     }"#;
@@ -1195,7 +1187,7 @@ mod tests {
     fn rejects_bad_entries() {
         for program in ["../v2.exe", "C:\\\\v2.exe", "v2.dll"] {
             let json = V2.replace(
-                "{ \"type\": \"python\", \"script\": \"main.py\" }",
+                "{ \"type\": \"exe\", \"program\": \"main.exe\" }",
                 &format!("{{ \"type\": \"exe\", \"program\": \"{program}\" }}"),
             );
             assert!(
@@ -1205,7 +1197,7 @@ mod tests {
         }
         let json = V1.replace(
             "{ \"type\": \"exe\", \"program\": \"v1.exe\" }",
-            "{ \"type\": \"python\", \"script\": \"v1.exe\" }",
+            "{ \"type\": \"python\", \"script\": \"v1.py\" }",
         );
         assert!(PluginManifest::parse(&json, false).is_err());
         let mut obj: serde_json::Value = serde_json::from_str(V1).unwrap();

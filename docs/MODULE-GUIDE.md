@@ -10,12 +10,19 @@ nekodrop 的核心是 AirDrop。其余功能都是**模块**：nekodrop 自带�
 
 ### 1. 模块是什么
 
-- 一个文件夹，根目录有 `plugin.json`（清单）和一个入口程序（Python 脚本或 `.exe`）。
+- 一个文件夹，根目录有 `plugin.json`（清单）和一个入口程序（`.exe`）。
 - 打包后是一个 `.nekoplugin` 文件（其实就是 zip）。
 - nekodrop 启动它，用**一行一个 JSON** 的方式和它说话（stdin 发命令、stdout 收事件）。
 - 它能做什么，由清单里的 `permissions` 决定，nekodrop 会强制执行：没声明的事件会被丢掉，没声明的调用会被拒绝。
 
 ### 2. 从示例开始
+
+在仓库根目录编译 Rust 示例（不提供脚本解释器）：
+
+```powershell
+cargo build --locked --manifest-path rust/Cargo.toml -p nekodrop-transfer --example folder-drop
+Copy-Item rust/target/debug/examples/folder-drop.exe docs/plugins/folder-drop/ -Force
+```
 
 复制 [`docs/plugins/folder-drop`](plugins/folder-drop) 到一个新文件夹。这个示例不需要网络：
 
@@ -37,7 +44,7 @@ nekodrop 的核心是 AirDrop。其余功能都是**模块**：nekodrop 自带�
   "kind": "transport",
   "category": "protocol",
   "minNekodrop": "2.7.4",
-  "entry": { "type": "python", "script": "bridge.py" },
+  "entry": { "type": "exe", "program": "folder-drop.exe" },
   "permissions": ["lan", "send-files", "receive-files", "notify"],
   "firewall": ["tcp:49152-49160"],
   "settings": [
@@ -77,7 +84,7 @@ nekodrop 的核心是 AirDrop。其余功能都是**模块**：nekodrop 自带�
 
 用户点了按钮才会收到回复：`{"do": "reply", "seq": 7, "ok": true, "button": 1, "text": "482913"}`，`button` 从 0 数起。用户直接关掉窗口时是 `"ok": false, "error": "closed"`，之后 30 秒内不能再弹。同一时间只能开一个。全部规则见 [PLUGINS.md](PLUGINS.md#dialogs)。
 
-**蓝牙**：沙盒里不能直接用蓝牙，由 nekodrop 代为执行，Python 模块不用装任何蓝牙库。例如扫描、连接一台设备、读一个特征值（每行一个 JSON，写到 stdout）：
+**蓝牙**：沙盒里不能直接用蓝牙，由 nekodrop 代为执行，模块不用装任何蓝牙库。例如扫描、连接一台设备、读一个特征值（每行一个 JSON，写到 stdout）：
 
 ```json
 {"call": "ble_scan", "seq": 1, "on": true}
@@ -164,12 +171,19 @@ nekodrop's core is AirDrop. Everything else is a **module**: nekodrop's own (Qui
 
 ### 1. What a module is
 
-- A folder with `plugin.json` (the manifest) and an entry program (a Python script or an `.exe`) at its root.
+- A folder with `plugin.json` (the manifest) and an entry program (an `.exe`) at its root.
 - Packed, it is a `.nekoplugin` file (a zip).
 - nekodrop starts it and talks to it in **JSON lines** (commands on stdin, events on stdout).
 - What it may do is set by `permissions` in the manifest, and nekodrop enforces them: undeclared events are dropped, undeclared calls refused.
 
 ### 2. Start from the sample
+
+Build the Rust example from the repository root:
+
+```powershell
+cargo build --locked --manifest-path rust/Cargo.toml -p nekodrop-transfer --example folder-drop
+Copy-Item rust/target/debug/examples/folder-drop.exe docs/plugins/folder-drop/ -Force
+```
 
 Copy [`docs/plugins/folder-drop`](plugins/folder-drop). It needs no network: sending copies files into an outbox folder, files put into an inbox folder arrive as requests, and it shows a settings section (a switch and a folder) and the `notify` call. Change `id` (for example `com.yourname.myshare`; `org.nekodrop.` is reserved), `name`, `description` and `publisher`.
 
@@ -177,7 +191,7 @@ Copy [`docs/plugins/folder-drop`](plugins/folder-drop). It needs no network: sen
 
 See the example in the Chinese section above or in [PLUGINS.md](PLUGINS.md#pluginjson). `"api": 2` is required for the store. A `protocol` module shows in **Settings → Sharing & relay** beside Quick Share and LocalSend, with its switch and settings; other categories show their settings under their entry in **Settings → Plugins**. Ask only for the permissions you need; users see each one before installing: `lan` (firewall rules for your ports), `send-files`, `receive-files`, `notify`, `open-url` (the user agrees each time), `clipboard` (nekodrop tells the user), `internet` (without it, the local network at most).
 
-**More permissions (nekodrop 2.8.0):** `bluetooth` (BLE scans and advertisements, GATT client and server, RFCOMM, all through nekodrop, so a Python module needs no Bluetooth library; [calls](PLUGINS.md#bluetooth)), `wifi`, `local-apps` (programs on this PC over `127.0.0.1`) and `clipboard-read`. Set `"minNekodrop": "2.8.0"`. From 2.8.6, `dialog` shows a window with your text, up to three buttons and a text box ([`show_dialog`](PLUGINS.md#dialogs)). Users can turn most permissions off later, so handle a refused call. Details: [PLUGINS.md](PLUGINS.md#permissions).
+**More permissions (nekodrop 2.8.0):** `bluetooth` (BLE scans and advertisements, GATT client and server, RFCOMM, all through nekodrop, so a module needs no Bluetooth library; [calls](PLUGINS.md#bluetooth)), `wifi`, `local-apps` (programs on this PC over `127.0.0.1`) and `clipboard-read`. Set `"minNekodrop": "2.8.0"`. From 2.8.6, `dialog` shows a window with your text, up to three buttons and a text box ([`show_dialog`](PLUGINS.md#dialogs)). Users can turn most permissions off later, so handle a refused call. Details: [PLUGINS.md](PLUGINS.md#permissions).
 
 **Sandbox:** every third-party module runs in a Windows AppContainer. It may write only its `--data` folder, the save folder (with `receive-files`) and folders the user picked in its `folder` settings; the network follows its permissions (file transfer or `lan`: local network; `internet`: the internet). Keep your files in `--data`. Details: [PLUGINS.md](PLUGINS.md#the-sandbox).
 

@@ -27,13 +27,13 @@ public sealed partial class App
         {
             if (mode == "missing-cli")
             {
-                if (_desktop is not null || Engine.Remote is not null) throw new IOException("expected local fallback without CLI");
-                if (Settings.Language != "fr") throw new IOException("fallback settings load failed");
+                if (_desktop is not null || Engine.Remote is not null) throw new IOException("unexpected Rust session without CLI");
+                if (Settings.Language != "fr") throw new IOException("offline settings load failed");
                 var ready = Protocols.Detect();
-                if (ready[LocalSendEngine.ProtocolName].Ready || ready[QuickShareEngine.Protocol].Ready || ready[HuaweiShareEngine.Protocol].Ready)
+                if (ready.Values.Any(result => result.Ready) || Engine.Running)
                     throw new IOException("native-only protocols should report unavailable without CLI");
-                Settings.Language = "en";
-                Settings.Save();
+                try { await Engine.StartAsync(Settings); throw new InvalidOperationException("AirDrop bypassed daemon"); }
+                catch (IOException) { }
                 Protocols.Dispose();
                 _quitting = true;
                 Shutdown(0);

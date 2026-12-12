@@ -9,10 +9,7 @@
   "kind": "transport",
   "category": "protocol",
   "files": [
-    "huaweishare"
-  ],
-  "requires": [
-    "python"
+    "nekodrop-huaweishare.exe"
   ],
   "publisher": "nekodrop project"
 }

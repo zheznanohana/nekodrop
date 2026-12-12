@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-only
-using Windows.Devices.Bluetooth;
 
 namespace NekoDrop;
 
@@ -9,7 +8,7 @@ static class ProtocolCatalog
     public static ProtocolSpec[] Create() =>
     [
         new("mta2", s => s.MtaOn, MtaEngine.IsMtaPeer, MtaEngine.IsMtaRequest,
-            DetectBluetoothLe, () => new MtaEngine()),
+            () => NativeOnly("nekodrop-mta.exe"), () => throw new NotSupportedException("MTA runs in Rust")),
         new(LocalSendEngine.ProtocolName, s => s.LocalSendOn, LocalSendEngine.IsPeer, LocalSendEngine.IsRequest,
             () => NativeOnly("nekodrop-localsend.exe"), () => throw new NotSupportedException("LocalSend runs in Rust"),
             SendsUrls: true, UntrustedNames: true),
@@ -21,21 +20,7 @@ static class ProtocolCatalog
             UntrustedNames: true),
     ];
 
-    /// <summary>Fallback readiness when the Rust daemon or protocol binary is absent.</summary>
+    /// <summary>Reported readiness when the Rust daemon or protocol binary is absent.</summary>
     static Readiness NativeOnly(string binary) =>
         Readiness.No($"requires nekodrop-cli.exe and {binary}");
-
-    /// <summary>MTA discovers and advertises over Bluetooth LE.</summary>
-    static Readiness DetectBluetoothLe()
-    {
-        // WinRT async on a worker thread: waiting for it on the UI thread can deadlock.
-        var probe = Task.Run(async () => await BluetoothAdapter.GetDefaultAsync());
-        if (!probe.Wait(TimeSpan.FromSeconds(3))) return Readiness.No("Bluetooth did not answer in 3 s");
-        return probe.Result switch
-        {
-            null => Readiness.No("no Bluetooth adapter"),
-            { IsLowEnergySupported: false } => Readiness.No("Bluetooth LE not supported"),
-            _ => Readiness.Yes,
-        };
-    }
 }

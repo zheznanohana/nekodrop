@@ -9,10 +9,7 @@
   "kind": "transport",
   "category": "protocol",
   "files": [
-    "quickshare"
-  ],
-  "requires": [
-    "python"
+    "nekodrop-quickshare.exe"
   ],
   "publisher": "nekodrop project"
 }

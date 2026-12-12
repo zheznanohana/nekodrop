@@ -17,7 +17,7 @@ internal static class PluginSelfTest
       "kind": "transport",
       "category": "protocol",
       "minNekodrop": "2.0.0",
-      "entry": { "type": "python", "script": "bridge.py" },
+      "entry": { "type": "exe", "program": "bridge.exe" },
       "firewall": ["tcp:49152-49160", "udp:5683"],
       "publisher": "Example"
     }
@@ -44,8 +44,6 @@ internal static class PluginSelfTest
         public bool NoLan;
         public readonly List<(string Address, FakeWorker Worker)> Started = [];
         protected override string Label => "test";
-        protected override string Folder => "";
-        protected override string Script => "";
         public override string StoppedEvent => "test-stopped";
         protected override bool Enabled(Settings settings) => true;
         protected override bool RunsWithoutLan => NoLan;
@@ -93,7 +91,7 @@ internal static class PluginSelfTest
 
         NetworkChanges(Check);
         var m = PluginManifest.Parse(Good);
-        Check(m.Id == "org.example.echo" && m.Version == "1.0.0" && m.Entry == "bridge.py" && m.EntryType == "python", "good manifest");
+        Check(m.Id == "org.example.echo" && m.Version == "1.0.0" && m.Entry == "bridge.exe" && m.EntryType == "exe", "good manifest");
         Check(m.Firewall.Count == 2 && m.Firewall[1] == ("udp", "5683"), "firewall rules");
         Check(m.Name["zh"] == "回声互传", "localized name");
         Check(m.FitsVersion(new Version(2, 7, 2)) && !m.FitsVersion(new Version(1, 9)), "minNekodrop");
@@ -101,9 +99,10 @@ internal static class PluginSelfTest
         Check(Rejects(With("org.example.echo", "../evil")), "id with a path");
         Check(Rejects(With("org.example.echo", "Org.Example")), "id in capitals");
         Check(Rejects(With("\"transport\"", "\"view\"")), "only transports");
-        Check(Rejects(With("bridge.py", "../bridge.py")), "entry outside the folder");
-        Check(Rejects(With("bridge.py", "C:\\\\x.py")), "rooted entry");
-        Check(Rejects(With("bridge.py", "bridge.exe")), "python entry not .py");
+        Check(Rejects(With("bridge.exe", "../bridge.exe")), "entry outside the folder");
+        Check(Rejects(With("bridge.exe", "C:\\\\x.exe")), "rooted entry");
+        Check(Rejects(With("bridge.exe", "bridge.dll")), "entry not .exe");
+        Check(Rejects(With("\"exe\", \"program\": \"bridge.exe\"", "\"python\", \"script\": \"bridge.py\"")), "Python plugins are not supported");
         Check(Rejects(With("tcp:49152-49160", "tcp:80")), "privileged port");
         Check(Rejects(With("tcp:49152-49160", "icmp:1")), "unknown protocol");
         Check(Rejects(With("tcp:49152-49160", "tcp:49160-49152")), "reversed range");
@@ -153,7 +152,7 @@ internal static class PluginSelfTest
             Check(ExtractFails(Zip("slip.zip", "plugin.json", "../evil.txt"), _ => true), "zip slip");
             Check(ExtractFails(Zip("abs.zip", "C:/evil.txt"), _ => true), "absolute path");
             Check(ExtractFails(Zip("other.zip", "quickshare/a.py", "python/python.exe"), top => top == "quickshare"), "module file outside its names");
-            var ok = Zip("ok.zip", "plugin.json", "bridge.py", "lib/x.py");
+            var ok = Zip("ok.zip", "plugin.json", "bridge.exe", "lib/x.py");
             var target = Path.Combine(dir, "ok");
             PluginInstaller.Extract(ok, target, _ => true);
             Check(File.Exists(Path.Combine(target, "lib", "x.py")), "extract");
@@ -253,7 +252,7 @@ internal static class PluginSelfTest
         }
         Check(own.All(x => x.Builtin && x.Api == PluginManifest.CurrentApi && x.Id == "org.nekodrop." + x.Module), "built-in manifests");
         Check(own.All(x => x.DisplayName.Length > 0 && !x.DisplayName.StartsWith("store.item.", StringComparison.Ordinal)), "built-in names resolve");
-        Check(PluginInstaller.ModuleFiles.TryGetValue(Modules.QuickShare, out var qsFiles) && qsFiles.SequenceEqual(["quickshare"]), "quick share files");
+        Check(PluginInstaller.ModuleFiles.TryGetValue(Modules.QuickShare, out var qsFiles) && qsFiles.SequenceEqual(["nekodrop-quickshare.exe"]), "quick share files");
         Check(PluginInstaller.ModuleFiles.TryGetValue(Modules.Clash, out var clashFiles) && clashFiles.SequenceEqual(["nekodrop-flclash-link.*"]), "clash files");
         Check(Rejects(Good.Replace("\"kind\"", "\"builtin\": true, \"kind\"")), "third party cannot be builtin");
         Check(Rejects(Good.Replace("\"A sample\"", "\"@store.title\"")), "third party cannot use nekodrop strings");
@@ -477,7 +476,7 @@ internal static class PluginSelfTest
           "version": "1.0.0",
           "kind": "integration",
           "category": "integration",
-          "entry": { "type": "python", "script": "bridge.py" },
+          "entry": { "type": "exe", "program": "bridge.exe" },
           "permissions": ["send-files", "send-urls", "service-state", "network-events"],
           "capabilities": ["send-urls", "dynamic-network", "radio-yield"]
         }

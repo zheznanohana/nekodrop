@@ -20,7 +20,7 @@ namespace NekoDrop;
 /// <summary>
 /// Google Nearby Connections BLE v2 bidirectional discovery (0xFEF3 Copresence + GATT slot 0 +
 /// 0xFE2C Fast Initiation) and Bluetooth Classic RFCOMM stream transport (NearbySharing UUID v3)
-/// bridged over 127.0.0.1 loopback sockets to quickshare-bridge.py.
+/// bridged over 127.0.0.1 loopback sockets to nekodrop-quickshare.exe.
 /// </summary>
 internal sealed class QuickShareBluetooth : IDisposable
 {

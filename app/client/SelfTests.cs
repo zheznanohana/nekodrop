@@ -37,7 +37,7 @@ static class SelfTests
         new("--theme-selftest", _ => ThemeSelfTest.Run()),
         new("--modules-selftest", _ => ModulesSelfTest.Run()),
         new("--plugin-selftest", _ => PluginSelfTest.Run()),
-        new("--module-sandbox-selftest", a => ModuleSandboxSelfTest.Run(a.Length > 1 ? a[1] : null)),
+        new("--module-sandbox-selftest", a => ModuleSandboxSelfTest.Run()),
         new("--xiaomi-selftest", _ => XiaomiShareSelfTest.RunAsync().GetAwaiter().GetResult()),
         new("--xiaomi-lyra-selftest", _ => XiaomiLyraProtocolSelfTest.Run()),
         new("--xiaomi-lyra-identity-selftest", _ => XiaomiLyraIdentitySelfTest.Run()),

@@ -24,7 +24,7 @@ namespace NekoDrop;
 /// <item>Windows' Wi-Fi API (<c>wifi</c>), programs on this PC over loopback (<c>local-apps</c>).</item>
 /// </list>
 /// The install folder is readable (Setup grants ALL APPLICATION PACKAGES read), so
-/// nekodrop's Python and the module's own files load. A job object ends the module
+/// the module's executable and its files load. A job object ends the module
 /// and everything it started when nekodrop goes. If the container cannot be made,
 /// the module does not run: there is no unsandboxed fallback.
 /// </summary>
@@ -118,7 +118,7 @@ public static class ModuleSandbox
                 Grant(folder, identity);
             }
 
-            // Its own temp folder (made with the profile); Python's tempfile needs one.
+            // Its own temp folder (made with the profile).
             string temp = "";
             if (GetAppContainerFolderPath(sidText, out var pathPtr) == 0)
             {
@@ -176,7 +176,6 @@ public static class ModuleSandbox
             var vars = Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
                 .ToDictionary(e => (string)e.Key, e => (string?)e.Value ?? "", StringComparer.OrdinalIgnoreCase);
             if (temp.Length > 0) { vars["TEMP"] = temp; vars["TMP"] = temp; }
-            vars["PYTHONIOENCODING"] = "utf-8";
             var block = string.Concat(vars.OrderBy(v => v.Key, StringComparer.OrdinalIgnoreCase).Select(v => v.Key + "=" + v.Value + "\0")) + "\0";
             env = Marshal.StringToHGlobalUni(block);
 

@@ -167,6 +167,12 @@ jobs:
       - name: Rust backend workspace tests
         shell: pwsh
         run: cargo test --manifest-path rust\Cargo.toml --locked --workspace
+      - name: Build native sample module
+        shell: pwsh
+        run: |
+          cargo build --locked --manifest-path rust/Cargo.toml -p nekodrop-transfer --example folder-drop
+          if ($LASTEXITCODE) { throw "folder-drop failed to build" }
+          Copy-Item rust/target/debug/examples/folder-drop.exe docs/plugins/folder-drop/ -Force
       - name: Client self-tests (every entry nekodrop.exe --list-selftests names)
         shell: pwsh
         run: |

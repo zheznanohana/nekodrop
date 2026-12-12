@@ -60,6 +60,13 @@ public sealed partial class App : Application
         }
         var offline = args.Any(a => a is "--snapshot" or "--panel-selftest" or "--update-selftest");
         using var desktop = offline ? null : RustDesktop.Open(EngineLog);
+        if (!offline && desktop is null)
+        {
+            const string error = "Cannot start the Rust core (nekodrop-cli.exe). Repair the installation and restart nekodrop.";
+            EngineLog(error);
+            MessageBox.Show(error, "nekodrop", MessageBoxButton.OK, MessageBoxImage.Error);
+            return 1;
+        }
         var app = new App(desktop) { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app._pipeName = pipeName;
         app._startArgs = args;
@@ -162,16 +169,6 @@ public sealed partial class App : Application
         Model.RelayOn = Settings.RelayOn;
         Service.Connected += up => { if (up) Dispatcher.BeginInvoke(ReportPanelVisibility); };
         Service.Start();
-        Engine.Event += (source, o) => Dispatcher.BeginInvoke(() =>
-        {
-            if (_quitting) return;
-            if (Engine.IsCurrent(source) && !_restartEngine) OnEngine(o);
-            else if (Engine.IsRetiring(source) && ((string?)o["event"] is "stored" or "lost" ||
-                     (string?)o["event"] == "send" && (string?)o["state"] is "done" or "sent" or "failed" or "declined" or "cancelled"))
-                OnEngine(o);
-        });
-        Engine.Event += (_, o) => { if (!ProgressTooSoon(o)) EngineLog(o.ToJsonString()); };
-        Engine.Log += EngineLog;
         Protocols.Event += (name, o) => DispatchEngine(o);
         Protocols.Event += (name, o) =>
         {

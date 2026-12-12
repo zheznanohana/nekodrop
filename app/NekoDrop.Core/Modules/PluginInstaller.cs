@@ -310,7 +310,7 @@ internal static class PluginInstaller
         if (m.Firewall.Count == 0 || !m.Has(PluginPermissions.Lan)) return;
         // The module runs in its own AppContainer, so a rule must name that container
         // (INetFwRule3.LocalAppPackageId); rules for the program alone do not apply to it.
-        string program = m.EntryType == "exe" ? Path.Combine(folder, m.Entry) : Path.Combine(App, "python", "python.exe");
+        string program = Path.Combine(folder, m.Entry);
         var container = ModuleSandbox.ContainerSid(m.Id);
         var policyType = Type.GetTypeFromProgID("HNetCfg.FwPolicy2") ?? throw new InvalidOperationException("Windows Firewall is not available");
         var ruleType = Type.GetTypeFromProgID("HNetCfg.FWRule") ?? throw new InvalidOperationException("Windows Firewall is not available");

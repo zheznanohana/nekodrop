@@ -226,11 +226,11 @@ def run(app, module):
                 if target.exists():
                     target.unlink()
 
-            # 3) Missing CLI component: graceful offline fallback without crashing.
+            # 3) Missing CLI component: protocols unavailable without crashing.
             settings.write_text(json.dumps({"Language": "fr"}), encoding="utf-8")
             run_desktop("missing-cli")
-            assert json.loads(settings.read_bytes())["Language"] == "en"
-            print("WPF fresh install, upgrade, reconnect, missing-CLI fallback and clean worker exit passed")
+            assert json.loads(settings.read_bytes())["Language"] == "fr"
+            print("WPF fresh install, upgrade, reconnect, missing-CLI refusal and clean worker exit passed")
     finally:
         if proc.poll() is None:
             proc.stdin.close()

@@ -461,7 +461,7 @@ mod tests {
           "version": "1.0.0",
           "kind": "integration",
           "category": "integration",
-          "entry": { "type": "python", "script": "bridge.py" },
+          "entry": { "type": "exe", "program": "bridge.exe" },
           "permissions": ["send-files", "send-urls", "service-state", "network-events", "notify"],
           "capabilities": ["send-urls", "dynamic-network", "radio-yield"]
         }"#;

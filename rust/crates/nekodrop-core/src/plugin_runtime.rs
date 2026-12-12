@@ -335,8 +335,8 @@ mod tests {
         assert!(safe_package_rel_path("../evil.exe").is_none());
         assert!(safe_package_rel_path("/abs/path").is_none());
         assert_eq!(
-            safe_package_rel_path("./sub/bridge.py"),
-            Some(PathBuf::from("sub").join("bridge.py"))
+            safe_package_rel_path("./sub/bridge.exe"),
+            Some(PathBuf::from("sub").join("bridge.exe"))
         );
     }
 
@@ -355,17 +355,17 @@ mod tests {
               "description": { "en": "Test" },
               "version": "1.0.0",
               "kind": "transport",
-              "entry": { "type": "python", "script": "bridge.py" },
+              "entry": { "type": "exe", "program": "bridge.exe" },
               "permissions": ["send-files"]
             }"#,
         )
         .unwrap();
-        std::fs::write(src.join("bridge.py"), "print('hi')").unwrap();
+        std::fs::write(src.join("bridge.exe"), b"fixture").unwrap();
 
         let inst = PluginInstaller::new(&root);
         let m = inst.install_from_dir(&src).unwrap();
         assert_eq!(m.id, "org.example.inst");
-        assert!(root.join("org.example.inst").join("bridge.py").exists());
+        assert!(root.join("org.example.inst").join("bridge.exe").exists());
         assert!(inst.uninstall("org.example.inst").unwrap());
         assert!(!root.join("org.example.inst").exists());
     }

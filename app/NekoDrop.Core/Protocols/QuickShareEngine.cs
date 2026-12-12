@@ -18,7 +18,7 @@ public interface IBridgeEngine : IShareProtocol
 }
 
 /// <summary>
-/// An experimental IPv4 LAN protocol that runs out of process: a Python worker
+/// A native plugin worker running out of process
 /// beside nekodrop speaking JSON lines (peer, asked, incoming, stored, lost,
 /// send) on stdout and taking look/answer/cancel/send/quit on stdin.
 /// </summary>
@@ -33,8 +33,6 @@ public abstract class BridgeEngine : IBridgeEngine
     public event Action<string>? Log;
 
     protected abstract string Label { get; }
-    protected abstract string Folder { get; }
-    protected abstract string Script { get; }
     /// <summary>Raised when the worker goes away, so its requests and sends end.</summary>
     public abstract string StoppedEvent { get; }
     protected abstract bool Enabled(Settings settings);
@@ -56,24 +54,7 @@ public abstract class BridgeEngine : IBridgeEngine
     protected virtual bool RunsWithoutLan => false;
     /// <summary>When true, IP/prefix changes send {"do":"network",...} in place instead of restarting the worker.</summary>
     protected virtual bool SupportsDynamicNetwork => false;
-    /// <summary>Folder that <see cref="Folder"/> is relative to.</summary>
-    protected virtual string Root => AppContext.BaseDirectory;
-    /// <summary>
-    /// The program and the arguments before the common ones (--address, --name,
-    /// --folder): by default the bundled Python running <see cref="Script"/>.
-    /// Null when something is missing.
-    /// </summary>
-    protected virtual (string Program, string[] Args)? Launcher()
-    {
-        string python = Path.Combine(AppContext.BaseDirectory, "python", "python.exe");
-        string script = Path.Combine(Root, Folder, Script);
-        if (!File.Exists(python) || !File.Exists(script)) return null;
-        // -X utf8: the pipes are UTF-8 on both ends. Without it Python used the
-        // ANSI code page, so a Chinese device name reached the radar as GBK
-        // read as UTF-8 (#208), and a non-ASCII path sent in was misread.
-        // PYTHONIOENCODING would not do: -I ignores PYTHON* variables.
-        return (python, ["-I", "-X", "utf8", "-u", script]);
-    }
+    protected abstract (string Program, string[] Args)? Launcher();
     /// <summary>An event from the worker on its way in; null drops it.</summary>
     protected virtual JsonObject? Incoming(JsonObject o) => o;
     /// <summary>A command on its way to the worker.</summary>

@@ -12,3 +12,5 @@
 
 __pycache__/
 *.pyc
+
+/docs/plugins/folder-drop/folder-drop.exe

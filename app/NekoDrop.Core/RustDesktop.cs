@@ -47,7 +47,7 @@ internal sealed class RustDesktop : IDisposable
             log($"Rust startup: {e.Message}");
         }
         session.Dispose();
-        log("Desktop RPC unavailable, using local engines for this session.");
+        log("Desktop RPC unavailable, no local engine will be started.");
         return null;
     }
 

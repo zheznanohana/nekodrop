@@ -28,7 +28,7 @@ public interface IBridgeWorker : IDisposable
     void Kill();
 }
 
-/// <summary>An ordinary child process (nekodrop's own Python workers).</summary>
+/// <summary>An ordinary child process.</summary>
 public sealed class ProcessWorker : IBridgeWorker
 {
     readonly Process _process;
