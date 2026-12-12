@@ -668,7 +668,7 @@ public sealed partial class PluginBridgeEngine : BridgeEngine
         var reply = new JsonObject { ["do"] = "reply", ["seq"] = seq, ["ok"] = ok };
         if (!ok && error is not null) reply["error"] = error;
         if (ok && text is not null) reply["text"] = text;
-        Post(reply);
+        if (!_desktopReplies.Remove(seq, out var send)) Post(reply); else send(reply);
     }
 
     /// <summary>
@@ -682,7 +682,7 @@ public sealed partial class PluginBridgeEngine : BridgeEngine
         if (button is null) { Reply(seq, false, "closed"); return; }
         var reply = new JsonObject { ["do"] = "reply", ["seq"] = seq, ["ok"] = true, ["button"] = button };
         if (text is not null) reply["text"] = text;
-        Post(reply);
+        if (!_desktopReplies.Remove(seq, out var send)) Post(reply); else send(reply);
     }
 
     /// <summary>The dialog went with its module, not because the user closed it.</summary>

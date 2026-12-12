@@ -14,12 +14,13 @@ namespace NekoDrop;
 /// </summary>
 public sealed class Engine
 {
+    internal RustProtocol? Remote { get; set; }
     Process? _process;
     bool _retiring;
 
     public event Action<Process, JsonObject>? Event;
     public event Action<string>? Log;
-    public bool Running => !_retiring && _process is { HasExited: false };
+    public bool Running => Remote?.Active ?? !_retiring && _process is { HasExited: false };
     public bool IsCurrent(Process source) => !_retiring && ReferenceEquals(source, _process);
     public bool IsRetiring(Process source) => _retiring && ReferenceEquals(source, _process);
 
@@ -48,6 +49,15 @@ public sealed class Engine
         {
             s.ServiceId = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(6)).ToLowerInvariant();
             s.Save();
+        }
+        if (Remote is not null)
+        {
+            if (!await Remote.StartAsync(s))
+            {
+                await Remote.StopAsync();
+                throw new IOException("AirDrop daemon unavailable");
+            }
+            return;
         }
         var options = new Options(s.DeviceName, s.SaveFolder, s.Ask, s.ServiceId, s.MediaFormat, s.AppleIdOn, s.Receive, s.PreserveTimestamps);
         var process = await Task.Run(() => Launch(options));
@@ -105,6 +115,7 @@ public sealed class Engine
 
     bool Send(JsonObject command)
     {
+        if (Remote is not null) return Remote.AirCommand(command);
         var proc = _process;
         if (!Running || proc is null) return false;
         try
@@ -159,6 +170,7 @@ public sealed class Engine
     // before waiting so queued events and UI commands cannot reach a replacement.
     public async Task<bool> StopAsync()
     {
+        if (Remote is not null) return Remote.Active && await Remote.StopAsync();
         if (_process is not { } process) return false;
         _retiring = true;
         await Task.Run(async () =>

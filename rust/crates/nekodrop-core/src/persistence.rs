@@ -58,7 +58,7 @@ pub struct SettingsRepository(pub PathBuf);
 
 impl SettingsRepository {
     // Keep C#-only and future fields intact. Never overwrite an unreadable document.
-    fn document(&self) -> io::Result<Map<String, Value>> {
+    pub(crate) fn document(&self) -> io::Result<Map<String, Value>> {
         match fs::read(&self.0) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Map::new()),
@@ -77,6 +77,25 @@ impl SettingsRepository {
 
     pub fn load(&self) -> io::Result<Settings> {
         Self::decode(&self.document()?)
+    }
+
+    // WPF owns additional preferences (theme, shortcuts, etc.). Preserve unknown
+    // keys, but clear legacy and optional keys that it omits when resetting them.
+    pub(crate) fn save_desktop(&self, value: &Value) -> io::Result<Settings> {
+        let fields = value
+            .as_object()
+            .filter(|v| v.contains_key("DeviceName"))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "expected desktop settings")
+            })?;
+        let mut doc = self.document()?;
+        for key in ["SaveFolder", "CustomSaveFolder", "PluginSettings"] {
+            doc.remove(key);
+        }
+        doc.extend(fields.clone());
+        let settings = Self::decode(&doc)?;
+        save_json(&self.0, &doc)?;
+        Ok(settings)
     }
 
     pub fn update(&self, patch: &Value) -> io::Result<()> {

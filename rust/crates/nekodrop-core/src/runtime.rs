@@ -11,6 +11,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     io,
     path::Path,
     sync::{Arc, Mutex},
@@ -22,6 +23,7 @@ use tokio::{
 
 struct Hosts {
     protocols: ProtocolHost,
+    gates: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
     plugins: PluginHost,
     applied: Option<Settings>,
     service_state: Option<Value>,
@@ -75,6 +77,7 @@ impl CoreRuntime {
         let settings = SettingsRepository(paths.settings.clone());
         let mut hosts = Hosts {
             protocols: ProtocolHost::new(specs),
+            gates: HashMap::new(),
             plugins: PluginHost::load(&paths.plugins),
             applied: None,
             service_state: None,
@@ -189,6 +192,7 @@ impl CoreRuntime {
                 plugin,
                 events: self.events.clone(),
                 tasks: self.tasks.clone(),
+                gate: hosts.gates.entry(name.into()).or_default().clone(),
             };
             if !launch.enabled(&settings) {
                 return Err("protocol disabled".into());
@@ -207,6 +211,9 @@ impl CoreRuntime {
                     .events
                     .send(json!({"event":"settings.changed","data":{}}));
             }
+            if let Some(folder) = params["folder"].as_str().filter(|s| !s.is_empty()) {
+                settings.save_folder = folder.into();
+            }
             if !hosts.protocols.contains(name) {
                 hosts.protocols.add(launch.spec())?;
             }
@@ -215,6 +222,24 @@ impl CoreRuntime {
             return Ok(json!({"requested":true}));
         }
         let engine = hosts.protocols.get(name).ok_or("protocol is not active")?;
+        if method == "quickshare.proxy" && name == "quickshare" {
+            let port = params["port"]
+                .as_u64()
+                .filter(|p| (1..=65535).contains(p))
+                .ok_or("invalid proxy port")?;
+            let token = params["token"]
+                .as_str()
+                .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or("invalid proxy token")?;
+            engine.submit(
+                &json!({"do":"config","values":{"btProxyPort":port,"btProxyToken":token}}),
+            )?;
+            return Ok(json!({"queued":true}));
+        }
+        if method == "protocol.yield" {
+            engine.set_radio_yield(params["on"].as_bool().ok_or("on required")?);
+            return Ok(json!({"requested":true}));
+        }
         if method == "protocol.look" {
             engine.look(params["on"].as_bool().ok_or("on required")?);
             return Ok(json!({"requested":true}));
@@ -224,6 +249,8 @@ impl CoreRuntime {
             .filter(|id| !id.is_empty())
             .ok_or("id required")?;
         let cmd = match method {
+            "quickshare.peer" if name == "quickshare" => json!({"do":"ble_peer","id":id,
+                "name":params["name"],"type":params["type"],"mac":params["mac"]}),
             "plugin.reply" => {
                 json!({"do":"reply","id":id,"ok":params["ok"].as_bool().ok_or("ok required")?,
                 "error":params["error"].as_str(),"text":params["text"].as_str(),"button":params["button"].as_i64()})
@@ -265,12 +292,48 @@ impl CoreRuntime {
                 } else {
                     "send"
                 };
-                json!({"do":op,"peer":peer,"id":id,(key):items})
+                {
+                    let mut command = json!({"do":op,"peer":peer,"id":id,(key):items});
+                    if name == "airdrop" && !urls {
+                        if let Some(icon) = params["icon"].as_str().filter(|s| s.len() <= 131072) {
+                            command["icon"] = json!(icon);
+                        }
+                    }
+                    command
+                }
             }
             _ => return Err("unknown transfer operation".into()),
         };
         engine.submit(&cmd)?;
         Ok(json!({"queued":true}))
+    }
+
+    pub fn desktop_settings(&self) -> io::Result<Value> {
+        Ok(Value::Object(self.settings.document()?))
+    }
+
+    pub fn save_desktop(&self, params: &Value) -> io::Result<()> {
+        let mut hosts = self.hosts.lock().unwrap();
+        let mut settings = self.settings.save_desktop(&params["settings"])?;
+        if let Some(folder) = params["folder"].as_str() {
+            settings.save_folder = folder.into();
+        }
+        hosts.apply(settings);
+        let _ = self
+            .events
+            .send(json!({"event":"settings.changed","data":{}}));
+        Ok(())
+    }
+
+    pub fn save_history(&self, items: &[TransferRecord]) -> io::Result<()> {
+        TransferHistory::save(&self.paths.history, items)
+    }
+
+    pub async fn wait_stopped(&self, name: &str) {
+        let gate = self.hosts.lock().unwrap().gates.get(name).cloned();
+        if let Some(gate) = gate {
+            drop(gate.lock().await);
+        }
     }
 
     pub fn history(&self) -> Vec<TransferRecord> {

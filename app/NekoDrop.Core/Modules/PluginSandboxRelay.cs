@@ -7,6 +7,63 @@ namespace NekoDrop;
 
 public sealed partial class PluginBridgeEngine
 {
+    readonly Dictionary<long, Action<JsonObject>> _desktopReplies = [];
+    long _desktopSeq;
+
+    internal string DesktopKey(Settings settings) => StartKey(settings);
+
+    internal void DesktopCall(string name, JsonObject args, Action<JsonObject> reply)
+    {
+        var seq = --_desktopSeq;
+        _desktopReplies[seq] = reply;
+        if (!Calls.TryGetValue(name, out var permission) || !Allows(permission) || Call is null)
+        {
+            Reply(seq, false, "unavailable");
+            return;
+        }
+        if (name == "show_dialog")
+        {
+            try { ModuleDialog.Parse(args); }
+            catch (FormatException e) { Reply(seq, false, e.Message); return; }
+            if (_dialogs.Enter(Environment.TickCount64) is { } wait) { Reply(seq, false, wait); return; }
+            _dialogRun = _run;
+        }
+        Call.Invoke(this, name, args, seq);
+    }
+
+    internal void DesktopStopped() => _desktopReplies.Clear();
+
+    // The WinRT handles belong to this sandbox instance. Never pass them to
+    // WPF or reuse them in the next worker.
+    async Task RelayRadioAsync(IBridgeWorker worker, string name, JsonObject args)
+    {
+        long seq = args["seq"]?.GetValue<long>() ?? 0;
+        var answer = new JsonObject();
+        try
+        {
+            if (Manifest.Api < 2 || !Allows(PluginPermissions.Bluetooth)) throw new IOException("permission denied");
+            args.Remove("call");
+            args.Remove("seq");
+            if (ModuleLinks.Handles(name) && _links is { } links)
+                answer = await links.HandleAsync(name, args);
+            else if (_bluetooth is not { } bluetooth) throw new IOException("unavailable");
+            else if (bluetooth.Handle(name, args) is { } error) throw new IOException(error);
+            answer["ok"] = true;
+        }
+        catch (Exception e) when (e is IOException or FormatException or InvalidOperationException or ArgumentException)
+        {
+            answer = new JsonObject { ["ok"] = false, ["error"] = e.Message };
+        }
+        answer["do"] = "reply";
+        answer["seq"] = seq;
+        try
+        {
+            worker.WriteLine(answer.ToJsonString());
+            if (ModuleLinks.Handles(name) && (bool?)answer["ok"] == true) _links?.Answered(answer);
+        }
+        catch (Exception e) when (e is IOException or InvalidOperationException) { }
+    }
+
     // Narrow process boundary for Rust. Resolve the installed module locally.
     // Never accept a program path, capabilities or ACL grants from the worker.
     public static async Task<int> RunSandboxAsync(string id, string address, string prefix)
@@ -34,6 +91,12 @@ public sealed partial class PluginBridgeEngine
             try
             {
                 if (JsonNode.Parse(line) is not JsonObject msg) return;
+                if ((string?)msg["call"] is { } name && Calls.TryGetValue(name, out var permission)
+                    && permission == PluginPermissions.Bluetooth)
+                {
+                    _ = engine.RelayRadioAsync(worker, name, msg);
+                    return;
+                }
                 if ((string?)msg["event"] == "send" && (string?)msg["id"] is { } sendId &&
                     (string?)msg["state"] is "sent" or "done" or "declined" or "cancelled" or "failed")
                     engine._sent.Release(sendId);
@@ -50,8 +113,16 @@ public sealed partial class PluginBridgeEngine
             {
                 var read = Task.Run(Console.ReadLine);
                 if (await Task.WhenAny(read, exit.Task) == exit.Task || await read is not { } line) break;
-                var cmd = JsonNode.Parse(line)!.AsObject();
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                if (JsonNode.Parse(line) is not JsonObject cmd) continue;
                 if ((string?)cmd["do"] == "quit") break;
+                if ((string?)cmd["do"] == "radio_yield")
+                {
+                    var yieldRadio = (bool?)cmd["on"] == true;
+                    engine._bluetooth?.SetYield(yieldRadio);
+                    engine._links?.SetYield(yieldRadio);
+                    if (!manifest.HasCapability(PluginCapabilities.RadioYield)) continue;
+                }
                 if ((string?)cmd["do"] == "send")
                 {
                     if (!engine.Allows(PluginPermissions.SendFiles)) return 2;

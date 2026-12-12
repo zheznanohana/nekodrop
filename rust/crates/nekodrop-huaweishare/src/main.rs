@@ -61,8 +61,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .collect();
     let opts = PluginLaunchOptions::parse(&raw_args);
-    let mut address = Ipv4Addr::UNSPECIFIED;
-    let mut prefix: u8 = 24;
+    let mut address = opts.address.parse().unwrap_or(Ipv4Addr::UNSPECIFIED);
+    let mut prefix = opts.prefix;
     let mut take_all = false;
     let mut extra = opts.extra_args.iter();
     while let Some(arg) = extra.next() {

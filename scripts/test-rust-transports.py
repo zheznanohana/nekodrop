@@ -24,10 +24,13 @@ HOST = ROOT / "app/NekoDrop.PluginHost/bin/Debug/net8.0-windows10.0.19041.0/win-
 FIXTURE = r"""
 use std::io::{self,BufRead};
 fn main() {
+    let mta = std::env::current_exe().unwrap().ends_with("nekodrop-mta.exe");
     for line in io::stdin().lock().lines().map_while(Result::ok) {
         let event = if line.contains("\"quit\"") {break}
         else if line.contains("\"crash\"") {std::process::exit(1)}
         else if line.contains("\"config\"") {r#"{"call":"notify","seq":7,"text":"fixture"}"#}
+        else if mta && line.contains("\"look\"") {r#"{"event":"peer","id":"mta:test"}"#}
+        else if mta && line.contains("\"send\"") && !line.contains("\"mta:test\"") {break}
         else if line.contains("\"look\"") {r#"{"event":"peer","id":"test","address":"private"}"#}
         else if line.contains("\"send_urls\"") {r#"{"event":"send","state":"sent","id":"tx"}"#}
         else if line.contains("\"send\"") {r#"{"event":"send","state":"sending","id":"tx"}"#}
@@ -178,6 +181,56 @@ def run(app, module):
         rpc("quit")
         assert proc.wait(timeout=6) == 0
         print("AppContainer plugin and shutdown passed")
+        if "--desktop" in sys.argv:
+            client = ROOT / "app/client/bin/Debug/net8.0-windows10.0.19041.0/win-x64"
+            shutil.copytree(client, app, dirs_exist_ok=True)
+            shutil.copy2(exe, app / "nekodrop-mta.exe")
+            data = app / "nekodrop"
+            settings = data / "settings.json"
+            err = app / "smoke-error.txt"
+            env = {**os.environ, "LOCALAPPDATA": str(app), "USERPROFILE": str(app)}
+
+            def run_desktop(mode):
+                if err.exists():
+                    err.unlink()
+                res = subprocess.run([app / "nekodrop.exe", "--rust-desktop-smoke", mode],
+                                     env=env, cwd=app, timeout=32)
+                assert res.returncode == 0, err.read_text() if err.exists() else res.returncode
+
+            # 1) Fresh install: empty LOCALAPPDATA.
+            if data.exists():
+                shutil.rmtree(data)
+            run_desktop("fresh")
+            assert json.loads(settings.read_bytes())["DeviceName"] == "全新安装PC"
+            assert json.loads((data / "history.json").read_bytes())[0]["Name"] == "首次记录.txt"
+
+            # 2) Legacy upgrade + reconnect + MTA routing + clean worker exit.
+            if (data / "history.json").exists():
+                (data / "history.json").unlink()
+            settings.write_text(json.dumps({
+                "Language": "fr", "Ask": False, "FutureField": "keep",
+                "SaveFolder": str(app / "旧默认目录"),
+                "CustomSaveFolder": str(app / "中文旧目录"),
+            }), encoding="utf-8")
+            run_desktop("upgrade")
+            doc = json.loads(settings.read_bytes())
+            assert doc["Accent"] == "smoke" and doc["Language"] == "zh" and doc["FutureField"] == "keep"
+            assert doc["AutoAcceptMode"] == "everyone"
+            assert "SaveFolder" not in doc and "CustomSaveFolder" not in doc
+            history = json.loads((data / "history.json").read_bytes())
+            assert history[0]["Name"] == "桌面测试.txt" and len(history) == 1
+
+            # Verify no lingering worker processes hold locks on the binaries after exit.
+            for name in ("nekodrop-cli.exe", "nekodrop-airdrop.exe", "nekodrop-mta.exe"):
+                target = app / name
+                if target.exists():
+                    target.unlink()
+
+            # 3) Missing CLI component: graceful offline fallback without crashing.
+            settings.write_text(json.dumps({"Language": "fr"}), encoding="utf-8")
+            run_desktop("missing-cli")
+            assert json.loads(settings.read_bytes())["Language"] == "en"
+            print("WPF fresh install, upgrade, reconnect, missing-CLI fallback and clean worker exit passed")
     finally:
         if proc.poll() is None:
             proc.stdin.close()

@@ -36,6 +36,7 @@ pub struct Launch {
     pub plugin: Option<Arc<PluginBridgeEngine>>,
     pub events: Bus,
     pub tasks: Tasks,
+    pub gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Launch {
@@ -382,6 +383,7 @@ async fn supervise(
     session: Arc<Session>,
     mut config: watch::Receiver<Option<Settings>>,
 ) {
+    let _exclusive = launch.gate.lock().await;
     if config.changed().await.is_err() {
         return;
     }

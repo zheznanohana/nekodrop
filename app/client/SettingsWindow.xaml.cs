@@ -661,7 +661,7 @@ public partial class SettingsWindow : Window
         var accent = ChosenAccent();
         var accentChanged = accent != s.Accent;
         s.Accent = accent;
-        s.Save();
+        var saved = await s.SaveAsync();
         if (trayChanged) A.RefreshTrayIcon();
         try { Shell.Register(s.StartWithWindows); } catch (Exception) { }
         // The radar's centre icon is drawn when the window opens: redraw it now (#205).
@@ -704,7 +704,8 @@ public partial class SettingsWindow : Window
         A.Window?.ShowMark();
         if (accentChanged) A.ApplyTheme();
         if (languageChanged) { A.ApplyLanguage(); Close(); return; }
-        SavedText.Text = hotkeyTaken ? L.F("set.hotkeyTaken", Hotkey.Show(_hotkeyKeys)) : "✓ " + L.T("set.saved");
+        SavedText.Text = !saved ? "✕ " + L.T("store.failed")
+            : hotkeyTaken ? L.F("set.hotkeyTaken", Hotkey.Show(_hotkeyKeys)) : "✓ " + L.T("set.saved");
         await Task.Delay(2000);
         SavedText.Text = "";
     }
@@ -849,28 +850,44 @@ public partial class SettingsWindow : Window
     {
         XiaomiShareOnBox.IsChecked = true;
         var name = NameBox.Text.Trim();
-        A.Xiaomi.Apply(new Settings
+        // This legacy QR format needs the Windows receiver. Fully retire the
+        // daemon listener before binding it, including during an unsaved preview.
+        RustProtocol? remote;
+        try
         {
-            DeviceName = name.Length > 0 ? name : A.Settings.DeviceName,
-            CustomSaveFolder = _customFolder,
-            XiaomiShareOn = true,
-        });
-        A.Model.XiaomiOn = true;
-        for (int i = 0; i < 40 && A.Xiaomi.Pairing is null; i++)
-            await Task.Delay(50);
-        if (A.Xiaomi.Pairing is null)
+            remote = await A.BeginXiaomiPreviewAsync();
+        }
+        catch (System.IO.IOException ex)
         {
+            App.EngineLog($"xiaomi: preview aborted: {ex.Message}");
+            XiaomiShareOnBox.IsChecked = A.Settings.XiaomiShareOn;
             WarningWindow.Show(this, L.T("mx.pairTitle"), L.T("mx.err.noLan"), L.T("mx.err.noLanBody"));
-            A.ApplyMta();
             return;
         }
         try
         {
+            A.Xiaomi.Apply(new Settings
+            {
+                DeviceName = name.Length > 0 ? name : A.Settings.DeviceName,
+                CustomSaveFolder = _customFolder,
+                XiaomiShareOn = true,
+            });
+            A.Model.XiaomiOn = true;
+            for (int i = 0; i < 40 && A.Xiaomi.Pairing is null; i++) await Task.Delay(50);
+            if (A.Xiaomi.Pairing is null)
+            {
+                WarningWindow.Show(this, L.T("mx.pairTitle"), L.T("mx.err.noLan"), L.T("mx.err.noLanBody"));
+                return;
+            }
             new XiaomiShareWindow(A.Xiaomi) { Owner = this }.ShowDialog();
         }
         finally
         {
-            // This preview started the receiver even before Save: restore what is stored.
+            if (remote is not null)
+            {
+                A.Xiaomi.Apply(new Settings { XiaomiShareOn = false });
+                remote.Release();
+            }
             A.ApplyMta();
         }
     }

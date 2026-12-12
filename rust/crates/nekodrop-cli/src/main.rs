@@ -383,7 +383,7 @@ async fn cmd_daemon(multiplex: bool) -> std::process::ExitCode {
             jobs.spawn_blocking(move || emit(state.handle_request(&req)));
             continue;
         }
-        if emit(state.handle_request(&req)).is_err() {
+        if emit(state.handle_ordered(&req).await).is_err() {
             return std::process::ExitCode::FAILURE;
         }
     }

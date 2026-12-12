@@ -136,7 +136,7 @@ public sealed class ProtocolHost : IDisposable
             if (spec.Resident) want = ready[spec.Name].Ready; // it switches itself off
             if (_live.TryGetValue(spec.Name, out var engine))
             {
-                engine.Apply(settings);
+                if (want || engine is not RustProtocol) engine.Apply(settings);
                 if (want) continue;
                 _live.Remove(spec.Name);
                 engine.Dispose();

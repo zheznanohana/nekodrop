@@ -36,6 +36,16 @@ impl DaemonState {
         self.runtime.subscribe()
     }
 
+    pub async fn handle_ordered(&self, req: &Value) -> Value {
+        let reply = self.handle_request(req);
+        if req["method"] == "protocol.stop" && reply["ok"] == true {
+            if let Some(name) = req["params"]["protocol"].as_str() {
+                self.runtime.wait_stopped(name).await;
+            }
+        }
+        reply
+    }
+
     pub async fn shutdown(self) {
         self.runtime.shutdown().await;
     }
@@ -56,11 +66,25 @@ impl DaemonState {
     fn dispatch(&self, method: &str, params: &Value) -> Result<Value, String> {
         match method {
             "ping" => Ok(json!({ "pong": true, "version": env!("CARGO_PKG_VERSION") })),
-            "plugin.reply" | "protocol.start" | "protocol.stop" | "protocol.look"
-            | "transfer.send" | "transfer.answer" | "transfer.cancel" => {
-                self.runtime.protocol(method, params)
-            }
+            "quickshare.proxy" | "quickshare.peer" | "plugin.reply" | "protocol.start"
+            | "protocol.yield" | "protocol.stop" | "protocol.look" | "transfer.send"
+            | "transfer.answer" | "transfer.cancel" => self.runtime.protocol(method, params),
             "runtime.status" => Ok(self.runtime.status()),
+            "desktop.load" => self.runtime.desktop_settings().map_err(|e| e.to_string()),
+            "desktop.save" => {
+                self.runtime
+                    .save_desktop(params)
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({"saved":true}))
+            }
+            "history.save" => {
+                let items: Vec<crate::history::TransferRecord> =
+                    serde_json::from_value(params["items"].clone()).map_err(|e| e.to_string())?;
+                self.runtime
+                    .save_history(&items)
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({"saved":true}))
+            }
             "settings.get" => {
                 serde_json::to_value(self.runtime.settings().map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())
@@ -240,5 +264,111 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "broken");
         let blocked = DaemonState::new(AppPaths::new(&path, dir.path()));
         assert_eq!(blocked.handle_request(&set)["ok"], false);
+    }
+
+    #[test]
+    fn desktop_settings_roundtrip_unknown_fields_optional_reset_and_corrupt_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("中文数据");
+        let make = || DaemonState::new(AppPaths::new(&data, dir.path()));
+        let d = make();
+        let path = data.join("settings.json");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(
+            &path,
+            json!({
+                "DeviceName": "旧设备",
+                "SaveFolder": "D:\\旧目录",
+                "CustomSaveFolder": "D:\\中文下载\\旧",
+                "PluginSettings": { "demo": { "k": "v" } },
+                "FutureUiFlag": { "nested": true }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let loaded = d.handle_request(&json!({"id": 1, "method": "desktop.load"}));
+        assert_eq!(loaded["ok"], true);
+        assert_eq!(loaded["result"]["FutureUiFlag"]["nested"], true);
+
+        // Save with CustomSaveFolder and PluginSettings omitted (reset to default) and Chinese folder.
+        let saved = d.handle_request(&json!({
+            "id": 2,
+            "method": "desktop.save",
+            "params": {
+                "settings": {
+                    "DeviceName": "测试电脑",
+                    "Language": "zh",
+                    "Ask": true,
+                    "AutoAcceptMode": "off"
+                },
+                "folder": "D:\\用户\\下载目录"
+            }
+        }));
+        assert_eq!(saved["ok"], true);
+
+        let reloaded = make().handle_request(&json!({"id": 3, "method": "desktop.load"}));
+        assert_eq!(reloaded["ok"], true);
+        assert_eq!(reloaded["result"]["DeviceName"], "测试电脑");
+        assert_eq!(reloaded["result"]["FutureUiFlag"]["nested"], true);
+        assert!(reloaded["result"].get("SaveFolder").is_none());
+        assert!(reloaded["result"].get("CustomSaveFolder").is_none());
+        assert!(reloaded["result"].get("PluginSettings").is_none());
+
+        // Corrupt settings must never be overwritten by desktop.load or desktop.save.
+        std::fs::write(&path, "{corrupt").unwrap();
+        assert_eq!(
+            d.handle_request(&json!({"id": 4, "method": "desktop.load"}))["ok"],
+            false
+        );
+        assert_eq!(
+            d.handle_request(&json!({
+                "id": 5,
+                "method": "desktop.save",
+                "params": { "settings": { "DeviceName": "不会覆盖" } }
+            }))["ok"],
+            false
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{corrupt");
+    }
+
+    #[test]
+    fn history_rpc_roundtrip_chinese_paths_and_corrupt_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("中文历史");
+        let make = || DaemonState::new(AppPaths::new(&data, dir.path()));
+        let d = make();
+        let items = json!([
+            {
+                "Id": "rec001",
+                "Direction": "received",
+                "Peer": "测试手机",
+                "Name": "文档.pdf",
+                "Paths": ["D:\\接收\\文档.pdf"],
+                "Url": "",
+                "Bytes": 12345,
+                "Status": "done",
+                "Error": "",
+                "LivePhoto": false,
+                "When": "2026-12-12T10:00:00Z"
+            }
+        ]);
+        let save = d.handle_request(&json!({
+            "id": 1,
+            "method": "history.save",
+            "params": { "items": items }
+        }));
+        assert_eq!(save["ok"], true);
+
+        let listed = make().handle_request(&json!({"id": 2, "method": "history.list"}));
+        assert_eq!(listed["ok"], true);
+        assert_eq!(listed["result"][0]["Id"], "rec001");
+        assert_eq!(listed["result"][0]["Paths"][0], "D:\\接收\\文档.pdf");
+
+        // Corrupt history returns empty list instead of crashing.
+        std::fs::write(data.join("history.json"), "not-json").unwrap();
+        let fallback = d.handle_request(&json!({"id": 3, "method": "history.list"}));
+        assert_eq!(fallback["ok"], true);
+        assert_eq!(fallback["result"], json!([]));
     }
 }

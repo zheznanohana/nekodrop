@@ -167,13 +167,18 @@ public sealed class Settings
     static string FilePath => Path.Combine(Folder, "settings.json");
     static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
 
-    public static Settings Load()
+    internal RustDesktop? Desktop { get; private set; }
+
+    public static Settings Load() => Load(null);
+
+    internal static Settings Load(RustDesktop? desktop)
     {
         try
         {
-            if (File.Exists(FilePath))
+            if (desktop is not null || File.Exists(FilePath))
             {
-                var loaded = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath), Options) ?? new();
+                var loaded = JsonSerializer.Deserialize<Settings>(desktop?.Document.ToJsonString() ?? File.ReadAllText(FilePath), Options) ?? new();
+                loaded.Desktop = desktop;
                 // Migrate legacy Ask == false to AutoAcceptMode == "everyone".
                 if (!loaded.Ask && loaded.AutoAcceptMode == "off") loaded.AutoAcceptMode = "everyone";
                 loaded.Ask = loaded.AutoAcceptMode != "everyone";
@@ -183,7 +188,7 @@ public sealed class Settings
             }
         }
         catch (Exception) { }
-        var fresh = new Settings();
+        var fresh = new Settings { Desktop = desktop };
         Modules.Apply(fresh);
         return fresh;
     }
@@ -196,6 +201,27 @@ public sealed class Settings
     public void Save()
     {
         if (ReadOnly) return;
+        if (Desktop is { } desktop) { _ = desktop.Save(this); return; }
+        SaveLocal();
+    }
+
+    internal Task<bool> SaveAsync()
+    {
+        if (ReadOnly) return Task.FromResult(true);
+        if (Desktop is { } desktop) return desktop.Save(this);
+        try
+        {
+            SaveLocal();
+            return Task.FromResult(true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return Task.FromResult(false);
+        }
+    }
+
+    void SaveLocal()
+    {
         var json = JsonSerializer.Serialize(this, Options);
         lock (SaveLock)
         {
