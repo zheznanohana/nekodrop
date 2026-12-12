@@ -30,6 +30,10 @@ impl NekoDropPlugin for Plugin {
         if let Some(on) = v["takeAll"].as_bool() {
             self.config.take_all = on;
         }
+        if let (Some(port), Some(token)) = (v["btProxyPort"].as_u64(), v["btProxyToken"].as_str()) {
+            self.config.bt_proxy_port = u16::try_from(port).unwrap_or_default();
+            self.config.bt_proxy_token = token.to_owned();
+        }
         self.engine.configure(self.config.clone());
     }
 
@@ -65,7 +69,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .collect();
     let opts = PluginLaunchOptions::parse(&raw_args);
-    let mut address = String::new();
+    let mut address = opts.address.clone();
     let mut port = DEFAULT_PORT;
     let mut bt_proxy_port: u16 = 0;
     let mut take_all = false;
@@ -136,6 +140,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok::<_, io::Error>(())
     });
     let server = tokio::spawn(engine.clone().serve(listener));
+    let bluetooth = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let rx_port = bluetooth.local_addr()?.port();
+    let bt_server = tokio::spawn(engine.clone().serve_bluetooth(bluetooth));
 
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     std::thread::spawn(move || {
@@ -164,11 +171,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 _ => {
                     let _ = dispatch_message(&mut plugin, &ctx, &val);
+                    if val["do"] == "config" && val["values"]["btProxyPort"].is_number() {
+                        ctx.send_json(&serde_json::json!({"event":"bt_ready","port":rx_port}))?;
+                    }
                 }
             }
         }
     }
 
+    bt_server.abort();
     server.abort();
     for j in plugin.jobs {
         j.abort();

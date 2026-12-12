@@ -5,8 +5,8 @@
 //! keys from newer builds are ignored, and missing keys fall back to
 //! `Settings::default`.
 
+use crate::persistence::SettingsRepository;
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -33,6 +33,7 @@ pub struct Settings {
     pub auto_accept_mode: String,
     /// Media format negotiated with senders: "compatible" or "original".
     pub media_format: String,
+    pub preserve_timestamps: bool,
     pub auto_convert_heic: bool,
     pub auto_copy_received_text: bool,
     /// Senders accepted without asking.
@@ -73,6 +74,7 @@ impl Default for Settings {
             ask: true,
             auto_accept_mode: "off".to_string(),
             media_format: "compatible".to_string(),
+            preserve_timestamps: false,
             auto_convert_heic: true,
             auto_copy_received_text: false,
             always_accept: Vec::new(),
@@ -105,32 +107,19 @@ impl Settings {
     /// or unreadable/corrupt. Legacy `Ask == false` is migrated to
     /// `AutoAcceptMode == "everyone"`, as the C# implementation does.
     pub fn load(path: &Path) -> Self {
-        let Ok(text) = fs::read_to_string(path) else {
-            return Self::default();
-        };
-        let Ok(mut settings) = serde_json::from_str::<Self>(&text) else {
-            return Self::default();
-        };
-        settings.apply_legacy_rules();
-        settings
+        SettingsRepository(path.to_owned())
+            .load()
+            .unwrap_or_default()
     }
 
-    /// Writes settings to `path` atomically: the JSON is written to
-    /// `<path>.tmp` and then renamed over the destination.
+    /// Writes settings atomically via a temporary file in the same directory.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
-        }
-        let tmp = with_tmp_suffix(path);
-        fs::write(&tmp, json)?;
-        atomic_replace(&tmp, path)
+        let mut normalized = self.clone();
+        normalized.apply_legacy_rules();
+        SettingsRepository(path.to_owned()).update(&serde_json::to_value(normalized)?)
     }
 
-    fn apply_legacy_rules(&mut self) {
+    pub(crate) fn apply_legacy_rules(&mut self) {
         if !self.ask && self.auto_accept_mode == "off" {
             self.auto_accept_mode = "everyone".to_string();
         }
@@ -159,33 +148,10 @@ fn default_save_folder() -> String {
         .unwrap_or_default()
 }
 
-fn with_tmp_suffix(path: &Path) -> PathBuf {
-    let mut raw = path.as_os_str().to_os_string();
-    raw.push(".tmp");
-    PathBuf::from(raw)
-}
-
-/// Replaces `destination` with `tmp`, falling back to remove-then-rename on
-/// platforms where renaming over an existing file is refused.
-fn atomic_replace(tmp: &Path, destination: &Path) -> io::Result<()> {
-    if fs::rename(tmp, destination).is_ok() {
-        return Ok(());
-    }
-    if destination.exists() {
-        fs::remove_file(destination)?;
-    }
-    match fs::rename(tmp, destination) {
-        Ok(()) => Ok(()),
-        Err(err) => {
-            let _ = fs::remove_file(tmp);
-            Err(err)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn test_dir(name: &str) -> PathBuf {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -329,7 +295,7 @@ mod tests {
         original.plugins_off = vec!["plugin.one".to_string()];
 
         original.save(&path).unwrap();
-        assert!(!with_tmp_suffix(&path).exists(), "temporary file is cleaned up");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
 
         let raw = fs::read_to_string(&path).unwrap();
         assert!(raw.contains("\"DeviceName\""));

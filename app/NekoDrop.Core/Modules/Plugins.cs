@@ -406,7 +406,7 @@ public sealed record PluginManifest(
 }
 
 /// <summary>A third-party share protocol: the plugin's worker on the bridge protocol.</summary>
-public sealed class PluginBridgeEngine : BridgeEngine
+public sealed partial class PluginBridgeEngine : BridgeEngine
 {
     /// <summary>Ids from plugin workers get these prefixes in nekodrop, so they never pass for AirDrop's (or each other's).</summary>
     public const string PeerPrefix = "plugin:";
@@ -668,7 +668,7 @@ public sealed class PluginBridgeEngine : BridgeEngine
         var reply = new JsonObject { ["do"] = "reply", ["seq"] = seq, ["ok"] = ok };
         if (!ok && error is not null) reply["error"] = error;
         if (ok && text is not null) reply["text"] = text;
-        Post(reply);
+        if (!_desktopReplies.Remove(seq, out var send)) Post(reply); else send(reply);
     }
 
     /// <summary>
@@ -682,7 +682,7 @@ public sealed class PluginBridgeEngine : BridgeEngine
         if (button is null) { Reply(seq, false, "closed"); return; }
         var reply = new JsonObject { ["do"] = "reply", ["seq"] = seq, ["ok"] = true, ["button"] = button };
         if (text is not null) reply["text"] = text;
-        Post(reply);
+        if (!_desktopReplies.Remove(seq, out var send)) Post(reply); else send(reply);
     }
 
     /// <summary>The dialog went with its module, not because the user closed it.</summary>

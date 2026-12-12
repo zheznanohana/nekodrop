@@ -37,10 +37,10 @@ async fn main() -> std::process::ExitCode {
             let preview = args.iter().any(|a| a == "--preview");
             cmd_update_parse(Path::new(file), cur, preview)
         }
-        Some("daemon") => cmd_daemon(),
+        Some("daemon") => cmd_daemon(args.get(1).is_some_and(|a| a == "--events")).await,
         Some("selftest") => cmd_selftest(),
         _ => {
-            println!("Usage: nekodrop-cli <status | verify-manifests [repo-root] | plugins <dir> | sandbox-info <module-id> | store-verify <index.json> <index.json.sig> | update-parse <releases.json> <current-ver> [--preview] | daemon | selftest>");
+            println!("Usage: nekodrop-cli <status | verify-manifests [repo-root] | plugins <dir> | sandbox-info <module-id> | store-verify <index.json> <index.json.sig> | update-parse <releases.json> <current-ver> [--preview] | daemon [--events] | selftest>");
             std::process::ExitCode::SUCCESS
         }
     }
@@ -323,33 +323,88 @@ fn cmd_update_parse(releases_path: &Path, current: &str, preview: bool) -> std::
     }
 }
 
-fn cmd_daemon() -> std::process::ExitCode {
+// Legacy clients expect one reply per line in input order. The bridge opts
+// into multiplexing with --events and correlates responses by id.
+async fn cmd_daemon(multiplex: bool) -> std::process::ExitCode {
+    use serde_json::{json, Value};
     use std::io::{self, BufRead, Write};
-    let mut state = nekodrop_core::daemon::DaemonState::default();
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut out = io::BufWriter::new(stdout.lock());
-    for line in stdin.lock().lines().map_while(Result::ok) {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+    use std::sync::Arc;
+
+    fn emit(frame: Value) -> io::Result<()> {
+        let mut out = io::stdout().lock();
+        writeln!(out, "{frame}")?;
+        out.flush()
+    }
+
+    let state = match nekodrop_core::daemon::DaemonState::open() {
+        Ok(state) => Arc::new(state),
+        Err(err) => {
+            eprintln!("Cannot initialize daemon paths: {err}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let event_writer = multiplex.then(|| {
+        let mut events = state.subscribe();
+        tokio::spawn(async move {
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                match events.recv().await {
+                    Ok(frame) => emit(frame)?,
+                    Err(RecvError::Lagged(_)) => emit(json!({"event":"runtime.resync","data":{}}))?,
+                    Err(RecvError::Closed) => return Ok::<(), io::Error>(()),
+                }
+            }
+        })
+    });
+    let mut jobs = tokio::task::JoinSet::new();
+    let mut quit = None;
+    for line in io::stdin().lock().lines().map_while(Result::ok) {
+        if line.trim().is_empty() {
             continue;
         }
-        let Ok(req) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        let Ok(req) = serde_json::from_str::<Value>(&line) else {
+            if emit(json!({"id":null,"ok":false,"error":"invalid JSON"})).is_err() {
+                break;
+            }
             continue;
         };
-        if req.get("method").and_then(serde_json::Value::as_str) == Some("quit") {
-            let _ = writeln!(
-                out,
-                "{}",
-                serde_json::json!({"id": req.get("id").cloned().unwrap_or(serde_json::Value::Null), "ok": true, "result": {"bye": true}})
-            );
-            let _ = out.flush();
+        let method = req["method"].as_str().unwrap_or_default();
+        if method == "quit" {
+            quit = Some(req["id"].clone());
             break;
         }
-        let resp = state.handle_request(&req);
-        if writeln!(out, "{resp}").is_err() || out.flush().is_err() {
-            break;
+        // Only independent read-only work can pass earlier commands.
+        // Settings reads and writes stay on the ordered input lane.
+        if multiplex && matches!(method, "plugins.list" | "store.verify" | "updater.parse") {
+            if jobs.len() >= 4 && !matches!(jobs.join_next().await, Some(Ok(Ok(())))) {
+                return std::process::ExitCode::FAILURE;
+            }
+            let state = state.clone();
+            jobs.spawn_blocking(move || emit(state.handle_request(&req)));
+            continue;
         }
+        if emit(state.handle_ordered(&req).await).is_err() {
+            return std::process::ExitCode::FAILURE;
+        }
+    }
+    while let Some(result) = jobs.join_next().await {
+        if !matches!(result, Ok(Ok(()))) {
+            return std::process::ExitCode::FAILURE;
+        }
+    }
+    // No worker retains the runtime after the join loop. Close producers
+    // before waiting for the event stream to drain and acknowledging quit.
+    let Some(state) = Arc::into_inner(state) else {
+        return std::process::ExitCode::FAILURE;
+    };
+    state.shutdown().await;
+    if let Some(writer) = event_writer {
+        if !matches!(writer.await, Ok(Ok(()))) {
+            return std::process::ExitCode::FAILURE;
+        }
+    }
+    if let Some(id) = quit {
+        let _ = emit(json!({"id":id,"ok":true,"result":{"bye":true}}));
     }
     std::process::ExitCode::SUCCESS
 }

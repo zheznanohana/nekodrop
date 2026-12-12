@@ -19,7 +19,7 @@ use tokio::sync::{broadcast, mpsc};
 pub struct BridgeWorker {
     child: Child,
     stdin: ChildStdin,
-    pub events: mpsc::UnboundedReceiver<Value>,
+    pub events: mpsc::Receiver<Value>,
 }
 
 impl BridgeWorker {
@@ -56,7 +56,7 @@ impl BridgeWorker {
             .take()
             .ok_or_else(|| io::Error::other("child stdout unavailable"))?;
 
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(128);
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             let mut line = String::new();
@@ -65,7 +65,7 @@ impl BridgeWorker {
                     break;
                 }
                 if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
-                    if tx.send(val).is_err() {
+                    if tx.send(val).await.is_err() {
                         break;
                     }
                 }
@@ -88,8 +88,13 @@ impl BridgeWorker {
     }
 
     pub async fn stop(&mut self) {
-        let _ = self.send_json(&serde_json::json!({"do": "quit"})).await;
-        let _ = self.child.kill().await;
+        let graceful = async {
+            let _ = self.send_json(&serde_json::json!({"do": "quit"})).await;
+            self.child.wait().await
+        };
+        if !matches!(tokio::time::timeout(std::time::Duration::from_secs(2), graceful).await, Ok(Ok(_))) {
+            let _ = self.child.kill().await;
+        }
     }
 }
 

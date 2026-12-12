@@ -218,6 +218,22 @@ impl Engine {
         }
     }
 
+    /// Accept the authenticated loopback handoff from QuickShareBluetooth.
+    pub async fn serve_bluetooth(self: Arc<Self>, listener: TcpListener) {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let engine = self.clone();
+            tokio::spawn(async move {
+                let token = engine.state.lock().unwrap_or_else(|e| e.into_inner()).config.bt_proxy_token.clone();
+                if let Ok(true) = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    bt_proxy::accepts(&mut stream, &token),
+                ).await {
+                    engine.handle_incoming(stream).await;
+                }
+            });
+        }
+    }
+
     async fn handle_incoming(self: Arc<Self>, mut stream: TcpStream) {
         let session_id = Uuid::new_v4().simple().to_string();
         let req_id = format!("qr:{session_id}");

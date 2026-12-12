@@ -81,6 +81,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut cfg = Config::new(name, folder);
     cfg.take_all = take_all;
+    if !opts.address.is_empty() { cfg.host = opts.address; }
 
     let listener = Engine::bind_listener(IpAddr::V4(Ipv4Addr::UNSPECIFIED), None).await?;
     let (engine, mut events) = Engine::new(cfg.clone(), listener.local_addr()?.port());

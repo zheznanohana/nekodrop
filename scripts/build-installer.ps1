@@ -4,8 +4,9 @@
 #             nekodrop-radio-rtw89.exe (RTL8922AE) + Realtek firmware,
 #             nekodrop-radio-mt.exe (MT7902) + nekodrop-radio-mtk.exe (MT7922/MT7921) + MediaTek firmware
 #   awdl\     awdld.exe (winawdl's AWDL daemon, OWL) + wintun.dll
-#   python\   the Python embeddable distribution (Quick Share, Huawei Share, plugins)
-#   nekodrop-airdrop.exe  the AirDrop engine (rust\crates\nekodrop-airdrop)
+#   python\   the Python embeddable distribution (third-party Python plugins only)
+#   nekodrop-airdrop.exe, nekodrop-localsend.exe, nekodrop-mta.exe, nekodrop-quickshare.exe,
+#   nekodrop-huaweishare.exe, nekodrop-xiaomi.exe  native Rust protocol workers
 #   driver\   the register-proxy UMDF driver package (signed on the target PC)
 #   nekodrop.exe (client), NekoDropService.exe (service), install/uninstall scripts
 # -Offline skips the downloads (Python embeddable, TAP-Windows) and uses what
@@ -150,6 +151,10 @@ if ($conflicts.Count -gt 0) {
 Copy-Item "$pubSvc\*" $stage -Recurse -Force
 Copy-Item "$pubCli\*" $stage -Recurse -Force
 
+dotnet publish "$repo\app\NekoDrop.PluginHost\NekoDrop.PluginHost.csproj" -c Release -o "$repo\build\publish-plugin-host" --nologo -v q @publishArgs
+if ($LASTEXITCODE -ne 0) { throw 'Sandbox relay publish failed' }
+Copy-Item "$repo\build\publish-plugin-host\nekodrop-plugin-host.*" $stage -Force
+
 'rust backend (nekodrop-airdrop, nekodrop-flclash-link, nekodrop-cli, nekodrop-service-rs)'
 $cargo = (Get-Command cargo -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
 if (-not $cargo -and (Test-Path "$env:USERPROFILE\.cargo\bin\cargo.exe")) { $cargo = "$env:USERPROFILE\.cargo\bin\cargo.exe" }
@@ -163,6 +168,11 @@ Copy-Item "$repo\rust\target\release\nekodrop-airdrop.exe" "$stage\nekodrop-aird
 Copy-Item "$repo\rust\target\release\nekodrop-flclash-link.exe" "$stage\nekodrop-flclash-link.exe" -Force
 Copy-Item "$repo\rust\target\release\nekodrop-cli.exe" "$stage\nekodrop-cli.exe" -Force
 Copy-Item "$repo\rust\target\release\nekodrop-service.exe" "$stage\nekodrop-service-rs.exe" -Force
+foreach ($protocol in 'localsend', 'mta', 'quickshare', 'huaweishare', 'xiaomi') {
+  Copy-Item "$repo\rust\target\release\nekodrop-$protocol.exe" $stage -Force
+  & "$stage\nekodrop-$protocol.exe" --selftest
+  if ($LASTEXITCODE -ne 0) { throw "Rust nekodrop-$protocol self-test failed" }
+}
 # The AirDrop engine's identity (Windows CNG) and TLS handshake, offline.
 & "$stage\nekodrop-airdrop.exe" --selftest
 if ($LASTEXITCODE -ne 0) { throw 'Rust nekodrop-airdrop self-test failed' }
@@ -216,15 +226,12 @@ if (-not $Offline) {
 }
 if (Test-Path $py) {
   Expand-Archive $py "$stage\python" -Force
-  # Drop unused embeddable extensions/files unreachable from Quick Share,
-  # Huawei Share and their bundled dependencies (~2.36 MB).
+  # Drop unused embeddable extensions/files unreachable from third-party Python plugins (~2.36 MB).
   foreach ($unused in 'sqlite3.dll', '_sqlite3.pyd', 'python.cat', 'pythonw.exe',
                       '_zoneinfo.pyd', '_msi.pyd', 'winsound.pyd') {
     Remove-Item (Join-Path "$stage\python" $unused) -Force -ErrorAction SilentlyContinue
   }
-  & "$PSScriptRoot\stage-quickshare.ps1" -Stage $stage -Downloads $downloads -Offline:$Offline
-  & "$PSScriptRoot\stage-huawei.ps1" -Stage $stage -Downloads $downloads -Offline:$Offline
-} else { '  (no Python embeddable: the client falls back to a Python on PATH)' }
+} else { '  (no Python embeddable: third-party Python plugins require a Python runtime)' }
 if (Test-Path $tap) {
   $sig = Get-AuthenticodeSignature $tap
   if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'OpenVPN') {

@@ -157,6 +157,12 @@ public sealed partial class App
         if (_moduleDialogs.Remove(engine, out var window)) window.Close();
     }
 
+    void SaveHistory()
+    {
+        if (_desktop is not null) _desktop.SaveHistory(Model.History);
+        else TransferHistory.Save(Model.History);
+    }
+
     public void AddHistory(TransferRecord record) => AddHistoryBatch([record]);
 
     void AddHistoryBatch(IEnumerable<TransferRecord> records)
@@ -164,19 +170,19 @@ public sealed partial class App
         foreach (var record in records.Reverse()) Model.History.Insert(0, record);
         while (Model.History.Count > TransferHistory.MaxEntries)
             Model.History.RemoveAt(Model.History.Count - 1);
-        TransferHistory.Save(Model.History);
+        SaveHistory();
     }
 
     public void RemoveHistory(TransferRecord record)
     {
         if (Model.History.Remove(record))
-            TransferHistory.Save(Model.History);
+            SaveHistory();
     }
 
     public void ClearHistory()
     {
         Model.History.Clear();
-        TransferHistory.Save(Model.History);
+        SaveHistory();
     }
 
     public void Answer(string id, bool accept)

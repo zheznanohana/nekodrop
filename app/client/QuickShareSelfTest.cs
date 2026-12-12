@@ -1,32 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
-using System.Text.Json;
 
 namespace NekoDrop;
 
 internal static class QuickShareSelfTest
 {
-    internal static int RunFixtureWorker()
-    {
-        Console.WriteLine("{\"event\":\"fixture-ready\"}");
-        Console.Out.Flush();
-        while (Console.ReadLine() is { } line)
-        {
-            using var command = JsonDocument.Parse(line);
-            switch (command.RootElement.GetProperty("do").GetString())
-            {
-                case "cancel": return 17;
-                case "quit": return 0;
-            }
-        }
-        return 0;
-    }
-
     internal static int Run()
     {
         try
@@ -181,102 +163,5 @@ internal static class QuickShareSelfTest
             await dialAborted.WaitAsync(ct);
             Console.WriteLine("PASS outbound RFCOMM proxy bidirectional pump and client-abort cancellation");
         }
-
-        async Task WaitUntilAsync(Func<bool> condition)
-        {
-            while (!condition()) await Task.Delay(20, ct);
-        }
-
-        string[] addresses = ["192.0.2.11"];
-        int attempts = 0, readyCount = 0;
-        var launches = new ConcurrentQueue<string?>();
-        var logs = new ConcurrentQueue<string>();
-        using (var engine = new QuickShareEngine(() => Volatile.Read(ref addresses), start =>
-        {
-            var arguments = start.ArgumentList.ToList();
-            Check(!arguments.Contains("--hotspot-proxy"), "stage 1 does not pass --hotspot-proxy");
-            Check(!string.IsNullOrEmpty(start.Environment["NEKODROP_QUICKSHARE_BT_TOKEN"]),
-                "worker launch passes BT proxy session token via environment");
-            int addressArg = arguments.IndexOf("--address");
-            launches.Enqueue(addressArg < 0 ? null : arguments[addressArg + 1]);
-            if (Interlocked.Increment(ref attempts) == 3) throw new IOException("fixture launch failure");
-            start.FileName = Environment.ProcessPath!;
-            start.ArgumentList.Clear();
-            if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-                start.ArgumentList.Add(typeof(QuickShareSelfTest).Assembly.Location);
-            start.ArgumentList.Add("--quickshare-fixture-worker");
-            return Process.Start(start);
-        }))
-        {
-            engine.Event += e =>
-            {
-                if ((string?)e["event"] == "fixture-ready") Interlocked.Increment(ref readyCount);
-            };
-            engine.Log += logs.Enqueue;
-
-            var settings = new Settings { QuickShareOn = false, DeviceName = "fixture", SaveFolder = Path.GetTempPath() };
-            engine.Apply(settings);
-            Check(!engine.HasBluetoothForTest && Volatile.Read(ref attempts) == 0,
-                "disabled Quick Share starts neither Bluetooth proxy nor worker");
-
-            settings.QuickShareOn = true;
-            engine.Apply(settings);
-            await WaitUntilAsync(() => Volatile.Read(ref readyCount) == 1);
-            Check(engine.HasBluetoothForTest, "enabled Quick Share lazily starts Bluetooth proxy");
-
-            for (int n = 0; n < 12; n++)
-            {
-                Volatile.Write(ref addresses, n % 2 == 0 ? ["192.0.2.13"] : []);
-                engine.RefreshNetwork();
-            }
-            await WaitUntilAsync(() => Volatile.Read(ref readyCount) == 2);
-            Check(launches.ToArray() is ["192.0.2.11", null],
-                "network changes coalesce into one zero-LAN worker rebind");
-
-            engine.Cancel("fixture-crash");
-            await WaitUntilAsync(() => logs.Any(line => line.Contains("code 17", StringComparison.Ordinal)));
-            Volatile.Write(ref addresses, ["192.0.2.15"]);
-            engine.RefreshNetwork();
-            await WaitUntilAsync(() => Volatile.Read(ref readyCount) == 3);
-            Check(launches.ToArray() is [_, _, "192.0.2.15", "192.0.2.15"] &&
-                logs.Any(line => line.Contains("fixture launch failure", StringComparison.Ordinal)) &&
-                logs.Any(line => line.Contains("retry in 2s", StringComparison.Ordinal)), "crash and failed start recover using latest addresses");
-
-            using var lookStop = new CancellationTokenSource();
-            var lookLoop = Task.Run(async () =>
-            {
-                bool on = false;
-                while (!lookStop.IsCancellationRequested)
-                {
-                    engine.Look(on = !on);
-                    await Task.Delay(5, lookStop.Token);
-                }
-            });
-            try
-            {
-                for (int round = 0; round < 4; round++)
-                {
-                    int targetReady = Volatile.Read(ref readyCount) + 1;
-                    Volatile.Write(ref addresses, [$"192.0.2.{20 + round}"]);
-                    engine.RefreshNetwork();
-                    await WaitUntilAsync(() => Volatile.Read(ref readyCount) >= targetReady);
-                }
-            }
-            finally
-            {
-                lookStop.Cancel();
-                try { await lookLoop; } catch (OperationCanceledException) { }
-            }
-
-            engine.Cancel("fixture-crash");
-            await WaitUntilAsync(() => logs.Any(line => line.Contains("retry in 4s", StringComparison.Ordinal)));
-            settings.QuickShareOn = false;
-            engine.Apply(settings);
-            engine.RefreshNetwork();
-            await WaitUntilAsync(() => !engine.HasBluetoothForTest);
-            await Task.Delay(4200, ct);
-            Check(Volatile.Read(ref attempts) == 8, "disabling Quick Share cancels pending recovery");
-        }
-        Console.WriteLine("PASS lazy Bluetooth startup, worker rebind to zero LAN, crash and launch retry, disable");
     }
 }

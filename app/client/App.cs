@@ -17,6 +17,9 @@ public sealed partial class App : Application
     [STAThread]
     public static int Main(string[] args)
     {
+#if DEBUG
+        if (args is ["--rust-desktop-smoke"] or ["--rust-desktop-smoke", _]) return RunDesktopSmoke(args.Length > 1 ? args[1] : "upgrade");
+#endif
         if (SelfTests.TryRun(args) is { } exitCode) return exitCode;
         // Started by the plugin store to replace this copy: wait for it to quit first.
         int after = Array.IndexOf(args, "--after");
@@ -55,7 +58,9 @@ public sealed partial class App : Application
             EngineLog($"ui: could not hand {DescribeArgs(args)} to the running nekodrop: {why?.GetType().Name}: {why?.Message}");
             return 0;
         }
-        var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        var offline = args.Any(a => a is "--snapshot" or "--panel-selftest" or "--update-selftest");
+        using var desktop = offline ? null : RustDesktop.Open(EngineLog);
+        var app = new App(desktop) { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app._pipeName = pipeName;
         app._startArgs = args;
         return app.Run();
@@ -74,7 +79,7 @@ public sealed partial class App : Application
     string[] _startArgs = [];
     public static App Instance => (App)Current;
     public AppModel Model { get; } = new();
-    public Settings Settings { get; } = Settings.Load();
+    public Settings Settings { get; }
     public ServiceLink Service { get; } = new();
     QuickModeSelection? _quickModes;
     internal QuickModeSelection QuickModes => _quickModes ??= new(Service.SetModeAsync, Service.RequestStatus);
@@ -84,7 +89,7 @@ public sealed partial class App : Application
     /// and Huawei Share (created when switched on), and from start-up on also Xiaomi
     /// Share (Lyra and the QR receiver) and each installed third-party module.
     /// </summary>
-    public ProtocolHost Protocols { get; } = new(ProtocolCatalog.Create());
+    public ProtocolHost Protocols { get; }
     /// <summary>The Xiaomi engines live the whole run (the pairing window uses the QR receiver); the host routes to them.</summary>
     public XiaomiShareEngine Xiaomi { get; } = new();
     public XiaomiLyraShareEngine XiaomiLyra { get; } = new();
@@ -110,6 +115,9 @@ public sealed partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+#if DEBUG
+        if (_startArgs.Length > 0 && _startArgs[0] == "--rust-desktop-smoke") { _ = DesktopSmokeAsync(_startArgs.Length > 1 ? _startArgs[1] : "upgrade"); return; }
+#endif
         L.Use(Settings.Language);
         var snap = Array.IndexOf(_startArgs, "--snapshot");
         if (snap >= 0 && snap + 1 < _startArgs.Length) { Settings.ReadOnly = true; Snapshot(_startArgs[snap + 1]); return; }
@@ -125,7 +133,8 @@ public sealed partial class App : Application
             EngineLog($"ui: unobserved task exception: {args.Exception.Flatten()}");
             args.SetObserved();
         };
-        foreach (var rec in TransferHistory.Load()) Model.History.Add(rec);
+        if (_desktop is not null) _ = _desktop.ListenAsync();
+        foreach (var rec in _desktop?.History ?? TransferHistory.Load()) Model.History.Add(rec);
         Shell.SetIdentity();
         Shell.Log = EngineLog;
         SmoothScroll.Register();
@@ -163,7 +172,7 @@ public sealed partial class App : Application
         });
         Engine.Event += (_, o) => { if (!ProgressTooSoon(o)) EngineLog(o.ToJsonString()); };
         Engine.Log += EngineLog;
-        Protocols.Event += (name, o) => Dispatcher.BeginInvoke(() => OnEngine(o));
+        Protocols.Event += (name, o) => DispatchEngine(o);
         Protocols.Event += (name, o) =>
         {
             var ev = (string?)o["event"];
@@ -187,11 +196,11 @@ public sealed partial class App : Application
         Plugins.Load();
         foreach (var module in Plugins.Engines) module.Ended += e => Dispatcher.BeginInvoke(() => CloseModuleDialog(e));
         // One routing for every protocol: the host also owns the Xiaomi engines and the modules.
-        Protocols.Add(new(XiaomiShareEngine.Protocol, s => s.XiaomiShareOn, XiaomiShareEngine.IsPeer, XiaomiShareEngine.IsRequest,
-            () => Readiness.Yes, () => Xiaomi, UntrustedNames: true, Resident: true));
+        Protocols.Add(DesktopSpec(new(XiaomiShareEngine.Protocol, s => s.XiaomiShareOn, XiaomiShareEngine.IsPeer, XiaomiShareEngine.IsRequest,
+            () => Readiness.Yes, () => Xiaomi, UntrustedNames: true, Resident: true)));
         Protocols.Add(new(XiaomiLyraShareEngine.ProtocolName, s => s.XiaomiShareOn, XiaomiLyraShareEngine.IsPeer, XiaomiLyraShareEngine.IsRequest,
             () => Readiness.Yes, () => XiaomiLyra, UntrustedNames: true, Resident: true));
-        foreach (var module in Plugins.Engines) Protocols.Add(module.Spec());
+        foreach (var module in Plugins.Engines) Protocols.Add(DesktopSpec(module.Spec(), module));
         System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += OnQuickShareNetworkChanged;
         Model.LocalSendOn = Settings.LocalSendOn;
         EngineLog(Protocols.DescribeReadiness());
@@ -400,11 +409,9 @@ public sealed partial class App : Application
 
     void OnQuickShareNetworkChanged(object? sender, EventArgs e)
     {
-        Protocols.Get<QuickShareEngine>()?.RefreshNetwork();
         Dispatcher.BeginInvoke(() =>
         {
             FollowClashTun();
-            Protocols.Get(HuaweiShareEngine.Protocol)?.Apply(Settings);
             Protocols.Get(XiaomiShareEngine.Protocol)?.Apply(Settings);
             RefreshModulesLater();
         });
@@ -475,6 +482,11 @@ public sealed partial class App : Application
             System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= OnQuickShareNetworkChanged;
             Protocols.Dispose();
             await UpdateEngine();
+            if (_desktop is not null)
+            {
+                try { await _desktop.FlushAsync().WaitAsync(TimeSpan.FromSeconds(8)); }
+                catch (TimeoutException) { EngineLog("ui: timed out waiting for Rust daemon flush on exit"); }
+            }
         }
         finally
         {

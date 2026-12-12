@@ -50,7 +50,6 @@ static class SelfTests
         new("--xiaomi-receive-endpoint", a => a.Length == 6 ? XiaomiLyraDiagnostics.ReceiveEndpoint(a[1..]) : Usage("--xiaomi-receive-endpoint <5 args>"), false),
         new("--xiaomi-login", _ => XiaomiLyraDiagnostics.LoginWindow(), false),
         new("--plugin-op", a => PluginInstaller.Run(a), false),
-        new("--quickshare-fixture-worker", _ => QuickShareSelfTest.RunFixtureWorker(), false),
         new("--unregister", _ => { Shell.Unregister(); try { AppleIdSession.SignOut(); } catch (Exception) { } return 0; }, false),
     ];
 

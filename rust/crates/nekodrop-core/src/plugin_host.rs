@@ -171,14 +171,13 @@ impl PluginBridgeEngine {
     }
 
     pub fn sends_urls(&self) -> bool {
-        self.manifest.api >= 3 && self.manifest.has_permission(permissions::SEND_URLS)
+        self.manifest.api >= 3 && self.allows(permissions::SEND_URLS)
     }
 
     pub fn attach_worker(&self, sink: Arc<dyn WorkerSink>, address: &str, prefix: u8) {
         *self.network.lock().unwrap() = (address.to_string(), prefix);
         *self.worker.lock().unwrap() = Some(sink);
-        if self.manifest.api >= 3
-            && self.manifest.has_capability(capabilities::RADIO_YIELD)
+        if (self.allows(permissions::BLUETOOTH) || (self.manifest.api >= 3 && self.manifest.has_capability(capabilities::RADIO_YIELD)))
             && *self.radio_yield.lock().unwrap()
         {
             self.post_command(&json!({"do": "radio_yield", "on": true}));
@@ -214,7 +213,7 @@ impl PluginBridgeEngine {
 
     pub fn set_radio_yield(&self, on: bool) {
         *self.radio_yield.lock().unwrap() = on;
-        if self.manifest.api >= 3 && self.manifest.has_capability(capabilities::RADIO_YIELD) {
+        if self.allows(permissions::BLUETOOTH) || (self.manifest.api >= 3 && self.manifest.has_capability(capabilities::RADIO_YIELD)) {
             self.post_command(&json!({"do": "radio_yield", "on": on}));
         }
     }
@@ -241,6 +240,7 @@ impl PluginBridgeEngine {
     }
 
     pub fn send_files(&self, id: &str, peer: &str, files: &[String]) -> bool {
+        if !self.allows(permissions::SEND_FILES) { return false; }
         self.post_command(&json!({
             "do": "send",
             "id": id,
@@ -333,12 +333,12 @@ impl PluginBridgeEngine {
             return IncomingDecision::Drop;
         }
         if (PEER_EVENTS.contains(&ev) || ev == "send")
-            && !self.manifest.has_permission(permissions::SEND_FILES)
-            && !self.manifest.has_permission(permissions::SEND_URLS)
+            && !self.allows(permissions::SEND_FILES)
+            && !self.allows(permissions::SEND_URLS)
         {
             return IncomingDecision::Drop;
         }
-        if REQUEST_EVENTS.contains(&ev) && !self.manifest.has_permission(permissions::RECEIVE_FILES)
+        if REQUEST_EVENTS.contains(&ev) && !self.allows(permissions::RECEIVE_FILES)
         {
             return IncomingDecision::Drop;
         }
