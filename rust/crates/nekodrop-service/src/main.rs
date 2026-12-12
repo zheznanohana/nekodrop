@@ -14,13 +14,23 @@ mod card_catalog;
 mod config;
 mod control_parser;
 mod control_pipe;
+mod icmp;
+mod known_networks;
 mod passive_wake_gate;
 mod process_runner;
 mod radio_backends;
 mod radio_plugin_host;
+mod station_dns;
+mod storage;
 mod supervisor;
 mod tap_mac;
+mod tap_net;
 mod wifi_selection;
+mod wlan;
+mod wlan_backup;
+mod wlan_ipv4;
+mod wlan_user_data;
+mod wlan_wake;
 
 use config::ServiceConfig;
 use control_pipe::ControlPipeServer;
@@ -41,6 +51,7 @@ fn default_config_path() -> PathBuf {
 
 fn main() -> std::process::ExitCode {
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(EnvFilter::from_default_env().add_directive("info".parse().unwrap()))
         .init();
 
@@ -65,11 +76,10 @@ fn main() -> std::process::ExitCode {
             cfg.allow_unsigned_local_radio_plugins,
             None,
         );
-        let sup = Supervisor::new(cfg, &plugins);
-        let replies = sup.handle_command(0, &serde_json::json!({"do": "cards"}));
-        if let Some(first) = replies.first() {
-            println!("{}", serde_json::to_string_pretty(first).unwrap_or_default());
-        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&Supervisor::dump(&plugins)).unwrap()
+        );
         return std::process::ExitCode::SUCCESS;
     }
 
@@ -92,7 +102,9 @@ fn main() -> std::process::ExitCode {
     #[cfg(windows)]
     {
         if let Err(e) = run_windows_service() {
-            tracing::error!("Windows Service dispatcher failed (use --console for interactive mode): {e}");
+            tracing::error!(
+                "Windows Service dispatcher failed (use --console for interactive mode): {e}"
+            );
             return std::process::ExitCode::FAILURE;
         }
         std::process::ExitCode::SUCCESS
@@ -124,8 +136,10 @@ async fn run_service_loop(
 
     let pipe = Arc::new(ControlPipeServer::new());
     let pipe_for_cb = pipe.clone();
+    let logs = pipe.clone();
     let sup = Arc::new(
         Supervisor::new(cfg, &plugins)
+            .with_log_callback(Arc::new(move |line| logs.broadcast_log(line)))
             .with_state_callback(Arc::new(move |snap| pipe_for_cb.broadcast_state(snap))),
     );
 
@@ -146,16 +160,38 @@ async fn run_service_loop(
 
     #[cfg(windows)]
     {
+        tokio::task::spawn_blocking({
+            let driver = sup.clone();
+            move || driver.boot()
+        })
+        .await
+        .map_err(std::io::Error::other)?;
+
         let sup_snap = sup.clone();
         let sup_cmd = sup.clone();
         let sup_disc = sup.clone();
-        pipe.run(
-            Arc::new(move || sup_snap.snapshot()),
-            Arc::new(move |cid, cmd| sup_cmd.handle_command(cid, cmd)),
-            Arc::new(move |cid| sup_disc.on_client_disconnect(cid)),
-            stop_rx,
-        )
-        .await
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let finish = done.clone();
+        let driver = sup.clone();
+        let mut stop = stop_rx.clone();
+        let worker = tokio::task::spawn_blocking(move || {
+            while !finish.load(std::sync::atomic::Ordering::Acquire) && !*stop.borrow_and_update() {
+                driver.tick(std::time::Instant::now());
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            driver.shutdown()
+        });
+        let result = pipe
+            .run(
+                Arc::new(move || sup_snap.snapshot()),
+                Arc::new(move |cid, cmd| sup_cmd.handle_command(cid, cmd)),
+                Arc::new(move |cid| sup_disc.on_client_disconnect(cid)),
+                stop_rx,
+            )
+            .await;
+        done.store(true, std::sync::atomic::Ordering::Release);
+        worker.await.map_err(std::io::Error::other)?;
+        result
     }
     #[cfg(not(windows))]
     {
@@ -179,19 +215,18 @@ fn run_windows_service() -> windows_service::Result<()> {
 
     fn my_service_main(_arguments: Vec<OsString>) {
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-        let status_handle = match service_control_handler::register(SERVICE_NAME, move |ev| {
-            match ev {
+        let status_handle =
+            match service_control_handler::register(SERVICE_NAME, move |ev| match ev {
                 ServiceControl::Stop | ServiceControl::Shutdown => {
                     let _ = stop_tx.send(true);
                     ServiceControlHandlerResult::NoError
                 }
                 ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
                 _ => ServiceControlHandlerResult::NotImplemented,
-            }
-        }) {
-            Ok(h) => h,
-            Err(_) => return,
-        };
+            }) {
+                Ok(h) => h,
+                Err(_) => return,
+            };
 
         let _ = status_handle.set_service_status(ServiceStatus {
             service_type: ServiceType::OWN_PROCESS,
@@ -222,13 +257,23 @@ fn run_windows_service() -> windows_service::Result<()> {
 }
 
 fn run_selftest() -> Result<String, String> {
+    wlan::selftest();
+    wlan_ipv4::selftest();
+    wlan_backup::selftest();
+    wlan_user_data::selftest();
+    wlan_wake::selftest();
+    station_dns::selftest();
+    tap_net::selftest();
+    known_networks::selftest();
+    icmp::selftest();
     let profiles = card_catalog::builtin_profiles();
     if profiles.len() != 35 {
         return Err(format!("expected 35 profiles, got {}", profiles.len()));
     }
     let ax210 = card_catalog::classify_instance_id(r"PCI\VEN_8086&DEV_2725&SUBSYS_00248086\4&1")
         .ok_or_else(|| "failed to classify AX210 profile".to_string())?;
-    let launch = radio_backends::build_radio_launch(&radio_backends::RadioStart::new(ax210.clone(), 149));
+    let launch =
+        radio_backends::build_radio_launch(&radio_backends::RadioStart::new(ax210.clone(), 149));
     if launch.exe_name != "nekodrop-radio.exe" {
         return Err(format!("unexpected AX210 radio exe: {}", launch.exe_name));
     }
@@ -237,7 +282,8 @@ fn run_selftest() -> Result<String, String> {
     if !gate.observe(now, false) {
         return Err("passive wake gate should trigger on first burst".into());
     }
-    let mac = process_runner::stable_awdl_mac_from_parts("selftest-guid", 0x1234_5678, 1_700_000_000);
+    let mac =
+        process_runner::stable_awdl_mac_from_parts("selftest-guid", 0x1234_5678, 1_700_000_000);
     if mac.len() != 17 || !mac.starts_with("02:") {
         return Err(format!("invalid stable AWDL MAC: {mac}"));
     }
@@ -246,17 +292,9 @@ fn run_selftest() -> Result<String, String> {
     if !wifi_selection::is_open("open") {
         return Err("wifi_selection::is_open(\"open\") returned false".into());
     }
-    let sup = Supervisor::new(ServiceConfig::default(), &RadioPluginHost::default());
-    sup.ingest_radio_line(r#"{"v":1,"event":"ready","channel":149}"#, now);
-    if sup.snapshot()["radio"] != "on" || sup.snapshot()["channel"] != 149 {
-        return Err("NPP-Radio v1 ready event did not update state".into());
-    }
-    sup.handle_command(1, &serde_json::json!({"do": "mode", "mode": "ondemand"}));
-    if sup.snapshot()["effectiveMode"] != "ondemand" {
-        return Err("mode transition failed".into());
-    }
+    supervisor::selftest();
     Ok(format!(
-        "nekodrop-service (rust) selftest passed ({} profiles, radio backends, PnP/MAC/Wi-Fi/wake/NPP-Radio v1 checks ok)",
+        "nekodrop-service (rust) selftest passed ({} profiles, radio backends, WLAN backup, DPAPI, IPv4, wake, TAP, DNS, ICMP, mock supervisor lifecycle and NPP-Radio v1 checks ok)",
         profiles.len()
     ))
 }

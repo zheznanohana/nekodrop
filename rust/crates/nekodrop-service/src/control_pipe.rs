@@ -152,10 +152,10 @@ impl ControlPipeServer {
                     line = q_writer.pop() => {
                         let mut bytes = line.into_bytes();
                         bytes.push(b'\n');
-                        if tokio::time::timeout(
+                        if !matches!(tokio::time::timeout(
                             std::time::Duration::from_secs(5),
                             wr.write_all(&bytes)
-                        ).await.is_err() {
+                        ).await,Ok(Ok(()))) {
                             break;
                         }
                     }
@@ -195,6 +195,7 @@ impl ControlPipeServer {
                         Ok(0) | Err(_) => break,
                         Ok(_) => {
                             if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
+                                if val["do"] == "client-open" { wants_logs.store(true,std::sync::atomic::Ordering::Relaxed); }
                                 if val.get("do").and_then(|v| v.as_str()) == Some(service_protocol::commands::LOGS) {
                                     let on = val.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
                                     wants_logs.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -233,7 +234,16 @@ fn create_secured_pipe(
 
     // Deny Network, Allow LocalSystem Full, Allow Interactive Read/Write (+ ReadControl)
     const SDDL: &str = "D:(D;;GA;;;NU)(A;;GA;;;SY)(A;;GRGWRCRC;;;IU)";
-    let wide: Vec<u16> = OsStr::new(SDDL)
+    let descriptor = SDDL;
+    // CI runs under a restricted, non-interactive token. Permit the creator
+    // and restricted token only for random test endpoints in the test binary.
+    #[cfg(test)]
+    let descriptor = if path.starts_with(r"\\.\pipe\nekodrop-rust-test-") {
+        "D:(D;;GA;;;NU)(A;;GA;;;SY)(A;;GRGWRC;;;IU)(A;;GA;;;OW)(A;;GA;;;RC)"
+    } else {
+        descriptor
+    };
+    let wide: Vec<u16> = OsStr::new(descriptor)
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
@@ -263,7 +273,8 @@ fn create_secured_pipe(
         .out_buffer_size(4096)
         .reject_remote_clients(true);
 
-    let result = unsafe { opts.create_with_security_attributes_raw(path, &mut sa as *mut _ as *mut _) };
+    let result =
+        unsafe { opts.create_with_security_attributes_raw(path, &mut sa as *mut _ as *mut _) };
     unsafe {
         LocalFree(sd);
     }
@@ -302,7 +313,9 @@ mod tests {
                         Arc::new(|| serde_json::json!({"event":"state","radio":"off"})),
                         Arc::new(|_, cmd| {
                             if cmd.get("do").and_then(|v| v.as_str()) == Some("status") {
-                                vec![serde_json::json!({"event":"state","radio":"on","channel":149})]
+                                vec![
+                                    serde_json::json!({"event":"state","radio":"on","channel":149}),
+                                ]
                             } else {
                                 vec![]
                             }
@@ -333,6 +346,35 @@ mod tests {
         reader.read_line(&mut second).await.unwrap();
         assert!(second.contains(r#""channel":149"#));
 
+        // A status response serves as a barrier for each subscription change.
+        for (cmd, on) in [
+            (r#"{"do":"client-open"}"#, true),
+            (r#"{"do":"logs","on":false}"#, false),
+            (r#"{"do":"logs","on":true}"#, true),
+        ] {
+            wr.write_all(format!("{cmd}\n{{\"do\":\"status\"}}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.contains("channel"));
+            srv.broadcast_log("test line");
+            line.clear();
+            let r = tokio::time::timeout(
+                std::time::Duration::from_millis(if on { 2000 } else { 100 }),
+                reader.read_line(&mut line),
+            )
+            .await;
+            if on {
+                r.unwrap().unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    serde_json::json!({"event":"log","line":"test line"})
+                );
+            } else {
+                assert!(r.is_err())
+            }
+        }
         let _ = stop_tx.send(true);
         let _ = srv_task.await;
     }

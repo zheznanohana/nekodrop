@@ -13,7 +13,7 @@ use crate::control_parser::{parse_radio_line, RadioControlEvent};
 use crate::passive_wake_gate::PassiveWakeGate;
 use crate::radio_backends;
 use crate::radio_plugin_host::RadioPluginHost;
-use nekodrop_contracts::service_protocol::{commands, events};
+use nekodrop_contracts::service_protocol::events;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -38,7 +38,408 @@ impl RadioState {
     }
 }
 
+use crate::{
+    card::{self, CardCandidate, CardInfo},
+    card_catalog::{manual_models, manual_profile},
+    known_networks::{now_ms, utc, KnownNetworks},
+    radio_backends::{chip_traits, ChipTraits, RadioLaunch, RadioStart},
+    tap_net::Adapter,
+    wifi_selection::{self as selection, ApKey, WifiAp},
+    wlan::{SavedProfile, WlanNetwork},
+};
+use std::collections::{HashMap, VecDeque};
+use uuid::Uuid;
+#[path = "supervisor_handback.rs"]
+mod handback;
+#[path = "supervisor_launch.rs"]
+mod launch;
+#[path = "supervisor_mock.rs"]
+mod mock;
+#[path = "supervisor_watchdog.rs"]
+mod watchdog;
+#[path = "supervisor_wifi.rs"]
+mod wifi;
+#[path = "supervisor_windows.rs"]
+mod windows;
+pub use mock::selftest;
+pub use windows::WindowsHardwareBackend;
+
+type Result<T> = std::result::Result<T, String>;
+type Callback = Arc<dyn Fn(&Value) + Send + Sync>;
+type Log = Arc<dyn Fn(&str) + Send + Sync>;
+pub enum Gateway {
+    Missing,
+    Silent(std::net::Ipv4Addr),
+    Alive(std::net::Ipv4Addr),
+}
+pub struct Native {
+    pub current: Option<WlanNetwork>,
+    pub saved: Vec<SavedProfile>,
+    pub mac: Option<String>,
+    pub radio: Option<bool>,
+}
+pub struct Output {
+    pub generation: u64,
+    pub radio: bool,
+    pub line: String,
+}
+/// Blocking operations run on the serialized supervisor worker, outside the state lock.
+pub trait HardwareBackend: Send + Sync {
+    fn initialize(&self) -> Result<()>;
+    fn background(&self, job: Box<dyn FnOnce() + Send>) -> Option<std::thread::JoinHandle<()>>;
+    fn bind_pending(&self, c: &CardInfo) -> bool;
+    fn still_off_bus(&self, c: &CardInfo) -> bool;
+    fn known(&self) -> KnownNetworks;
+    fn persist(&self, c: &ServiceConfig);
+    fn find(&self, instance: Option<&str>) -> Option<CardInfo>;
+    fn candidates(&self) -> Vec<CardCandidate>;
+    fn manual(&self, hw: &str, model: &str);
+    fn native(&self, c: &CardInfo) -> Native;
+    fn wired(&self) -> bool;
+    fn backup(&self, c: &CardInfo) -> Result<()>;
+    fn bind_proxy(&self, c: &CardInfo) -> Result<()>;
+    fn bind_vendor(&self, c: &CardInfo, inf: &str) -> Result<()>;
+    fn restart(&self, c: &CardInfo) -> bool;
+    fn restore(
+        &self,
+        c: &CardInfo,
+        preferred: &str,
+        radio: Option<bool>,
+        reconnect: bool,
+        cancel: &dyn Fn() -> bool,
+    ) -> bool;
+    fn sync_wake(&self, c: &CardInfo, cancel: &dyn Fn() -> bool);
+    fn tap(&self) -> Option<Adapter>;
+    fn station(
+        &self,
+        tap: &Adapter,
+        net: &WlanNetwork,
+        cfg: &ServiceConfig,
+        instance: &str,
+    ) -> Result<String>;
+    fn release(&self, id: Uuid) -> Result<()>;
+    fn has_gateway(&self, id: Uuid) -> bool;
+    fn ping(&self, id: Uuid) -> Gateway;
+    fn dns(&self, id: Uuid, joined: Instant);
+    fn radio(&self, launch: RadioLaunch, generation: u64) -> Result<()>;
+    fn awdl(
+        &self,
+        channel: i32,
+        he: bool,
+        single: bool,
+        stable: bool,
+        generation: u64,
+    ) -> Result<()>;
+    fn stop(&self, traits: ChipTraits, awdl_only: bool) -> bool;
+    fn command(&self, line: &str);
+    fn alive(&self, radio: bool) -> bool;
+    fn output(&self) -> Vec<Output>;
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Work {
+    Launch(i32),
+    Return,
+    Switch(bool),
+}
+struct SupervisorRuntime {
+    epoch: u64,
+    generation: u64,
+    pending: Option<Work>,
+    wanted: bool,
+    stopping: bool,
+    quit_return: bool,
+    resume: bool,
+    shutdown: bool,
+    retained: bool,
+    switch: Option<(bool, u64, Instant)>,
+    version: u64,
+    card: Option<CardInfo>,
+    radio_before: Option<bool>,
+    slow_scans: u32,
+    proxy_ready: bool,
+    awdl_started: bool,
+    vendor_returned: bool,
+    he: bool,
+    hold: bool,
+    retries: u32,
+    retry_at: Option<Instant>,
+    dma_until: Option<Instant>,
+    quick: Option<Instant>,
+    stall: Option<Instant>,
+    passive: Option<Instant>,
+    peer: Option<(i32, Instant)>,
+    avoid5: bool,
+    commands: VecDeque<String>,
+    known: KnownNetworks,
+    net: Option<WlanNetwork>,
+    manual: bool,
+    user_off: bool,
+    station: bool,
+    confirmed: bool,
+    joined: Option<Instant>,
+    probe: Option<Instant>,
+    gateway: Option<std::net::Ipv4Addr>,
+    answered: HashSet<std::net::Ipv4Addr>,
+    failures: u32,
+    yield_until: Option<Instant>,
+    scan: Vec<WifiAp>,
+    rows: Vec<WifiAp>,
+    scan_at: Option<Instant>,
+    scan_start: Option<Instant>,
+    pending_join: Option<Value>,
+    pending_scan: Option<String>,
+    scan_count: u8,
+    failed: HashMap<ApKey, Instant>,
+    hidden: HashSet<String>,
+    // None lets a pending boot scan bypass the usual disconnect delay.
+    down: Option<Instant>,
+    awdl_data: Option<u64>,
+    unicast: Option<u64>,
+}
+impl SupervisorRuntime {
+    fn new(known: KnownNetworks, now: Instant) -> Self {
+        Self {
+            epoch: 0,
+            generation: 0,
+            pending: None,
+            wanted: false,
+            stopping: false,
+            quit_return: false,
+            resume: false,
+            shutdown: false,
+            retained: false,
+            switch: None,
+            version: 0,
+            card: None,
+            radio_before: None,
+            slow_scans: 0,
+            proxy_ready: false,
+            awdl_started: false,
+            vendor_returned: false,
+            he: false,
+            hold: false,
+            retries: 0,
+            retry_at: None,
+            dma_until: None,
+            quick: None,
+            stall: None,
+            passive: None,
+            peer: None,
+            avoid5: false,
+            commands: VecDeque::new(),
+            known,
+            net: None,
+            manual: false,
+            user_off: false,
+            station: false,
+            confirmed: false,
+            joined: None,
+            probe: None,
+            gateway: None,
+            answered: HashSet::new(),
+            failures: 0,
+            yield_until: None,
+            scan: vec![],
+            rows: vec![],
+            scan_at: None,
+            scan_start: None,
+            pending_join: None,
+            pending_scan: None,
+            scan_count: 0,
+            failed: HashMap::new(),
+            hidden: HashSet::new(),
+            down: Some(now),
+            awdl_data: None,
+            unicast: None,
+        }
+    }
+}
+fn should_resume_after_quit(m: NetMode, wake: bool) -> bool {
+    m == NetMode::Concurrent || m == NetMode::OnDemand && wake
+}
+fn wake_can_start(
+    retry: bool,
+    hold: bool,
+    stopping: bool,
+    recovering: bool,
+    backoff: bool,
+) -> bool {
+    !stopping && (retry || !hold && !recovering && !backoff)
+}
+fn keep_user_wifi_off(mode: NetMode, off: bool) -> bool {
+    off && mode == NetMode::Concurrent
+}
+fn can_skip_start(
+    restart: bool,
+    wanted: bool,
+    pending: bool,
+    switch: bool,
+    state: RadioState,
+) -> bool {
+    !restart
+        && wanted
+        && (pending || switch || matches!(state, RadioState::On | RadioState::Starting))
+}
+fn can_switch_awdl(
+    previous: NetMode,
+    selected: NetMode,
+    live: bool,
+    station: bool,
+    retained: bool,
+    active: bool,
+) -> bool {
+    live && station
+        && match selected {
+            NetMode::Off => retained || previous == NetMode::Concurrent && active,
+            NetMode::Concurrent => retained,
+            _ => false,
+        }
+}
+fn awdl_pipe_confirmed(
+    resume: bool,
+    attached: bool,
+    changed: bool,
+    before: u64,
+    version: u64,
+) -> bool {
+    resume == attached && (!changed || version > before)
+}
+impl SupervisorInner {
+    fn traits(&self) -> ChipTraits {
+        chip_traits(
+            self.active_profile
+                .as_ref()
+                .unwrap_or(&self.profiles[0])
+                .chip,
+        )
+    }
+    fn card(&mut self, c: &CardInfo) {
+        self.active_profile = Some(c.profile.clone());
+        self.caps = c.profile.capabilities.clone();
+        self.card_name = format!("{} {}", c.profile.vendor_name, c.profile.family_name)
+    }
+    fn mode_selection_noop(&self, m: NetMode) -> bool {
+        m == self.config.mode
+            && m == self.effective_mode()
+            && self.state == RadioState::On
+            && self.rt.wanted
+            && !self.rt.user_off
+            && self.concurrent_fallback.is_empty()
+            && !self.rt.hold
+            && self.config.unsupported_networks.is_empty()
+    }
+    fn queue(&mut self, w: Work) {
+        self.rt.epoch += 1;
+        self.rt.pending = Some(w);
+        self.mode_changing = true;
+        self.rt.stopping = w == Work::Return;
+        self.rt.wanted = !self.rt.stopping;
+        self.rt.switch = None;
+        self.rt.retry_at = None;
+        self.rt.commands.clear();
+    }
+    fn channel(&self) -> i32 {
+        [
+            self.config.pin_channel,
+            self.channel,
+            self.config.peer_channel,
+            self.config.start_channel,
+        ]
+        .into_iter()
+        .find(|c| matches!(c, 6 | 44 | 149))
+        .unwrap_or(6)
+    }
+    fn start(&mut self, restart: bool) {
+        if self.config.paused_after_quit || self.effective_mode() == NetMode::Off {
+            return;
+        }
+        if self.rt.quit_return {
+            self.rt.resume = true;
+            return;
+        }
+        if can_skip_start(
+            restart,
+            self.rt.wanted,
+            self.mode_changing,
+            self.rt.switch.is_some(),
+            self.state,
+        ) {
+            return;
+        }
+        self.rt.hold = false;
+        self.rt.retries = 0;
+        self.rt.dma_until = None;
+        self.rt.avoid5 = false;
+        self.queue(Work::Launch(self.channel()))
+    }
+    fn stop(&mut self) {
+        self.rt.resume = false;
+        self.rt.quick = None;
+        self.rt.pending_join = None;
+        self.rt.pending_scan = None;
+        if !self.rt.wanted
+            && (self.rt.stopping || self.rt.vendor_returned && self.state == RadioState::Off)
+        {
+            return;
+        }
+        self.queue(Work::Return)
+    }
+    fn mode(&mut self, m: NetMode) {
+        if self.mode_selection_noop(m) {
+            return;
+        }
+        let prev = self.effective_mode();
+        self.config.mode = m;
+        self.rt.hold = false;
+        self.concurrent_fallback.clear();
+        self.config.unsupported_networks.clear();
+        self.rt.user_off = keep_user_wifi_off(m, self.rt.user_off);
+        if self.config.paused_after_quit {
+            return;
+        }
+        let selected = self.effective_mode();
+        let pending = self.rt.switch.is_some() || matches!(self.rt.pending, Some(Work::Switch(_)));
+        if can_switch_awdl(
+            prev,
+            selected,
+            self.traits().live_station_mode_switch,
+            self.rt.wanted
+                && !self.rt.user_off
+                && self.rt.station
+                && self.wifi == "connected"
+                && self.config.station_tap_id.is_some(),
+            self.rt.retained || pending,
+            self.state == RadioState::On && self.awdl_attached && !self.mode_changing,
+        ) {
+            if !(pending && prev == selected
+                || !pending && self.rt.retained && selected == NetMode::Off)
+            {
+                self.queue(Work::Switch(selected == NetMode::Concurrent))
+            }
+        } else if selected == NetMode::Concurrent {
+            self.start(prev != NetMode::Concurrent && self.rt.wanted)
+        } else {
+            self.stop()
+        }
+    }
+    fn panel(&mut self, id: u64, visible: bool, now: Instant) {
+        let before = self.visible_panels.is_empty();
+        if visible {
+            self.visible_panels.insert(id);
+            self.last_use = now
+        } else {
+            self.visible_panels.remove(&id);
+        }
+        if before != self.visible_panels.is_empty() && self.traits().panel_hints {
+            self.rt
+                .commands
+                .push_back(if before { "panel-open" } else { "panel-closed" }.into())
+        }
+    }
+}
+
 pub struct SupervisorInner {
+    rt: SupervisorRuntime,
     pub config: ServiceConfig,
     pub state: RadioState,
     pub mode_changing: bool,
@@ -68,9 +469,6 @@ pub struct SupervisorInner {
 
 impl SupervisorInner {
     pub fn effective_mode(&self) -> NetMode {
-        if self.config.paused_after_quit {
-            return NetMode::Off;
-        }
         match self.config.mode {
             NetMode::Concurrent if !self.caps.supports_concurrent_wifi => NetMode::OnDemand,
             NetMode::Concurrent if !self.concurrent_fallback.is_empty() => NetMode::OnDemand,
@@ -79,25 +477,14 @@ impl SupervisorInner {
     }
 
     pub fn snapshot(&self) -> Value {
-        let supported_options: Vec<&str> = match &self.active_profile {
-            Some(profile) => radio_backends::supported_options(profile).to_wire_names(),
-            None => {
-                let mut v = Vec::new();
-                if self.caps.supports_fast_send {
-                    v.push("highThroughput");
-                }
-                if self.caps.supports_concurrent_wifi {
-                    v.push("dataPlaneAccel");
-                }
-                v
-            }
-        };
+        let profile = self.active_profile.as_ref().unwrap_or(&self.profiles[0]);
+        let supported_options = radio_backends::supported_options(profile).to_wire_names();
         json!({
             "event": events::STATE,
             "radio": self.state.as_str(),
             "mode": self.config.mode.as_wire_str(),
             "modeChanging": self.mode_changing,
-            "stationRetained": false,
+            "stationRetained": self.rt.retained,
             "effectiveMode": self.effective_mode().as_wire_str(),
             "channel": self.channel,
             "country": self.config.country,
@@ -115,30 +502,52 @@ impl SupervisorInner {
             "manualCard": self.config.manual_card,
             "manualModel": self.config.manual_model,
             "wifi": self.wifi,
-            "stationTapId": self.config.station_tap_id.map(|u| u.to_string()).unwrap_or_default(),
+            "stationTapId": self.config.station_tap_id.filter(|_|self.rt.station),
             "detail": self.detail,
-            "deaf": self.rx_deaf.is_deaf(),
+            "deaf": self.state==RadioState::On&&self.rx_deaf.is_deaf(),
             "ssid": self.ssid,
             "scanning": self.scanning,
             "wifiError": self.wifi_error,
             "concurrentFallback": self.concurrent_fallback,
-            "networks": [],
-            "known": [],
+            "networks": self.networks(),
+            "known": self.rt.known.all().iter().map(|k|json!({"ssid":k.ssid,"auto":k.auto_connect,"hidden":k.hidden})).collect::<Vec<_>>(),
         })
     }
 }
 
+/// The state mutex only protects logical transitions. The worker gate
+/// serializes PnP and process work. Never join the reconnect task with
+/// the state locked, since its cancellation check reads the current epoch.
 pub struct Supervisor {
+    hw: Arc<dyn HardwareBackend>,
+    worker: Mutex<()>,
+    reconnect: Mutex<Option<std::thread::JoinHandle<()>>>,
+    log_cb: Option<Log>,
     inner: Arc<Mutex<SupervisorInner>>,
     on_state_change: Option<Arc<dyn Fn(&Value) + Send + Sync>>,
 }
 
 impl Supervisor {
     pub fn new(config: ServiceConfig, plugin_host: &RadioPluginHost) -> Self {
+        Self::with_backend(
+            config,
+            plugin_host,
+            Arc::new(WindowsHardwareBackend::new(
+                crate::default_config_path().parent().unwrap().to_owned(),
+                plugin_host.all_profiles(),
+            )),
+        )
+    }
+    pub fn with_backend(
+        config: ServiceConfig,
+        plugin_host: &RadioPluginHost,
+        hw: Arc<dyn HardwareBackend>,
+    ) -> Self {
         let mut profiles = builtin_profiles();
         profiles.extend(plugin_host.all_profiles());
         let now = Instant::now();
         let inner = SupervisorInner {
+            rt: SupervisorRuntime::new(hw.known(), now),
             config,
             state: RadioState::Off,
             mode_changing: false,
@@ -166,6 +575,10 @@ impl Supervisor {
             started_at: now,
         };
         Self {
+            hw,
+            worker: Mutex::new(()),
+            reconnect: Mutex::new(None),
+            log_cb: None,
             inner: Arc::new(Mutex::new(inner)),
             on_state_change: None,
         }
@@ -190,317 +603,297 @@ impl Supervisor {
         }
     }
 
-    /// Processes one JSON command from a control-pipe client and returns direct replies.
-    pub fn handle_command(&self, client_id: u64, cmd: &Value) -> Vec<Value> {
-        let action = cmd.get("do").and_then(|v| v.as_str()).unwrap_or("");
-        let mut broadcast_snap: Option<Value> = None;
-        let mut direct_replies = Vec::new();
-
+    pub fn boot(&self) {
+        if let Err(e) = self.hw.initialize() {
+            let mut s = self.lock();
+            s.state = RadioState::Error;
+            s.detail = e;
+            s.rt.shutdown = true;
+            drop(s);
+            self.publish();
+            return;
+        }
+        let cfg = self.lock().config.clone();
+        self.hw.manual(&cfg.manual_card, &cfg.manual_model);
+        let card = self.hw.find(None);
+        let mut s = self.lock();
+        if let Some(c) = card {
+            s.card(&c)
+        }
+        if !s.config.paused_after_quit && s.effective_mode() == NetMode::Concurrent {
+            s.start(false)
+        } else {
+            s.stop()
+        }
+        drop(s);
+        self.publish()
+    }
+    fn wait_restore(&self) {
+        let task = self.reconnect.lock().unwrap().take();
+        if let Some(task) = task {
+            let _ = task.join();
+        }
+    }
+    pub fn shutdown(&self) {
         {
-            let mut st = self.inner.lock().unwrap();
-            match action {
-                commands::STATUS => {
-                    direct_replies.push(st.snapshot());
-                }
-                commands::CLIENT_OPEN => {
-                    if st.config.paused_after_quit {
-                        st.config.paused_after_quit = false;
-                        broadcast_snap = Some(st.snapshot());
-                    } else {
-                        direct_replies.push(st.snapshot());
-                    }
-                }
-                commands::CLIENT_QUIT => {
-                    st.config.paused_after_quit = true;
-                    st.state = RadioState::Off;
-                    st.wifi.clear();
-                    st.visible_panels.remove(&client_id);
-                    let snap = st.snapshot();
-                    broadcast_snap = Some(snap);
-                    direct_replies.push(json!({"event": events::CLIENT_QUIT, "ok": true}));
-                }
-                commands::PANEL_VISIBLE => {
-                    let vis = cmd.get("visible").and_then(|v| v.as_bool()).unwrap_or(false);
-                    if vis {
-                        st.visible_panels.insert(client_id);
-                        st.last_use = Instant::now();
-                    } else {
-                        st.visible_panels.remove(&client_id);
-                    }
-                }
-                commands::TOUCH | commands::WAKE => {
-                    st.last_use = Instant::now();
-                    if st.config.paused_after_quit && action == commands::WAKE {
-                        st.config.paused_after_quit = false;
-                    }
-                    broadcast_snap = Some(st.snapshot());
-                }
-                commands::STOP => {
-                    st.state = RadioState::Off;
-                    st.wifi.clear();
-                    broadcast_snap = Some(st.snapshot());
-                }
-                commands::MODE => {
-                    if let Some(m) = cmd
-                        .get("mode")
-                        .and_then(|v| v.as_str())
-                        .and_then(NetMode::parse_wire)
-                    {
-                        st.config.mode = m;
-                        st.config.paused_after_quit = false;
-                        st.concurrent_fallback.clear();
-                        if m == NetMode::Off {
-                            st.state = RadioState::Off;
-                            st.wifi.clear();
-                        }
-                        broadcast_snap = Some(st.snapshot());
-                    }
-                }
-                commands::PIN_CHANNEL => {
-                    if let Some(ch) = cmd.get("channel").and_then(|v| v.as_i64()) {
-                        st.config.pin_channel = ch as i32;
-                        broadcast_snap = Some(st.snapshot());
-                    }
-                }
-                commands::FAST_UNLOCK => {
-                    if let Some(v) = cmd.get("on").and_then(|v| v.as_bool()) {
-                        st.config.fast_unlock = v;
-                        broadcast_snap = Some(st.snapshot());
-                    }
-                }
-                commands::COEX_PLAN => {
-                    if let Some(v) = cmd.get("on").and_then(|v| v.as_bool()) {
-                        st.config.coex_plan = v;
-                        broadcast_snap = Some(st.snapshot());
-                    }
-                }
-                commands::HIGH_THROUGHPUT => {
-                    if let Some(v) = cmd.get("on").and_then(|v| v.as_bool()) {
-                        st.config.high_throughput = v;
-                        broadcast_snap = Some(st.snapshot());
-                    }
-                }
-                commands::DATA_PLANE_ACCEL => {
-                    if let Some(v) = cmd.get("on").and_then(|v| v.as_bool()) {
-                        st.config.data_plane_accel = v;
-                        broadcast_snap = Some(st.snapshot());
-                    }
-                }
-                commands::STATION_WIFI6 => {
-                    if let Some(v) = cmd.get("on").and_then(|v| v.as_bool()) {
-                        st.config.station_wifi6 = v;
-                        broadcast_snap = Some(st.snapshot());
-                    }
-                }
-                commands::KEEP_WINDOWS_MAC => {
-                    if let Some(v) = cmd.get("on").and_then(|v| v.as_bool()) {
-                        st.config.keep_windows_mac = v;
-                        broadcast_snap = Some(st.snapshot());
-                    }
-                }
-                commands::QUICK_RELEASE_ONDEMAND => {
-                    if let Some(v) = cmd.get("on").and_then(|v| v.as_bool()) {
-                        st.config.quick_release_ondemand = v;
-                        broadcast_snap = Some(st.snapshot());
-                    }
-                }
-                commands::IDLE_SECONDS => {
-                    if let Some(sec) = cmd.get("seconds").and_then(|v| v.as_i64()) {
-                        st.config.idle_seconds = (sec as i32).clamp(15, 3600);
-                        broadcast_snap = Some(st.snapshot());
-                    }
-                }
-                commands::CARDS => {
-                    let list: Vec<Value> = st
-                        .profiles
-                        .iter()
-                        .map(|p| {
-                            json!({
-                                "hardwareId": p.hardware_id(),
-                                "vendor": p.vendor_name,
-                                "family": p.family_name,
-                                "concurrent": p.capabilities.supports_concurrent_wifi,
-                                "pluginId": p.plugin_id,
-                            })
-                        })
-                        .collect();
-                    direct_replies.push(json!({"event": events::CARDS, "cards": list}));
-                }
-                _ => {}
+            let mut s = self.lock();
+            if s.rt.shutdown {
+                return;
             }
+            s.rt.shutdown = true;
+            s.rt.quit_return = false;
+            s.rt.resume = false;
+            s.queue(Work::Return)
         }
-
-        if let Some(snap) = broadcast_snap {
-            self.emit_change(&snap);
+        self.tick(Instant::now());
+        for _ in 0..15 {
+            if !self.lock().rt.stopping {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            self.tick(Instant::now())
         }
-        direct_replies
+        self.wait_restore()
     }
-
-    pub fn on_client_disconnect(&self, client_id: u64) {
-        self.inner.lock().unwrap().visible_panels.remove(&client_id);
+    fn lock(&self) -> std::sync::MutexGuard<'_, SupervisorInner> {
+        self.inner.lock().unwrap()
     }
-
-    /// Ingests one stdout line from a radio daemon (either NPP-Radio v1 JSON-Lines or legacy text).
-    pub fn ingest_radio_line(&self, line: &str, now: Instant) -> Vec<RadioControlEvent> {
-        let parsed = parse_radio_line(line);
-        let mut changed = false;
-        let snap;
-
-        {
-            let mut st = self.inner.lock().unwrap();
-            for ev in &parsed {
-                match ev {
-                    RadioControlEvent::Ready { channel } => {
-                        st.tx_stall.reset();
-                        st.rx_deaf.reset();
-                        st.state = RadioState::On;
-                        st.started_at = now;
-                        if let Some(ch) = channel {
-                            st.channel = *ch;
-                        }
-                        changed = true;
-                    }
-                    RadioControlEvent::Channel { channel } => {
-                        if st.channel != *channel {
-                            st.channel = *channel;
-                            changed = true;
-                        }
-                    }
-                    RadioControlEvent::Client { attached } => {
-                        st.awdl_attached = *attached;
-                    }
-                    RadioControlEvent::FactoryMac { mac } => {
-                        st.config.hardware_mac = mac.clone();
-                    }
-                    RadioControlEvent::Wifi { state } => {
-                        if st.wifi != *state {
-                            st.wifi = state.clone();
-                            changed = true;
-                        }
-                    }
-                    RadioControlEvent::Scan { frames, state } => {
-                        if let Some(n) = frames {
-                            st.rx_deaf.scanned(*n);
-                        }
-                        if state.as_deref() == Some("done") {
-                            st.scanning = false;
-                            changed = true;
-                        }
-                    }
-                    RadioControlEvent::Stats {
-                        rx_frames,
-                        rx_to_us,
-                        rx_awdl,
-                        tx_submitted,
-                        tx_done,
-                        tx_failed,
-                    } => {
-                        if let Some(to_us) = rx_to_us {
-                            if *to_us > st.rx_to_us {
-                                st.last_data = now;
-                                st.last_use = now;
-                            }
-                            st.rx_to_us = *to_us;
-                        }
-                        if let Some(awdl) = rx_awdl {
-                            if *awdl > st.rx_awdl {
-                                st.last_awdl_heard = now;
-                            }
-                            st.rx_awdl = *awdl;
-                        }
-                        if let Some(heard) = rx_frames {
-                            let ch = st.channel;
-                            if st.rx_deaf.observe(*heard, ch, now) {
-                                changed = true;
-                            }
-                        }
-                        if let (Some(sub), Some(done)) = (tx_submitted, tx_done) {
-                            let failed = tx_failed.unwrap_or(0);
-                            if st.tx_stall.observe(*sub, *done, failed, now) {
-                                let next_ch = AwdlChannelPolicy::tx_stall_channel(
-                                    st.channel,
-                                    st.config.start_channel,
-                                    st.config.pin_channel,
-                                    false,
-                                );
-                                if next_ch > 0 {
-                                    st.detail = format!("tx-stall-recovery:{next_ch}");
-                                }
-                                st.tx_stall.reset();
-                                changed = true;
-                            }
-                        }
-                    }
-                    RadioControlEvent::Fault { kind, detail } => {
-                        if kind == "off_bus" {
-                            st.config.card_off_bus = true;
-                        }
-                        if !detail.is_empty() {
-                            st.detail = detail.clone();
-                        }
-                        st.state = RadioState::Error;
-                        changed = true;
-                    }
+    fn publish(&self) {
+        self.emit_change(&self.snapshot())
+    }
+    fn save(&self, s: &SupervisorInner) {
+        self.hw.persist(&s.config)
+    }
+    fn log(&self, line: &str) {
+        if let Some(cb) = &self.log_cb {
+            cb(line)
+        }
+    }
+    pub fn with_log_callback(mut self, cb: Log) -> Self {
+        self.log_cb = Some(cb);
+        self
+    }
+    pub fn dump(plugin_host: &RadioPluginHost) -> Value {
+        let mut profiles = builtin_profiles();
+        profiles.extend(plugin_host.all_profiles());
+        json!({"event":"cards","cards":profiles.iter().map(|p|json!({"hardwareId":p.hardware_id(),"vendor":p.vendor_name,"family":p.family_name,"concurrent":p.capabilities.supports_concurrent_wifi,"pluginId":p.plugin_id})).collect::<Vec<_>>()})
+    }
+    pub fn handle_command(&self, id: u64, cmd: &Value) -> Vec<Value> {
+        self.dispatch(id, cmd, Instant::now())
+    }
+    fn dispatch(&self, id: u64, cmd: &Value, now: Instant) -> Vec<Value> {
+        let action = cmd["do"].as_str().unwrap_or("");
+        let mut replies = vec![];
+        if action == "cards" {
+            return vec![
+                json!({"event":"cards","candidates":self.hw.candidates().iter().map(|c|json!({"hw":c.hardware_id,"name":c.name,"recognized":c.recognized})).collect::<Vec<_>>(),"models":manual_models().iter().map(|m|json!({"key":m.key,"name":m.name,"vendor":m.vendor_id})).collect::<Vec<_>>()}),
+            ];
+        }
+        let mut s = self.lock();
+        if s.rt.shutdown && action != "status" {
+            return replies;
+        }
+        let on = cmd["on"].as_bool();
+        let ssid = cmd["ssid"].as_str().unwrap_or_default();
+        let mut save = false;
+        match action {
+            "status" => return vec![s.snapshot()],
+            "client-open" => {
+                if !s.config.paused_after_quit {
+                    return replies;
+                }
+                s.config.paused_after_quit = false;
+                save = true;
+                if should_resume_after_quit(s.effective_mode(), false) {
+                    s.start(false)
                 }
             }
-            snap = st.snapshot();
+            "client-quit" => {
+                s.config.paused_after_quit = true;
+                save = true;
+                s.panel(id, false, now);
+                s.stop();
+                s.rt.quit_return = s.rt.stopping;
+                replies.push(json!({"event":"client-quit"}))
+            }
+            "stop" => s.stop(),
+            "touch" => {
+                s.last_use = now;
+                s.rt.quick = None;
+                return replies;
+            }
+            "transfer-done" => {
+                if s.effective_mode() == NetMode::OnDemand
+                    && s.state == RadioState::On
+                    && s.config.quick_release_ondemand
+                {
+                    s.rt.quick = Some(now + Duration::from_secs(5))
+                }
+                return replies;
+            }
+            "panel-visible" => {
+                s.panel(
+                    id,
+                    on.or_else(|| cmd["visible"].as_bool()).unwrap_or(false),
+                    now,
+                );
+                return replies;
+            }
+            "wake" => {
+                let retry = cmd["retry"] == true;
+                let ble = cmd["fromBle"] == true;
+                if s.config.paused_after_quit
+                    || s.config.mode == NetMode::Off
+                    || !wake_can_start(
+                        retry,
+                        s.rt.hold,
+                        s.rt.stopping && !s.rt.quit_return,
+                        s.rt.wanted && s.state == RadioState::Error,
+                        [s.rt.retry_at, s.rt.dma_until]
+                            .into_iter()
+                            .flatten()
+                            .any(|t| now < t),
+                    )
+                {
+                    return replies;
+                }
+                let recovering = self
+                    .reconnect
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|t| !t.is_finished())
+                    || s.rt.stopping
+                    || !s.rt.wanted && s.state == RadioState::Error && !s.rt.vendor_returned;
+                if ble && !retry && !s.passive_wake_gate.observe(now, recovering) {
+                    return replies;
+                }
+                if !ble || !s.rt.wanted {
+                    s.last_use = now
+                }
+                if !ble {
+                    s.rt.quick = None
+                }
+                s.start(false)
+            }
+            "mode" => {
+                if let Some(m) = cmd["mode"].as_str().and_then(NetMode::parse_wire) {
+                    if s.mode_selection_noop(m) {
+                        return replies;
+                    }
+                    s.mode(m);
+                    save = true
+                }
+            }
+            "card-manual" => {
+                let hw = cmd["hw"].as_str().unwrap_or("").trim();
+                let model = if hw.is_empty() {
+                    ""
+                } else {
+                    cmd["model"].as_str().unwrap_or("")
+                };
+                let error = if !hw.is_empty() && manual_profile(hw, model).is_none() {
+                    "this model does not fit this card"
+                } else {
+                    s.config.manual_card = hw.into();
+                    s.config.manual_model = model.into();
+                    save = true;
+                    self.hw.manual(hw, model);
+                    if s.rt.wanted {
+                        s.rt.resume = true;
+                        s.rt.quit_return = true;
+                        s.queue(Work::Return)
+                    } else if let Some(card) = self.hw.find(None) {
+                        s.card(&card)
+                    } else {
+                        s.card_name.clear()
+                    }
+                    ""
+                };
+                replies.push(json!({"event":"card-manual","error":error}))
+            }
+            "wifi-scan" => s.scan(ssid, false, now),
+            "wifi-connect" => {
+                let request = json!({"ssid":ssid,"password":cmd["password"],"auto":cmd["auto"],"hidden":cmd["hidden"]});
+                let why = s.connect(&request, None, now);
+                replies.push(json!({"event":"wifi-connect","ssid":cmd["ssid"],"error":why}))
+            }
+            "wifi-auto" => {
+                if on.unwrap_or(true) {
+                    s.rt.hidden.remove(ssid);
+                }
+                s.rt.known.set_auto_connect(ssid, on.unwrap_or(true))
+            }
+            "wifi-forget" => {
+                s.rt.known.forget(ssid);
+                if s.ssid == ssid
+                    || s.rt
+                        .pending_join
+                        .as_ref()
+                        .is_some_and(|v| v["ssid"] == ssid)
+                {
+                    s.disconnect()
+                }
+            }
+            "wifi-disconnect" => s.disconnect(),
+            "idle-seconds" => {
+                if let Some(v) = cmd["seconds"].as_i64() {
+                    s.config.idle_seconds = v.clamp(15, 600) as i32;
+                    save = true
+                }
+            }
+            "pin-channel" => {
+                let ch = match cmd["channel"].as_i64() {
+                    Some(v @ (6 | 44 | 149)) => v as i32,
+                    _ => 0,
+                };
+                if s.config.pin_channel == ch {
+                    return replies;
+                }
+                s.config.pin_channel = ch;
+                s.rt.peer = None;
+                s.rt.avoid5 = false;
+                if ch != 0 {
+                    s.config.peer_channel = 0
+                }
+                save = true;
+                s.relaunch()
+            }
+            _ => {
+                let value = on.unwrap_or(action == "keep-windows-mac");
+                let flag = match action {
+                    "fast-unlock" => &mut s.config.fast_unlock,
+                    "high-throughput" => &mut s.config.high_throughput,
+                    "coex-plan" => &mut s.config.coex_plan,
+                    "data-plane-accel" => &mut s.config.data_plane_accel,
+                    "station-wifi6" => &mut s.config.station_wifi6,
+                    "keep-windows-mac" => &mut s.config.keep_windows_mac,
+                    "quick-release-ondemand" => &mut s.config.quick_release_ondemand,
+                    _ => return replies,
+                };
+                if *flag == value {
+                    return replies;
+                }
+                *flag = value;
+                save = true;
+                if action == "quick-release-ondemand" {
+                    if !value {
+                        s.rt.quick = None
+                    }
+                } else {
+                    s.relaunch()
+                }
+            }
         }
-
-        if changed {
-            self.emit_change(&snap);
+        if save {
+            self.save(&s)
         }
-        parsed
+        let snap = s.snapshot();
+        drop(s);
+        self.emit_change(&snap);
+        replies
     }
-
-    pub fn should_quiet_fallback(&self, now: Instant) -> bool {
-        let st = self.inner.lock().unwrap();
-        AwdlChannelPolicy::quiet_channel_fallback(
-            st.channel,
-            st.config.peer_visits_149,
-            now.saturating_duration_since(st.last_awdl_heard),
-            now.saturating_duration_since(st.started_at),
-            now.saturating_duration_since(st.last_data),
-            st.rx_awdl > 0,
-            st.config.pin_channel,
-        )
-    }
-
-    pub fn idle_elapsed(&self, now: Instant) -> Duration {
-        let st = self.inner.lock().unwrap();
-        now.saturating_duration_since(st.last_use)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mode_transitions_and_radio_json_ingestion() {
-        let sup = Supervisor::new(ServiceConfig::default(), &RadioPluginHost::default());
-        assert_eq!(sup.profile_count(), 35);
-
-        // Mode command updates snapshot
-        sup.handle_command(1, &json!({"do": "mode", "mode": "ondemand"}));
-        assert_eq!(sup.snapshot()["mode"], "ondemand");
-        assert_eq!(sup.snapshot()["effectiveMode"], "ondemand");
-
-        // Client quit pauses service cleanly
-        let replies = sup.handle_command(1, &json!({"do": "client-quit"}));
-        assert_eq!(replies[0]["event"], "client-quit");
-        assert_eq!(sup.snapshot()["effectiveMode"], "off");
-
-        // Reopen restores mode
-        sup.handle_command(2, &json!({"do": "client-open"}));
-        assert_eq!(sup.snapshot()["effectiveMode"], "ondemand");
-
-        // NPP-Radio v1 JSON-Lines ready + wifi events update state
-        let t0 = Instant::now();
-        sup.ingest_radio_line(r#"{"v":1,"event":"ready","channel":149}"#, t0);
-        assert_eq!(sup.snapshot()["radio"], "on");
-        assert_eq!(sup.snapshot()["channel"], 149);
-
-        sup.ingest_radio_line(r#"{"v":1,"event":"wifi","state":"connected"}"#, t0);
-        assert_eq!(sup.snapshot()["wifi"], "connected");
+    pub fn on_client_disconnect(&self, id: u64) {
+        self.lock().panel(id, false, Instant::now())
     }
 }
