@@ -20,6 +20,7 @@ namespace NekoDrop;
 /// </summary>
 internal static class XiaomiLyraAccountManager
 {
+    const int PcDeviceType = 4, OtherPcDeviceType = 21;
     const string LoginUrl = "https://account.xiaomi.com/pass/serviceLogin";
     const string QrUrl = "https://account.xiaomi.com/longPolling/loginUrl";
     internal const string IdmOrigin = "https://idm.api.io.mi.com";
@@ -45,7 +46,7 @@ internal static class XiaomiLyraAccountManager
         var account = TryLoadDirectory(ReceiveAccountDirectory);
         if (account is not null) return account;
         account = TryLoad();
-        return account?.DeviceType == (int)XiaomiLyraProtocol.OtherPcDeviceType
+        return account?.DeviceType == OtherPcDeviceType
             ? account
             : null;
     }
@@ -65,7 +66,7 @@ internal static class XiaomiLyraAccountManager
             {
                 return await RegisterIntoAsync(
                     sender.Credentials, ReceiveAccountDirectory,
-                    (int)XiaomiLyraProtocol.OtherPcDeviceType,
+                    OtherPcDeviceType,
                     "windows-receiver", cancellationToken);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or
@@ -183,7 +184,7 @@ internal static class XiaomiLyraAccountManager
     {
         var account = await RegisterIntoAsync(
             credentials, AccountDirectory,
-            (int)XiaomiLyraProtocol.PcDeviceType,
+            PcDeviceType,
             "windows", cancellationToken);
         // Sending works without the receive identity: a failure here must not
         // fail the sign-in. EnsureReceiveAsync registers it later.
@@ -192,7 +193,7 @@ internal static class XiaomiLyraAccountManager
         {
             await RegisterIntoAsync(
                 credentials, ReceiveAccountDirectory,
-                (int)XiaomiLyraProtocol.OtherPcDeviceType,
+                OtherPcDeviceType,
                 "windows-receiver", cancellationToken);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or

@@ -19,9 +19,5 @@
     <!-- Keep physical files under app/client/ for Crowdin and external scripts, embedded in Core where L and Modules live. -->
     <EmbeddedResource Include="../client/Locales/*.json" WithCulture="false" LogicalName="NekoDrop.Locales.%(Filename)%(Extension)" />
     <EmbeddedResource Include="../client/modules/**/plugin.json" WithCulture="false" LogicalName="NekoDrop.Modules.%(RecursiveDir)%(Filename)%(Extension)" />
-    <PackageReference Include="Google.Protobuf" Version="3.36.2" />
-    <PackageReference Include="IPNetwork2" Version="2.6.618" />
-    <PackageReference Include="KcpSharp" Version="0.8.8" />
-    <PackageReference Include="Makaretu.Dns.Multicast" Version="0.27.0" />
   </ItemGroup>
 </Project>

@@ -9,7 +9,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>nekodrop</AssemblyName>
     <RootNamespace>NekoDrop</RootNamespace>
-    <Version>3.0.4</Version>
+    <Version>3.0.5-alpha</Version>
     <Product>nekodrop</Product>
     <Description>nekodrop: AirDrop for Windows</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -32,8 +32,5 @@
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />
   </ItemGroup>
-  <!-- Xiaomi Share messages: C# generated from Protocols/xiaomi/*.proto with protoc
-       (Grpc.Tools 2.86.0) and checked in under Protocols/xiaomi/Generated, because
-       WPF's temporary markup-compile project never sees Protobuf-generated code and
-       the self-contained publish failed. Regenerate after editing a .proto. -->
+  <!-- The Rust Xiaomi worker compiles Protocols/xiaomi/*.proto at build time. -->
 </Project>

@@ -40,7 +40,8 @@ public sealed partial class App
         };
         if (_desktop is null) return Unavailable("requires nekodrop-cli.exe");
         var probe = new RustProtocol(_desktop, spec.Name, plugin);
-        string binary = plugin is null ? probe.WireName : "plugin-host";
+        string binary = plugin is not null ? "plugin-host" :
+            spec.Name == XiaomiLyraShareEngine.ProtocolName ? "xiaomi" : probe.WireName;
         if (!File.Exists(Path.Combine(_desktop.Root, $"nekodrop-{binary}.exe")))
             return Unavailable($"requires nekodrop-{binary}.exe");
         if (plugin is not null && !Path.GetFullPath(PluginHost.Root).Equals(
@@ -49,7 +50,7 @@ public sealed partial class App
         return spec with
         {
             Detect = () => Readiness.Yes,
-            Resident = spec.Name == XiaomiShareEngine.Protocol,
+            Resident = spec.Name is XiaomiShareEngine.Protocol or XiaomiLyraShareEngine.ProtocolName,
             Create = () =>
             {
                 var adapter = new RustProtocol(_desktop, spec.Name, plugin);

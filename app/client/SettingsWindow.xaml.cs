@@ -918,17 +918,16 @@ public partial class SettingsWindow : Window
         }
 
         XiaomiSystemSendButton.IsEnabled = false;
-        XiaomiLyraEndpoint? phone = null;
+        Device? phone = null;
         try
         {
             XiaomiSystemSendHint.Text = L.T("mx.lyra.discovering");
             XiaomiSystemSendHint.SetResourceReference(TextBlock.ForegroundProperty, "Text2");
-            var devices = await XiaomiLyraDiscovery.DiscoverAsync(TimeSpan.FromSeconds(4));
-            phone = devices
-                .Where(item => item.DeviceType is not 4 and not 21)
-                .OrderBy(item => item.DeviceType == 1 ? 0 : 1)
-                .ThenBy(item => item.Name)
-                .FirstOrDefault();
+            for (int i = 0; i < 40 && phone is null; i++)
+            {
+                phone = A.Model.Devices.FirstOrDefault(d => !d.Stale && XiaomiLyraShareEngine.IsPeer(d.Id));
+                if (phone is null) await Task.Delay(100);
+            }
             if (phone is null)
             {
                 XiaomiSystemSendHint.Text = L.T("mx.lyra.notFound");
@@ -937,22 +936,9 @@ public partial class SettingsWindow : Window
             }
 
             XiaomiSystemSendHint.Text = L.F("mx.lyra.connecting", phone.Name);
-            await using var client = await XiaomiLyraClient.ConnectAsync(
-                account, phone,
-                string.IsNullOrWhiteSpace(NameBox.Text) ? A.Settings.DeviceName : NameBox.Text,
-                line => App.EngineLog("xiaomi lyra: " + line));
-            await client.SendFilesAsync(dlg.FileNames, phone.Name, update =>
-            {
-                if (!Dispatcher.CheckAccess())
-                {
-                    Dispatcher.Invoke(() => ShowLyraProgress(update, phone.Name));
-                    return;
-                }
-                ShowLyraProgress(update, phone.Name);
-            });
-            A.RecordOutgoing(dlg.FileNames, phone.Name, "done", "");
-            XiaomiSystemSendHint.Text = L.F("mx.lyra.sent", dlg.FileNames.Length, phone.Name);
-            XiaomiSystemSendHint.SetResourceReference(TextBlock.ForegroundProperty, "Success");
+            // Use the same daemon, transfer history and progress UI as drag-and-drop.
+            if (!A.SendFilesTo([phone], dlg.FileNames))
+                XiaomiSystemSendHint.Text = L.T("mx.lyra.notFound");
             ShowXiaomiLyraStatus();
         }
         catch (Exception error)
@@ -966,20 +952,6 @@ public partial class SettingsWindow : Window
         {
             XiaomiSystemSendButton.IsEnabled = true;
         }
-    }
-
-    void ShowLyraProgress(XiaomiLyraSendProgress update, string phone)
-    {
-        XiaomiSystemSendHint.SetResourceReference(TextBlock.ForegroundProperty, "Text2");
-        if (update.State == XiaomiLyraSendState.Complete) return;
-        XiaomiSystemSendHint.Text = update.State switch
-        {
-            XiaomiLyraSendState.WaitingForPhone => L.F("mx.lyra.waiting", phone),
-            XiaomiLyraSendState.Transferring => L.F(
-                "mx.lyra.progress", update.Name,
-                update.Total > 0 ? update.Done * 100 / update.Total : 0),
-            _ => XiaomiSystemSendHint.Text,
-        };
     }
 
     sealed class DefaultChoice(DefaultTarget target)

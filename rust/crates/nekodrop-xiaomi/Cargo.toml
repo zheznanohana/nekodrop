@@ -19,3 +19,16 @@ md5 = {package="md-5",version="0.10"}
 num-bigint = {version="0.4",features=["rand"]}
 rand = "0.8"
 percent-encoding = "2"
+prost = "0.14"
+kcp = "0.6"
+aes-gcm = "0.10"
+hkdf = "0.12"
+p256 = {workspace=true, features=["ecdh","pem"]}
+sha2.workspace=true
+x509-parser = {version="0.18", features=["verify"]}
+mdns-sd = { version = "0.22", default-features = false }
+if-addrs = "0.15"
+tempfile.workspace=true
+[build-dependencies]
+prost-build="0.14"
+protoc-bin-vendored="3"

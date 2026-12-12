@@ -6,3 +6,5 @@ mod engine;
 mod key;
 pub use engine::run;
 pub use key::check as selftest;
+
+pub mod lyra;

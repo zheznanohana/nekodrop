@@ -99,7 +99,6 @@ public sealed partial class App : Application
     public ProtocolHost Protocols { get; }
     /// <summary>The QR window only renders pairing information supplied by the Rust listener.</summary>
     public XiaomiShareEngine Xiaomi { get; } = new();
-    public XiaomiLyraShareEngine XiaomiLyra { get; } = new();
     /// <summary>Third-party modules from the plugin store (Plugins.cs): loaded once, routed by the host.</summary>
     public PluginHost Plugins { get; } = new();
     readonly Wake _wake = new();
@@ -195,8 +194,8 @@ public sealed partial class App : Application
         // One routing for every protocol: the host also owns the Xiaomi engines and the modules.
         Protocols.Add(DesktopSpec(new(XiaomiShareEngine.Protocol, s => s.XiaomiShareOn, XiaomiShareEngine.IsPeer, XiaomiShareEngine.IsRequest,
             () => Readiness.No("Rust Xiaomi worker required"), () => throw new NotSupportedException(), UntrustedNames: true, Resident: true)));
-        Protocols.Add(new(XiaomiLyraShareEngine.ProtocolName, s => s.XiaomiShareOn, XiaomiLyraShareEngine.IsPeer, XiaomiLyraShareEngine.IsRequest,
-            () => Readiness.Yes, () => XiaomiLyra, UntrustedNames: true, Resident: true));
+        Protocols.Add(DesktopSpec(new(XiaomiLyraShareEngine.ProtocolName, s => s.XiaomiShareOn, XiaomiLyraShareEngine.IsPeer, XiaomiLyraShareEngine.IsRequest,
+            () => Readiness.No("Rust Lyra worker required"), () => throw new NotSupportedException(), UntrustedNames: true, Resident: true)));
         foreach (var module in Plugins.Engines) Protocols.Add(DesktopSpec(module.Spec(), module));
         System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += OnQuickShareNetworkChanged;
         Model.LocalSendOn = Settings.LocalSendOn;

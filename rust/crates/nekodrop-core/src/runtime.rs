@@ -177,7 +177,13 @@ impl CoreRuntime {
             if plugin.is_none()
                 && !matches!(
                     name,
-                    "airdrop" | "localsend" | "quickshare" | "huaweishare" | "mta" | "xiaomi"
+                    "airdrop"
+                        | "localsend"
+                        | "quickshare"
+                        | "huaweishare"
+                        | "mta"
+                        | "xiaomi"
+                        | "xiaomi-lyra"
                 )
             {
                 return Err("unknown protocol".into());

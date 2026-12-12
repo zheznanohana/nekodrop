@@ -12,5 +12,8 @@ async fn main() -> nekodrop_xiaomi::Result<()> {
     if opts.save_folder.is_empty() {
         return Err("missing save folder".into());
     }
+    if opts.extra_args.iter().any(|s| s == "--lyra") {
+        return nekodrop_xiaomi::lyra::run(opts).await;
+    }
     nekodrop_xiaomi::run(opts.address.parse()?, opts.save_folder.into()).await
 }

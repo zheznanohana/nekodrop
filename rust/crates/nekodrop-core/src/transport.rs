@@ -46,7 +46,7 @@ impl Launch {
             "localsend" => s.local_send_on,
             "quickshare" => s.quick_share_on,
             "mta" => s.mta_on,
-            "xiaomi" => s.xiaomi_share_on,
+            "xiaomi" | "xiaomi-lyra" => s.xiaomi_share_on,
             "huaweishare" => s.huawei_share_on,
             _ => self
                 .plugin
@@ -58,6 +58,8 @@ impl Launch {
     pub fn program(&self) -> PathBuf {
         let stem = if self.plugin.is_some() {
             "plugin-host"
+        } else if self.name == "xiaomi-lyra" {
+            "xiaomi"
         } else {
             &self.name
         };
@@ -72,6 +74,7 @@ impl Launch {
             "localsend" => ("ls:", "lsr:"),
             "mta" => ("mta:", "mr:"),
             "xiaomi" => ("mi:", "xr:"),
+            "xiaomi-lyra" => ("mlx:", "xlyra:"),
             "quickshare" => ("qs:", "qr:"),
             "huaweishare" => ("hw:", "hr:"),
             _ => ("", ""),
@@ -147,7 +150,7 @@ impl Launch {
             self.log(engine.take_logs());
             return Ok(Child::Air(Box::new(engine)));
         }
-        let args = if let Some(p) = &self.plugin {
+        let mut args = if let Some(p) = &self.plugin {
             vec![p.manifest.id.clone(), net.0.clone(), net.1.to_string()]
         } else {
             vec![
@@ -161,6 +164,9 @@ impl Launch {
                 net.1.to_string(),
             ]
         };
+        if self.name == "xiaomi-lyra" {
+            args.push("--lyra".into());
+        }
         let mut worker =
             BridgeWorker::spawn(&binary, &args, Some(&self.app), &[]).map_err(|e| e.to_string())?;
         self.log(worker.take_logs());
@@ -396,7 +402,12 @@ fn all_networks(candidates: &[LanCandidate]) -> String {
     let mut nets: Vec<_> = candidates
         .iter()
         .filter(usable)
-        .map(|c| (c.is_nekodrop_tap(), format!("{}/{}", c.ipv4, c.prefix_len())))
+        .map(|c| {
+            (
+                c.is_nekodrop_tap(),
+                format!("{}/{}", c.ipv4, c.prefix_len()),
+            )
+        })
         .collect();
     nets.sort();
     let nets: Vec<_> = nets.into_iter().map(|n| n.1).collect();
@@ -574,10 +585,20 @@ mod tests {
             c
         };
         let list = [
-            adapter("nekodrop", "TAP-Windows Adapter V9", "192.168.1.8/24", Some("192.168.1.1")),
+            adapter(
+                "nekodrop",
+                "TAP-Windows Adapter V9",
+                "192.168.1.8/24",
+                Some("192.168.1.1"),
+            ),
             adapter("Ethernet", "Realtek", "10.0.0.5/16", Some("10.0.0.1")),
             adapter("Ethernet 2", "Realtek", "10.9.0.5/16", None),
-            adapter("vEthernet", "Hyper-V Virtual Ethernet", "172.20.0.1/20", Some("172.20.0.2")),
+            adapter(
+                "vEthernet",
+                "Hyper-V Virtual Ethernet",
+                "172.20.0.1/20",
+                Some("172.20.0.2"),
+            ),
         ];
         assert_eq!(all_networks(&list), "10.0.0.5/16,192.168.1.8/24");
         assert_eq!(all_networks(&[]), "");

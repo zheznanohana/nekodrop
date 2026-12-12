@@ -6,6 +6,12 @@
 
 ---
 
+## v3.0.5-alpha (Alpha / 测试版)
+
+- Windows：桌面端通过 Rust 守护进程启动协议工作进程。安装包不再携带 Python 运行时、Python 桥接脚本或旧版 .NET 服务，不提供旧引擎回退。
+- 华为分享、互传联盟、小米扫码及小米账号互传迁移至 Rust。小米账号登录和授权仍由 Windows 界面负责。此版本仍需真机互通验证。
+- Windows now uses daemon-managed Rust workers without a bundled Python runtime, legacy bridge, or service fallback. Hardware interoperability remains unverified.
+
 ## v3.0.4 (Preview / 预览版)
 
 > 稳定版 v3.0.3 之后的第一个预览版，只在打开「包括预览版」时推送。 / The first preview after the v3.0.3 stable release, offered only when preview updates are on.
