@@ -191,7 +191,8 @@ struct SupervisorRuntime {
     scan_count: u8,
     failed: HashMap<ApKey, Instant>,
     hidden: HashSet<String>,
-    down: Instant,
+    // None lets a pending boot scan bypass the usual disconnect delay.
+    down: Option<Instant>,
     awdl_data: Option<u64>,
     unicast: Option<u64>,
 }
@@ -247,7 +248,7 @@ impl SupervisorRuntime {
             scan_count: 0,
             failed: HashMap::new(),
             hidden: HashSet::new(),
-            down: now,
+            down: Some(now),
             awdl_data: None,
             unicast: None,
         }

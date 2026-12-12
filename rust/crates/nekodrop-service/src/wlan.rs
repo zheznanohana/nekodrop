@@ -345,6 +345,9 @@ fn list<T>(id: Option<Uuid>, f: impl Fn(&[u8]) -> T) -> Result<Vec<T>, u32> {
             ok(WlanEnumInterfaces(h.0, 0, &mut p.0))?;
             532
         };
+        if p.0.is_null() {
+            return Ok(vec![]);
+        }
         let count = p.0.cast::<u32>().read() as usize;
         Ok(std::slice::from_raw_parts(p.0.add(8), count * stride)
             .chunks_exact(stride)

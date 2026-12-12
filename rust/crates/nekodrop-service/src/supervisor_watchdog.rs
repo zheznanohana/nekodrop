@@ -234,7 +234,7 @@ impl SupervisorInner {
             && !self.rt.user_off
             && self.wifi != "connected"
             && !self.scanning
-            && age(now, self.rt.down) > seconds(20)
+            && self.rt.down.is_none_or(|t| age(now, t) > seconds(20))
             && self.rt.scan_at.is_none_or(|t| age(now, t) > seconds(delay))
             && (!self.traits().slow_scan
                 || age(now, self.last_use) > seconds(10)
@@ -334,7 +334,7 @@ impl Supervisor {
                         s.channel = *ch
                     }
                     if let Some(name) = s.rt.pending_scan.take() {
-                        s.rt.down = now - seconds(21);
+                        s.rt.down = None;
                         let background = s.rt.pending_join.is_none();
                         s.scan(&name, background, now)
                     }
@@ -545,7 +545,7 @@ impl Supervisor {
                 && !s.rt.user_off
                 && !s.scanning
                 && s.rt.scan_at.is_none_or(|t| age(now, t) > seconds(30))
-                && age(now, s.rt.down) > seconds(20)
+                && s.rt.down.is_none_or(|t| age(now, t) > seconds(20))
         };
         let wired = should_scan && self.hw.wired();
         self.lock().watch(now, radio, awdl, tap, wired);

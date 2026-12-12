@@ -241,7 +241,10 @@ impl SupervisorInner {
             || self.mode_changing
             || self.effective_mode() != NetMode::Concurrent
             || wired
-            || now.saturating_duration_since(self.rt.down) < Duration::from_secs(20)
+            || !self
+                .rt
+                .down
+                .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(20))
             || self.traits().slow_scan
                 && now.saturating_duration_since(self.last_use) <= Duration::from_secs(10)
         {
@@ -284,7 +287,7 @@ impl SupervisorInner {
             self.rt.confirmed = false;
             self.rt.joined = None;
             if self.wifi == "connected" {
-                self.rt.down = now
+                self.rt.down = Some(now);
             }
         }
         self.wifi = state.into();

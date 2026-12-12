@@ -267,7 +267,9 @@ fn boot(s: &Supervisor, h: &MockHardwareBackend, t: Instant) {
 #[cfg_attr(test, test)]
 fn concurrent() {
     let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    assert!(s.lock().rt.down.is_some());
     boot(&s, &h, t);
+    assert_eq!(s.lock().rt.down, None);
     h.line("event: bss 11:22:33:44:55:66 6 -42 wpa2-psk 486F6D65");
     h.line(r#"{"event":"bss","ssid":"Home","channel":36,"dbm":-55,"security":"wpa2-psk","bssid":"11:22:33:44:55:77"}"#);
     h.line("event: scan-done");
@@ -280,6 +282,9 @@ fn concurrent() {
     s.tick(t + sec(23));
     assert!(s.lock().rt.known.find("Home").unwrap().last_success_ms > 0);
     assert!(!s.snapshot().to_string().contains("password"));
+    h.line("event: wifi disconnected");
+    s.tick(t + sec(24));
+    assert_eq!(s.lock().rt.down, Some(t + sec(24)));
     h.state().restore_fail = true;
     s.handle_command(1, &json!({"do":"stop"}));
     s.tick(t + sec(24));

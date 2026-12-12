@@ -160,6 +160,13 @@ async fn run_service_loop(
 
     #[cfg(windows)]
     {
+        tokio::task::spawn_blocking({
+            let driver = sup.clone();
+            move || driver.boot()
+        })
+        .await
+        .map_err(std::io::Error::other)?;
+
         let sup_snap = sup.clone();
         let sup_cmd = sup.clone();
         let sup_disc = sup.clone();
@@ -168,7 +175,6 @@ async fn run_service_loop(
         let driver = sup.clone();
         let mut stop = stop_rx.clone();
         let worker = tokio::task::spawn_blocking(move || {
-            driver.boot();
             while !finish.load(std::sync::atomic::Ordering::Acquire) && !*stop.borrow_and_update() {
                 driver.tick(std::time::Instant::now());
                 std::thread::sleep(std::time::Duration::from_millis(200));
