@@ -117,6 +117,7 @@ Intel AX211 (`v2.4.1+`, після виправлення A-MPDU сімейст�
 | **Realtek** | `devourer` | RTL8852CE | За запитом | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE (`10EC:8922`, Wi-Fi 7)](../RTL8922AE.md) | Лише за запитом | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>Виміряно 22–33 МБ/с</sub> |
 | **Realtek** | `devourer` | RTL8852BE (`10EC:B852` / `B85B`) | За запитом | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Перевірено на одному ПК, 32–40 МБ/с в обидва боки</sub> |
+| **Realtek** | `devourer` | RTL8822CE (`10EC:C822`) | За запитом | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Перевірено на одному ПК в обидва боки; агрегації кадрів поки немає</sub> |
 | Інші | — | Qualcomm, Broadcom, Intel BE211 (радіо WH), старі Intel 9260 / 9560 (8–9 пок.), USB-адаптери | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
 > **Підвищення та пониження:** Карта підвищується у рівні (Bronze → Silver → Gold → Platinum → Diamond) після підтвердження діагностичним звітом та вимірами швидкості; у разі серйозних невиправлених регресій рівень може бути знижено.

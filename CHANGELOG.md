@@ -6,6 +6,16 @@
 
 ---
 
+## v3.0.4 (Preview / 预览版)
+
+> 稳定版 v3.0.3 之后的第一个预览版，只在打开「包括预览版」时推送。 / The first preview after the v3.0.3 stable release, offered only when preview updates are on.
+
+- **新支持 Realtek RTL8822CE（`10EC:C822`，实验性）**（[#462](https://github.com/zheznanohana/nekodrop/pull/462)、[#437](https://github.com/zheznanohana/nekodrop/issues/437)，感谢 @mitang-tal）：按需接管，可以和 iPhone 双向 AirDrop，传完把网卡交还给 Windows。这张卡还没有帧聚合，速度会低于 RTL8852 系列。 / **New card: Realtek RTL8822CE (`10EC:C822`, experimental)** (#462, #437, thanks @mitang-tal): on demand, AirDrop both ways with an iPhone, then the card goes back to Windows. It has no frame aggregation yet, so it is slower than the RTL8852 cards.
+
+**贡献者 / Contributors**
+
+- [@mitang-tal](https://github.com/mitang-tal)：#462。
+
 ## v3.0.3 (Stable / 稳定版)
 
 > 新的稳定版，替代 `v2.9.0`，包含 `v2.9.1`–`v3.0.1` 的全部改动，主要内容列在下面，细节见 [CHANGELOG.md](https://github.com/zheznanohana/nekodrop/blob/main/CHANGELOG.md)。直接覆盖安装即可升级，设置、接收目录和 AirDrop 身份都会保留。测试版 `v3.0.2-alpha` 里的 Rust 后端不在这一版里。 / New **Stable**, superseding `v2.9.0`, with everything from `v2.9.1`–`v3.0.1`. The main changes are below; details are in CHANGELOG.md. It installs over your current version and keeps settings, the receive folder and the AirDrop identity. The Rust backend from the `v3.0.2-alpha` test build is not part of this release.

@@ -25,6 +25,7 @@
 - [@ZyphrZero](https://github.com/ZyphrZero)：Intel AX201 少见 SoF/HR2 变体（`8086:7AF0` + `SUBSYS_00748086`）定向适配与详尽实机测试记录（[#230](../../../pull/230)，[docs/AX201-SOF.md](AX201-SOF.md)）；拖拽发送悬浮窗与默认发送设备（[#260](../../../pull/260)）、漫画主题统一样式（[#261](../../../pull/261)）、安装器 WOW64 修复（[#262](../../../pull/262)）、资源管理器右键菜单去重（[#264](../../../pull/264)）。
 - [@dddd-zdf](https://github.com/dddd-zdf)：Realtek RTL8922AE（`10EC:8922`，Wi-Fi 7）用户态无线电驱动（`rtw89radio`，[#233](../../../pull/233)）与 Block Ack 双向提速至 22–33 MB/s（[#256](../../../pull/256)），以及托盘退出时自动归还 Windows Wi-Fi（[#237](../../../pull/237)）。
 - [@xiaoyueRX](https://github.com/xiaoyueRX)：Realtek RTL8852BE（`10EC:B852` / `B85B`）实验性按需支持与真机固件/DMA 验证（[#242](../../../pull/242)）。
+- [@mitang-tal](https://github.com/mitang-tal)：Realtek RTL8822CE（`10EC:C822`）实验性按需支持与真机测试日志（[#462](../../../pull/462)）。
 - [@GUOLTAI](https://github.com/GUOLTAI)：Apple ID 登录 -22410 的完整排查，找出旧版 iTunes 残留的陈旧 ADI 才是根因（[#244](../../../issues/244)），并第一时间提醒大家不要执行恶意评论里的命令。
 - [@leod86](https://github.com/leod86)：Meteor Lake 平台 Intel AX211（`8086:7E40`，Ma + GF）实验性支持与真机双向验证（[#246](../../../pull/246)）。
 - [@jebhi](https://github.com/jebhi)：收到的 AirDrop 纯文本与 Apple 备忘录自动写入剪贴板（[#248](../../../pull/248)）。

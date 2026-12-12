@@ -117,6 +117,7 @@ Usa la tarjeta PCIe / CNVi integrada en tu portátil o PC — sin adaptador USB 
 | **Realtek** | `devourer` | RTL8852CE | Bajo demanda | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE (`10EC:8922`, Wi-Fi 7)](../RTL8922AE.md) | Solo bajo demanda | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>Medido 22–33 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8852BE (`10EC:B852` / `B85B`) | Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Probado en un PC, 32–40 MB/s en ambos sentidos</sub> |
+| **Realtek** | `devourer` | RTL8822CE (`10EC:C822`) | Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Probado en un PC en ambos sentidos; aún sin agregación de tramas</sub> |
 | Otras | — | Qualcomm, Broadcom, Intel BE211 (radio WH), Intel 9260 / 9560 antiguos (8.ª–9.ª gen.), USB | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
 > **Ascenso y descenso:** Cualquier tarjeta sube de nivel (Bronze → Silver → Gold → Platinum → Diamond) al verificarse con informes de diagnóstico y pruebas de velocidad reales; las regresiones graves sin mantenimiento pueden bajarla de nivel.

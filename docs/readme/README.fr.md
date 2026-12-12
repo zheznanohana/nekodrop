@@ -117,6 +117,7 @@ Utilise la carte Wi-Fi PCIe / CNVi intégrée de votre PC portable ou fixe — a
 | **Realtek** | `devourer` | RTL8852CE | À la demande | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE (`10EC:8922`, Wi-Fi 7)](../RTL8922AE.md) | À la demande uniquement | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>Mesuré 22–33 Mo/s</sub> |
 | **Realtek** | `devourer` | RTL8852BE (`10EC:B852` / `B85B`) | À la demande | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Testé sur un PC, 32–40 Mo/s dans les deux sens</sub> |
+| **Realtek** | `devourer` | RTL8822CE (`10EC:C822`) | À la demande | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Testé sur un PC dans les deux sens ; pas encore d’agrégation de trames</sub> |
 | Autres | — | Qualcomm, Broadcom, Intel BE211 (radio WH), anciens Intel 9260 / 9560 (8e–9e gén.), adaptateurs USB | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
 > **Promotion et rétrogradation :** Toute carte progresse (Bronze → Silver → Gold → Platinum → Diamond) dès que des rapports de diagnostic et mesures réelles répondent aux critères ; les cartes présentant des régressions graves non maintenues peuvent être rétrogradées.

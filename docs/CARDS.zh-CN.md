@@ -30,6 +30,7 @@ nekodrop 通过模块化底层驱动后端（`CardCatalog` + `radio_backend.h`�
 | Intel Wi-Fi 6 AX201（SoF/HR2） | `8086:7AF0`，`SUBSYS_00748086` | `so-a0-hr-b0-68`（`iwx`） | 🧪 社区实测双向可用（少见变体，与常见 AX201 不同）；149 信道自动使用 [20 MHz](AX201-SOF.md#channel-149-20-mhz) |
 | **Realtek RTL8852CE** | `10EC:C852` | 内嵌固件（`devourer`，仅按需接管） | ✅ 已内置；用户实测双向可用，峰值约 **24.5 MB/s**（[#61](../../../issues/61)） |
 | **Realtek RTL8852BE** | `10EC:B852` `B85B` | 内嵌固件（`devourer`，仅按需接管） | 🧪 实验性，已内置；一台 `10EC:B852` 电脑与 iPhone 双向隔空投送已实测：收约 32 MB/s，发 36–40 MB/s |
+| **Realtek RTL8822CE** | `10EC:C822` | 内嵌固件（`devourer`，仅按需接管） | 🧪 实验性，已内置；一台电脑与 iPhone 双向隔空投送已实测，还没有帧聚合（[#462](../../../pull/462)） |
 | **Realtek RTL8922AE** | `10EC:8922` | linux-firmware（`rtw89radio`，仅按需接管） | 🧪 实验性，已与 iPhone 真机双向验证。见 [硬件与测速记录](RTL8922AE.md)。 |
 | **Realtek RTL8832CU**（USB） | `2357:0150`（USB ID） | 内嵌固件（`devourer`，`nekodrop-radio-rtl.exe --usb 2357:0150`，WinUSB 接管，仅按需） | 🧪 实验性，已内置；已实测双向 AirDrop（PC→iPhone 约 2.5 MB/s，iPhone→PC 约 10 MB/s）；发送稳定且在干净机器上验证交还 Wi-Fi 后定 Gold |
 | **MediaTek MT7902** | `14C3:7902` | linux-firmware `WIFI_RAM_CODE_MT7902_1`（移植自 `mt76`，同时连 Wi-Fi（仅 5 GHz）与按需接管） | ✅ 已内置；双向 AirDrop（接收约 15 MB/s，发送约 5 MB/s）与同时连 Wi-Fi 均已真机实测（[#34](../../../pull/34)、[#47](../../../pull/47)） |

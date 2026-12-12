@@ -63,7 +63,7 @@
 | `iwxradio` | `nekodrop-radio.exe` | Intel AX200 / AX201 / AX210 / AX211 / AX411 / AX203 / 9560、BE200 / BE201（实验性） | 移植自 OpenBSD / itlwm 的 `iwx` 驱动（ForbiddenItlwm） |
 | `mtradio` | `nekodrop-radio-mt.exe` | MediaTek MT7902、MT7925 / AMD RZ717、MT7927 / AMD RZ738 | 从 Linux `mt76` 移植到用户态 |
 | `mtkradio` | `nekodrop-radio-mtk.exe` | MediaTek MT7922 / AMD RZ616、MT7921 / AMD RZ608 | 从 Linux `mt76` 移植到用户态 |
-| devourer | `nekodrop-radio-rtl.exe` | Realtek RTL8852CE、RTL8852BE | 基于 winawdl / devourer |
+| devourer | `nekodrop-radio-rtl.exe` | Realtek RTL8852CE、RTL8852BE、RTL8822CE | 基于 winawdl / devourer |
 | `rtw89radio` | `nekodrop-radio-rtw89.exe` | Realtek RTL8922AE | 从 Linux `rtw89` 移植到用户态 |
 
 radio 会加载网卡固件，通过用户态 DMA 和网卡交换数据，然后在同一张卡上开两个“接口”：
