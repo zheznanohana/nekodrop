@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/nekodrop-localsend",
+    "crates/nekodrop-transfer",
     "crates/nekodrop-contracts",
     "crates/nekodrop-plugin-sdk",
     "crates/nekodrop-flclash-link",
@@ -59,3 +61,5 @@ windows-sys = { version = "0.59", features = [
 nekodrop-contracts = { path = "crates/nekodrop-contracts" }
 nekodrop-plugin-sdk = { path = "crates/nekodrop-plugin-sdk" }
 nekodrop-core = { path = "crates/nekodrop-core" }
+nekodrop-transfer = { path = "crates/nekodrop-transfer" }
+nekodrop-localsend = { path = "crates/nekodrop-localsend" }
