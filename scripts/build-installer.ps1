@@ -258,7 +258,12 @@ if ($iscc) {
   if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed ($LASTEXITCODE)" }
   Get-ChildItem "$repo\build\nekodrop-*-setup.exe" | Select-Object Name, Length
 } else {
-  $zip = "$repo\build\nekodrop-2.3.3-windows-x64.zip"
+  $iss = "$repo\installer\nekodrop.iss"
+  $definition = Select-String -LiteralPath $iss -Pattern '^\s*#define\s+AppVersion\s+"([^"]+)"' -CaseSensitive |
+    Select-Object -First 1
+  if (-not $definition) { throw "Could not parse #define AppVersion from $iss" }
+  $appVersion = $definition.Matches[0].Groups[1].Value
+  $zip = "$repo\build\nekodrop-$appVersion-windows-x64.zip"
   Compress-Archive "$stage\*" $zip -Force
   "Inno Setup not found: made $zip instead (unzip, then run install.ps1 as administrator)."
 }
