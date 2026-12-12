@@ -61,11 +61,11 @@
 - **Experimental high-throughput switches (opt-in):** Intel Concurrent mode offers optional **Wi-Fi 6 (HE)** station connectivity and **Data-plane acceleration** (64-slot host STA RX Block Ack reordering + dual async TAP writers, measured 156–200 Mbps multi-connection).
 - **Install and forget:** Single installer, built-in auto-updater (Stable / Preview channels, with optional GitHub mirrors and SHA-256 checks), automatic service recovery, and all experimental features kept strictly opt-in.
 
-## Target architecture
+## Current architecture (v3.0.5-alpha)
 
-[![nekodrop target architecture: a C# client, six Rust protocol engines, a Rust system service, and five user-mode radio backends](../architecture.svg)](../ARCHITECTURE.md)
+[![nekodrop current architecture: a C# client, six Rust protocol engines, a Rust system service, and five user-mode radio backends](../architecture.svg)](../ARCHITECTURE.md)
 
-This diagram shows the migration goal. Some protocol integrations are still in progress. [Architecture and migration status](../ARCHITECTURE.md) · [How it works](../HOW-IT-WORKS.md)
+[Architecture overview](../ARCHITECTURE.md) · [How it works](../HOW-IT-WORKS.md)
 
 ## Speed
 
@@ -171,7 +171,7 @@ More screenshots and every feature: [Using nekodrop](../USAGE.md).
 | [Troubleshooting](../SUPPORT.md) | Common issues, one-click restore, generating a redacted diagnostic report |
 | [Card compatibility](../COMPATIBILITY.md) · [Card status](../CARDS.md) | Full PCI IDs, firmware, per-card notes, and how to port a new card |
 | [Supported file types](../FILE-TYPES.md) | File/folder send rules and limitations |
-| [Architecture overview](../ARCHITECTURE.md) · [How it works](../HOW-IT-WORKS.md) | Target Rust architecture, internals, project status, building from source |
+| [Architecture overview](../ARCHITECTURE.md) · [How it works](../HOW-IT-WORKS.md) | Rust architecture, internals, project status, building from source |
 | [Credits](../CREDITS.md) | Contributors, upstream code sources, licenses |
 | [Hardware Subsidy Program & Transparency Log](../SPONSOR.md) | Wi-Fi card subsidy rules, application workflow, and public income/payout log |
 | [Module guide](../MODULE-GUIDE.md) · [Module reference](../PLUGINS.md) | Writing a module, permissions and settings, getting into the plugin store |
