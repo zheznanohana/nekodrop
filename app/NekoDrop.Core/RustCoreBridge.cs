@@ -79,4 +79,81 @@ public static class RustCoreBridge
 
     public static async Task<JsonNode?> QueryServiceStatusAsync(CancellationToken ct = default) =>
         await RunJsonAsync(["status"], TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+
+    /// <summary>
+    /// Persistent JSON-Lines RPC session to <c>nekodrop-cli.exe daemon</c> so the UI shell
+    /// can call <c>nekodrop-core</c> repeatedly without spawning a new process per request.
+    /// </summary>
+    public sealed class DaemonSession : IDisposable
+    {
+        readonly Process _proc;
+        readonly SemaphoreSlim _gate = new(1, 1);
+        long _nextId;
+
+        DaemonSession(Process proc) => _proc = proc;
+
+        public static DaemonSession? Start()
+        {
+            var exe = Binary();
+            if (exe is null) return null;
+            var start = new ProcessStartInfo(exe)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardInputEncoding = new UTF8Encoding(false),
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+            };
+            start.ArgumentList.Add("daemon");
+            var proc = Process.Start(start);
+            return proc is null ? null : new DaemonSession(proc);
+        }
+
+        public async Task<JsonNode?> CallAsync(string method, JsonObject? parameters = null, CancellationToken ct = default)
+        {
+            await _gate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (_proc.HasExited) return null;
+                var id = Interlocked.Increment(ref _nextId);
+                var req = new JsonObject
+                {
+                    ["id"] = id,
+                    ["method"] = method,
+                    ["params"] = parameters ?? new JsonObject(),
+                };
+                await _proc.StandardInput.WriteLineAsync(req.ToJsonString().AsMemory(), ct).ConfigureAwait(false);
+                await _proc.StandardInput.FlushAsync(ct).ConfigureAwait(false);
+                var line = await _proc.StandardOutput.ReadLineAsync(ct).ConfigureAwait(false);
+                return string.IsNullOrWhiteSpace(line) ? null : JsonNode.Parse(line);
+            }
+            catch (Exception e) when (e is IOException or JsonException or OperationCanceledException)
+            {
+                return null;
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                if (!_proc.HasExited)
+                {
+                    _proc.StandardInput.WriteLine("{\"id\":0,\"method\":\"quit\"}");
+                    _proc.StandardInput.Flush();
+                    if (!_proc.WaitForExit(1500)) _proc.Kill(entireProcessTree: true);
+                }
+            }
+            catch (Exception) { }
+            _proc.Dispose();
+            _gate.Dispose();
+        }
+    }
 }

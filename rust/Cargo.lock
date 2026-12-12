@@ -525,6 +525,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "nekodrop-mta"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "hex",
+ "nekodrop-plugin-sdk",
+ "nekodrop-transfer",
+ "ring",
+ "serde",
+ "serde_json",
+ "socket2 0.5.10",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "nekodrop-plugin-sdk"
 version = "0.1.0"
 dependencies = [
@@ -587,6 +605,24 @@ dependencies = [
  "tokio",
  "unicode-normalization",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "nekodrop-xiaomi"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "hex",
+ "nekodrop-plugin-sdk",
+ "nekodrop-transfer",
+ "ring",
+ "serde",
+ "serde_json",
+ "socket2 0.5.10",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

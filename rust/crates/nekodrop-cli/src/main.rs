@@ -37,9 +37,10 @@ async fn main() -> std::process::ExitCode {
             let preview = args.iter().any(|a| a == "--preview");
             cmd_update_parse(Path::new(file), cur, preview)
         }
+        Some("daemon") => cmd_daemon(),
         Some("selftest") => cmd_selftest(),
         _ => {
-            println!("Usage: nekodrop-cli <status | verify-manifests [repo-root] | plugins <dir> | sandbox-info <module-id> | store-verify <index.json> <index.json.sig> | update-parse <releases.json> <current-ver> [--preview] | selftest>");
+            println!("Usage: nekodrop-cli <status | verify-manifests [repo-root] | plugins <dir> | sandbox-info <module-id> | store-verify <index.json> <index.json.sig> | update-parse <releases.json> <current-ver> [--preview] | daemon | selftest>");
             std::process::ExitCode::SUCCESS
         }
     }
@@ -320,6 +321,37 @@ fn cmd_update_parse(releases_path: &Path, current: &str, preview: bool) -> std::
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+fn cmd_daemon() -> std::process::ExitCode {
+    use std::io::{self, BufRead, Write};
+    let mut state = nekodrop_core::daemon::DaemonState::default();
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = io::BufWriter::new(stdout.lock());
+    for line in stdin.lock().lines().map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(req) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            continue;
+        };
+        if req.get("method").and_then(serde_json::Value::as_str) == Some("quit") {
+            let _ = writeln!(
+                out,
+                "{}",
+                serde_json::json!({"id": req.get("id").cloned().unwrap_or(serde_json::Value::Null), "ok": true, "result": {"bye": true}})
+            );
+            let _ = out.flush();
+            break;
+        }
+        let resp = state.handle_request(&req);
+        if writeln!(out, "{resp}").is_err() || out.flush().is_err() {
+            break;
+        }
+    }
+    std::process::ExitCode::SUCCESS
 }
 
 fn cmd_selftest() -> std::process::ExitCode {
