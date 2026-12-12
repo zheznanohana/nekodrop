@@ -66,11 +66,11 @@
 - **Interruptores experimentales de alto rendimiento (desactivados por defecto):** El modo simultáneo Intel ofrece **Wi-Fi 6 (HE)** y **aceleración de plano de datos** (reordenación STA RX Block Ack de 64 ranuras + doble escritura TAP asíncrona, 156–200 Mbps en descargas multiconexión).
 - **Instalar y olvidar:** Instalador único, actualizador automático integrado (canales Stable / Preview, espejos de GitHub opcionales y verificación SHA-256), recuperación automática del servicio y funciones experimentales desactivadas por defecto.
 
-## Arquitectura prevista
+## Arquitectura actual (v3.0.5-alpha)
 
-[![nekodrop · Arquitectura prevista · C# / Rust / C++](../architecture.svg)](../ARCHITECTURE.md)
+[![nekodrop · Arquitectura actual · C# / Rust / C++](../architecture.svg)](../ARCHITECTURE.md)
 
-El diagrama muestra el objetivo de la migración a Rust. La integración de algunos protocolos sigue en curso. [Arquitectura y progreso de la migración](../ARCHITECTURE.md) · [Cómo funciona](../HOW-IT-WORKS.md)
+[Arquitectura](../ARCHITECTURE.md) · [Cómo funciona](../HOW-IT-WORKS.md)
 
 ## Velocidad
 
@@ -177,7 +177,7 @@ Más capturas y guía completa: [Cómo usar nekodrop](../USAGE.md).
 | [Solución de problemas](../SUPPORT.md) | Errores frecuentes, restauración en un clic y generación de informe de diagnóstico anonimizado |
 | [Compatibilidad de tarjetas](../COMPATIBILITY.md) · [Estado](../CARDS.md) | PCI IDs completos, firmwares, notas por tarjeta y guía de portado |
 | [Tipos de archivo admitidos](../FILE-TYPES.md) | Reglas y límites al enviar archivos y carpetas |
-| [Arquitectura](../ARCHITECTURE.md) · [Cómo funciona](../HOW-IT-WORKS.md) | Arquitectura prevista en Rust, detalles internos, estado y compilación desde fuente |
+| [Arquitectura](../ARCHITECTURE.md) · [Cómo funciona](../HOW-IT-WORKS.md) | Arquitectura actual en Rust, detalles internos, estado y compilación desde fuente |
 | [Créditos](../CREDITS.md) | Colaboradores, código fuente de terceros y licencias |
 | [Programa de ayuda de hardware y registro](../SPONSOR.md) | Reglas de subvención de tarjetas Wi-Fi, flujo de solicitud y registro público |
 | [Guía de módulos](../MODULE-GUIDE.md) · [Referencia de módulos](../PLUGINS.md) | Cómo crear un módulo, permisos y ajustes, publicación en la tienda |

@@ -66,11 +66,11 @@
 - **實驗性高階效能開關（預設關閉）**：Intel 並發模式可選開啟 **Wi-Fi 6 (HE) 上網** 與 **資料面加速**（64 槽位 STA RX Block Ack 重排 + 雙執行緒非同步 TAP 寫入器，多執行緒下行實測 156–200 Mbps）。
 - **裝上就不用管**：單一安裝檔、內建自動更新（穩定版 / 預覽版通道可選，GitHub 下載過慢時可走鏡像，安裝前驗證 SHA-256）、服務異常自動恢復，高風險實驗特性全部預設關閉。
 
-## 目標架構
+## 目前架構 (v3.0.5-alpha)
 
-[![nekodrop · 目標架構 · C# / Rust / C++](../architecture.zh-CN.svg)](../ARCHITECTURE.zh-CN.md)
+[![nekodrop · 目前架構 · C# / Rust / C++](../architecture.zh-CN.svg)](../ARCHITECTURE.zh-CN.md)
 
-圖中展示的是遷移至 Rust 後的目標架構，部分協定仍在整合中。 [全景架構與遷移進度](../ARCHITECTURE.zh-CN.md) · [運作原理](../HOW-IT-WORKS.zh-CN.md)
+[全景架構](../ARCHITECTURE.zh-CN.md) · [運作原理](../HOW-IT-WORKS.zh-CN.md)
 
 ## 速度
 
@@ -177,7 +177,7 @@ Intel AX211（`v2.4.1+`，AX210 家族 A-MPDU 聚合修復後）電腦 → iPhon
 | [常見問題](../SUPPORT.zh-CN.md) | 常見故障排解、一鍵回退、產生去識別化診斷報告 |
 | [網卡相容性](../COMPATIBILITY.zh-CN.md) · [網卡狀態](../CARDS.zh-CN.md) | 完整 PCI ID、韌體、單卡說明與適配新網卡指南 |
 | [可傳送檔案類型](../FILE-TYPES.zh-CN.md) | 檔案/資料夾傳送規則與限制說明 |
-| [全景架構](../ARCHITECTURE.zh-CN.md) · [運作原理](../HOW-IT-WORKS.zh-CN.md) | Rust 目標架構圖、底層原理、開發進度與從原始碼建置 |
+| [全景架構](../ARCHITECTURE.zh-CN.md) · [運作原理](../HOW-IT-WORKS.zh-CN.md) | Rust 架構圖、底層原理、開發進度與從原始碼建置 |
 | [致謝與程式碼來源](../CREDITS.zh-CN.md) | 貢獻者名單、上游開源程式碼來源與授權條款 |
 | [硬體適配補貼計畫與收支紀錄](../SPONSOR.zh-CN.md) | 社群網卡適配補貼規則、申請流程與收支明細 |
 | [模組製作指南](../MODULE-GUIDE.md) · [模組規範](../PLUGINS.md) | 自製模組、權限與設定、上架外掛商店 |

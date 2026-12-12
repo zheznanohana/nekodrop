@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1000" width="1200" height="1000" role="img" aria-labelledby="title desc" lang="en">
-  <title id="title">nekodrop · Target architecture</title>
+  <title id="title">nekodrop · Current architecture</title>
   <desc id="desc">The C# client directs Rust engines. AirDrop uses AWDL, other protocols use the LAN. The Rust system service manages radios separately from file transfers.</desc>
   <defs>
     <linearGradient id="brand" x2="1" y2="1"><stop stop-color="#aaa5ff"/><stop offset="1" stop-color="#6554e9"/></linearGradient>
@@ -31,7 +31,7 @@
   </g>
   <text x="103" y="60" class="brand" text-anchor="start">nekodrop</text>
   <path stroke="#374763" d="M277 34L277 65"/>
-  <text x="302" y="59" class="title" text-anchor="start">Target architecture</text>
+  <text x="302" y="59" class="title" text-anchor="start">Current architecture</text>
   <path class="flow" d="M785 50h46"/><text x="848" y="57" class="body" text-anchor="start">File data</text>
   <path class="ctl" d="M978 50h46"/><text x="1042" y="57" class="body" text-anchor="start">Control</text>
 

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1000" width="1200" height="1000" role="img" aria-labelledby="title desc" lang="zh-CN">
-  <title id="title">nekodrop · 目标架构</title>
+  <title id="title">nekodrop · 当前架构</title>
   <desc id="desc">C# 客户端向 Rust 协议核心发出请求。AirDrop 走 AWDL，其他协议使用局域网。Rust 系统服务独立管理无线电，不转发文件。</desc>
   <defs>
     <linearGradient id="brand" x2="1" y2="1"><stop stop-color="#aaa5ff"/><stop offset="1" stop-color="#6554e9"/></linearGradient>
@@ -31,7 +31,7 @@
   </g>
   <text x="103" y="60" class="brand" text-anchor="start">nekodrop</text>
   <path stroke="#374763" d="M277 34L277 65"/>
-  <text x="302" y="59" class="title" text-anchor="start">目标架构</text>
+  <text x="302" y="59" class="title" text-anchor="start">当前架构</text>
   <path class="flow" d="M785 50h46"/><text x="848" y="57" class="body" text-anchor="start">文件数据</text>
   <path class="ctl" d="M978 50h46"/><text x="1042" y="57" class="body" text-anchor="start">控制指令</text>
 
