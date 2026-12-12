@@ -409,6 +409,7 @@ dependencies = [
  "hex",
  "libc",
  "log",
+ "nekodrop-transfer",
  "plist",
  "rand",
  "rcgen",
@@ -419,7 +420,6 @@ dependencies = [
  "socket2 0.5.10",
  "tokio",
  "tokio-rustls",
- "unicode-normalization",
  "uuid",
  "windows",
 ]
@@ -460,6 +460,7 @@ dependencies = [
  "base64 0.22.1",
  "hex",
  "nekodrop-contracts",
+ "nekodrop-transfer",
  "p256",
  "regex",
  "serde",
@@ -493,6 +494,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "nekodrop-localsend"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "nekodrop-contracts",
+ "nekodrop-plugin-sdk",
+ "nekodrop-transfer",
+ "rcgen",
+ "rustls",
+ "rustls-pemfile",
+ "serde_json",
+ "sha2",
+ "socket2 0.5.10",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "uuid",
+]
+
+[[package]]
 name = "nekodrop-plugin-sdk"
 version = "0.1.0"
 dependencies = [
@@ -520,6 +542,21 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "windows-service",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "nekodrop-transfer"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "libc",
+ "regex",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "unicode-normalization",
  "windows-sys 0.59.0",
 ]
 
