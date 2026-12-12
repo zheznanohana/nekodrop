@@ -77,7 +77,7 @@ $WifiChips = @{
   '10EC:B85B' = @('supported-rtl', 'Realtek RTL8852BE')
   '10EC:B851' = @('rtl', 'Realtek RTL8851BE')
   '10EC:8922' = @('supported-rtw89', 'Realtek RTL8922AE')
-  '10EC:C822' = @('rtl', 'Realtek RTL8822CE')
+  '10EC:C822' = @('supported-rtl', 'Realtek RTL8822CE (experimental)')
   '10EC:B822' = @('rtl', 'Realtek RTL8822BE')
   '10EC:C821' = @('rtl', 'Realtek RTL8821CE')
   '10EC:D723' = @('rtl', 'Realtek RTL8723DE')
@@ -200,7 +200,7 @@ function Test-KnownWifiId([string]$InstanceId) {
 # The supported-card check: exact Intel, Realtek, MediaTek and TP-Link USB IDs,
 # with a 4-hex boundary so a 5-digit device ID (e.g. DEV_43F01, DEV_C8520 or
 # PID_01500) can never match.
-$SupportedCardPattern = '^(?:PCI\\(?:VEN_8086&DEV_(' + ($SupportedIntelIds -join '|') + ')|VEN_8086&DEV_272B|VEN_10EC&DEV_(C852|B852|B85B|8922)|VEN_14C3&DEV_(7902|7961|0608|7922|0616|7925|0717|7927|6639|0738))|USB\\VID_2357&PID_0150)(?=&|\\|$)'
+$SupportedCardPattern = '^(?:PCI\\(?:VEN_8086&DEV_(' + ($SupportedIntelIds -join '|') + ')|VEN_8086&DEV_272B|VEN_10EC&DEV_(C852|C822|B852|B85B|8922)|VEN_14C3&DEV_(7902|7961|0608|7922|0616|7925|0717|7927|6639|0738))|USB\\VID_2357&PID_0150)(?=&|\\|$)'
 # 8086:7740 is the Arrow Lake CNVi slot. Which radio module sits on it (AX203
 # HR, AX211 GF, BE201/BE211 Wi-Fi 7) the radio only reads at bring-up, so the
 # card failed there with "unsupported card: Bz with RF type ..." (#30). Intel's
@@ -411,7 +411,7 @@ if ($SelfTest) {
   function Ascii([string]$s) { return ("$s" -cmatch '^[\x09\x0A\x0D\x20-\x7E]*$') }
 
   # Exact supported IDs with a 4-hex boundary.
-  if ($SupportedCardPattern -ne '^(?:PCI\\(?:VEN_8086&DEV_(43F0|A0F0|02F0|06F0|34F0|3DF0|4DF0|2723|2725|7A70|7AF0|51F0|51F1|54F0|7F70|7740|A840|7E40|E440)|VEN_8086&DEV_272B|VEN_10EC&DEV_(C852|B852|B85B|8922)|VEN_14C3&DEV_(7902|7961|0608|7922|0616|7925|0717|7927|6639|0738))|USB\\VID_2357&PID_0150)(?=&|\\|$)') {
+  if ($SupportedCardPattern -ne '^(?:PCI\\(?:VEN_8086&DEV_(43F0|A0F0|02F0|06F0|34F0|3DF0|4DF0|2723|2725|7A70|7AF0|51F0|51F1|54F0|7F70|7740|A840|7E40|E440)|VEN_8086&DEV_272B|VEN_10EC&DEV_(C852|C822|B852|B85B|8922)|VEN_14C3&DEV_(7902|7961|0608|7922|0616|7925|0717|7927|6639|0738))|USB\\VID_2357&PID_0150)(?=&|\\|$)') {
     $fail += "supported-card pattern changed: $SupportedCardPattern"
   }
   foreach ($mtkDev in '7902', '7961', '0608', '7922', '0616') {
@@ -450,6 +450,12 @@ if ($SelfTest) {
     if ($okRtlBe -notmatch $SupportedCardPattern) { $fail += "$okRtlBe not accepted" }
     $rc = Classify-WifiCard $okRtlBe
     if ($rc.Kind -ne 'supported-rtl' -or $rc.Chip -ne 'Realtek RTL8852BE') { $fail += "$okRtlBe classified as $($rc.Kind) / $($rc.Chip)" }
+  }
+  # RTL8822CE (10EC:C822, #437): with and without SUBSYS, in either case.
+  foreach ($okRtl8822 in 'PCI\VEN_10EC&DEV_C822&SUBSYS_37501A3B&REV_00\6&4FEFEC1&0&0030020B', 'PCI\VEN_10EC&DEV_C822', 'pci\ven_10ec&dev_c822&subsys_37501a3b') {
+    if ($okRtl8822 -notmatch $SupportedCardPattern) { $fail += "$okRtl8822 not accepted" }
+    $rc = Classify-WifiCard $okRtl8822
+    if ($rc.Kind -ne 'supported-rtl' -or $rc.Chip -ne 'Realtek RTL8822CE (experimental)') { $fail += "$okRtl8822 classified as $($rc.Kind) / $($rc.Chip)" }
   }
   foreach ($okRtw89 in 'PCI\VEN_10EC&DEV_8922&SUBSYS_892210EC&REV_01\4&1', 'PCI\VEN_10EC&DEV_8922', 'PCI\VEN_10EC&DEV_8922\4&1', 'pci\ven_10ec&dev_8922&subsys_892210ec') {
     if ($okRtw89 -notmatch $SupportedCardPattern) { $fail += "$okRtw89 not accepted" }

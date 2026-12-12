@@ -28,7 +28,12 @@
 </p>
 
 <p align="center">
-  <a href="https://trendshift.io/repositories/374013" target="_blank"><img src="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%2B%2B" alt="zheznanohana/nekodrop | Trendshift #4 C++ Repository of the Day" width="250" height="55"></a>
+  <a href="https://trendshift.io/repositories/374013?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-374013" target="_blank" rel="noopener noreferrer">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%23&amp;theme=dark"/>
+      <img src="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%23" alt="zheznanohana%2Fnekodrop | Trendshift" width="250" height="55"/>
+    </picture>
+  </a>
 </p>
 
 > [!CAUTION]
@@ -44,7 +49,7 @@
 
 | Ecosystem / Protocol | Peer Devices | Zero-App on Peer? | Notes |
 |---|---|---|---|
-| **Apple AirDrop** (native AWDL) | iPhone · iPad · Mac | ✅ Native | Appears directly in Apple's AirDrop sheet; **53 MB/s** both ways; supports **Contacts Only** (Apple ID sign-in or Mac cert import) and iOS / iPadOS 26.x |
+| **Apple AirDrop** (native AWDL) | iPhone · iPad · Mac | ✅ Native | Appears directly in Apple's AirDrop sheet; up to **74.6 MB/s**; supports **Contacts Only** (Apple ID sign-in or Mac cert import) and iOS / iPadOS 26.x |
 | **Android Mutual Transmission Alliance** (MTA v2, experimental) | Tested: OPPO · OnePlus · realme; vivo · Honor untested | ✅ Native | BLE radar discovery & fast bidirectional LAN transfers on the same Wi-Fi, plus a privacy-redacted BLE diagnostic scanner (opt-in) |
 | **Xiaomi Share** (HyperOS / MIUI, experimental) | Xiaomi, Redmi, HyperOS / MIUI | ✅ Built in | Sign in to a Xiaomi account in NekoDrop once by QR. NekoDrop then uses native Lyra / mDNS for both PC → phone and phone → PC on the same LAN, with no per-transfer QR, ADB or Xiaomi PC Manager. Tested on hardware: PC → phone with Xiaomi 12S Ultra and 17 Pro Max; phone → PC with Xiaomi 12S Ultra and 17 Pro Max. QR receive remains as a fallback for legacy devices |
 | **Google Quick Share** (experimental) | Pixel · Samsung · other Android phones with built-in Quick Share | ✅ Native | Bidirectional on the same LAN; verify the code on both devices before accepting. Set the phone's visibility to Everyone; no Wi-Fi Direct or contacts mode yet (opt-in; report your phone in [#128](../../../../issues/128)) |
@@ -54,7 +59,7 @@
 
 ## Highlights
 
-- **53 MB/s both ways:** 846 MB transferred in ~16 s with 0 drops on an Intel AX201, reliable back-to-back sends, and no idle BLE interference knocking unlocked iPhones off Wi-Fi ([benchmarks](#speed)).
+- **Up to 74.6 MB/s:** the native Rust AirDrop engine in v3 moved the same 846 MB file at 74.6 MB/s, about 30% faster than the old engine; on an Intel AX201, 53 MB/s both ways and 846 MB transferred in ~16 s with 0 drops on an Intel AX201, reliable back-to-back sends, and no idle BLE interference knocking unlocked iPhones off Wi-Fi ([benchmarks](#speed)).
 - **Stay online while using AirDrop:** Intel and MediaTek (MT7902 / MT7925 / MT7922) run **Concurrent mode** (Wi-Fi + AirDrop on one card); keeps your original Windows Wi-Fi MAC address by default (preserving DHCP leases and MAC filters) and gracefully returns the card to Windows on unsupported router encryption (such as WPA/TKIP mixed mode).
 - **Pure user-mode, zero kernel drivers:** Powered by a UMDF register-proxy driver and 5 user-mode radio backends (Intel / MediaTek / Realtek). **No disabling Secure Boot, no Windows Test Signing mode**, and one-click rollback to stock Windows Wi-Fi.
 - **Native Windows UX:** AirDrop-style radar view, Windows 11 first-level Explorer right-click (**Send with nekodrop**), a drop window at the screen edge for sending dragged files, links or web images to one or several devices, Ctrl+V to paste files / screenshots / text to send, default send devices, Windows Share sheet integration, rich toast preview with one-click clipboard copy, clear unsupported file/folder warning cards ([supported file types](../FILE-TYPES.md)), and one-click clear staged files.
@@ -68,6 +73,8 @@
 This diagram shows the migration goal. Some protocol integrations are still in progress. [Architecture and migration status](../ARCHITECTURE.md) · [How it works](../HOW-IT-WORKS.md)
 
 ## Speed
+
+**v3 native AirDrop engine** (`v3.0.0+`): the same 846 MB file to the same iPhone went from 57.3 MB/s on the old engine to **74.6 MB/s**, about 30% faster (another run: 68.8 MB/s).
 
 Measured on Intel AX201, Windows 11, `v2.2.9+` with High-throughput mode (HE80 + MTU 1500):
 
@@ -100,7 +107,8 @@ Uses your laptop or desktop's built-in PCIe / CNVi Wi-Fi card — no external US
 | **Intel** | `iwxradio` | Rare AX201 SoF/HR2 variant ([notes](../AX201-SOF.md), `7AF0` + `SUBSYS_00748086`) | Concurrent Wi-Fi / On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Uses 20 MHz on ch 149 automatically</sub> |
 | **Intel** | `iwxradio` | AX211 (Meteor Lake CNVi, `8086:7E40`, Ma) | Concurrent Wi-Fi / On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Single-card test, slow off ch 149</sub> |
 | **Intel** | `iwxradio` | BE201 (Wi-Fi 7, CNVi, `8086:A840`) | Concurrent (experimental) / On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Concurrent RX stalls, FW reboot on rejoin</sub> |
-| **Intel** | `iwxradio` | BE200 (Wi-Fi 7, MLD, `8086:272B`) | On demand (Concurrent disabled for now) | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Works both ways; large receives stall</sub> |
+| **Intel** | `iwxradio` | BE200 (Wi-Fi 7, MLD, `8086:272B`) | Concurrent (experimental) / On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Cross-channel Concurrent receive peaks at 25.8 MB/s with Wi-Fi up; sending ~2.5 MB/s</sub> |
+| **Intel** | `iwxradio` | AX211 / BE211 (Panther Lake, Sc CNVi, `8086:E440`, GF radio) | Concurrent / On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Both ways on one machine; no speed record yet</sub> |
 | **MediaTek / AMD** | `mtradio` | MT7925 / AMD RZ717 | 5 GHz Concurrent Wi-Fi / On demand | <img src="../badges/tier-diamond.png" alt="Diamond" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7902 | 5 GHz Concurrent Wi-Fi / On demand | <img src="../badges/tier-platinum.png" alt="Platinum" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7927 / AMD RZ738 (`14C3:7927` / `6639` / `0738`, Wi-Fi 7) | On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Experimental, single-card test</sub> |
@@ -109,8 +117,9 @@ Uses your laptop or desktop's built-in PCIe / CNVi Wi-Fi card — no external US
 | **Realtek** | `devourer` | RTL8852CE | On demand | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE (`10EC:8922`, Wi-Fi 7)](../RTL8922AE.md) | On demand only | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>Measured 22–33 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8852BE (`10EC:B852` / `B85B`) | On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>One PC tested, 32–40 MB/s both ways</sub> |
+| **Realtek** | `devourer` | RTL8822CE (`10EC:C822`) | On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>One PC tested both ways; no frame aggregation yet</sub> |
 | **Realtek** | `devourer` | RTL8832CU (USB, `2357:0150`, C8852C die) | On demand only (WinUSB takeover, offline while active) | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>🧪 Experimental, two-way tested</sub> |
-| Other | — | Qualcomm, Broadcom, Intel BE211, legacy Intel 9260 / 9560 (8th–9th gen), other USB adapters | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
+| Other | — | Qualcomm, Broadcom, Intel BE211 (WH radio), legacy Intel 9260 / 9560 (8th–9th gen), other USB adapters | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
 > **USB adapters (experimental):** the Realtek RTL8832CU (USB, `2357:0150`) is driven by `nekodrop-radio-rtl.exe --usb 2357:0150` after a WinUSB binding. On-demand only: binding and takeover need administrator rights, the card is offline while AirDrop has it, and it is handed back to the Realtek / TP-Link driver afterwards. Two-way AirDrop is tested with an iPhone (PC→iPhone ~2.5 MB/s, iPhone→PC ~11 MB/s), so the tier is a provisional Silver; it becomes Gold once TX is stable and Wi-Fi hand-back works. Other USB adapters still need a port.
 

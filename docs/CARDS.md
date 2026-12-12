@@ -32,6 +32,7 @@ Quick summary of currently active cards:
 | **Realtek RTL8852CE** | `10EC:C852` | embedded (`devourer`, On-Demand only) | ✅ built in; two-way AirDrop confirmed in user reports up to **~24.5 MB/s** ([#61](../../../issues/61)) |
 | Intel Wi-Fi 6E AX211 on Meteor Lake (Ma, CNVi) | `8086:7E40` | linux-firmware `ma-b0-gf-a0-89` + PNVM (`iwx` AX210 transport + MLD path, Concurrent & On-Demand) | 🧪 experimental, built in; AirDrop works both ways on one tested PC |
 | **Realtek RTL8852BE** | `10EC:B852` `B85B` | embedded (`devourer`, On-Demand only) | 🧪 experimental, built in; two-way AirDrop with an iPhone tested on one `10EC:B852` PC: about 32 MB/s from and 36–40 MB/s to the iPhone |
+| **Realtek RTL8822CE** | `10EC:C822` | embedded (`devourer`, On-Demand only) | 🧪 experimental, built in; two-way AirDrop with an iPhone tested on one PC; no frame aggregation yet ([#462](../../../pull/462)) |
 | **Realtek RTL8922AE** | `10EC:8922` | linux-firmware (`rtw89radio`, On-Demand only) | 🧪 experimental, two-way AirDrop tested with an iPhone. See [hardware and benchmarks](RTL8922AE.md). |
 | **Realtek RTL8832CU** (USB) | `2357:0150` (USB ID) | embedded (`devourer`, `nekodrop-radio-rtl.exe --usb 2357:0150`, WinUSB takeover, On-Demand only) | 🧪 experimental, built in; two-way AirDrop tested (PC→iPhone ~2.5 MB/s, iPhone→PC ~10 MB/s); Gold once TX is stable and Wi-Fi hand-back is verified on a clean machine |
 | Intel SnJ `2726`, QnJ `2720`, Ma `2729` | `8086:` | not shipped upstream | ❌ |

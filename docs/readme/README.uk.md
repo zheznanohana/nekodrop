@@ -28,7 +28,12 @@
 </p>
 
 <p align="center">
-  <a href="https://trendshift.io/repositories/374013" target="_blank"><img src="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%2B%2B" alt="zheznanohana/nekodrop | Trendshift #4 C++ Repository of the Day" width="250" height="55"></a>
+  <a href="https://trendshift.io/repositories/374013?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-374013" target="_blank" rel="noopener noreferrer">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%23&amp;theme=dark"/>
+      <img src="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%23" alt="zheznanohana%2Fnekodrop | Trendshift" width="250" height="55"/>
+    </picture>
+  </a>
 </p>
 
 > [!CAUTION]
@@ -44,7 +49,7 @@
 
 | Екосистема / Протокол | Пристрої | Без додатка на телефоні? | Примітки |
 |---|---|---|---|
-| **Apple AirDrop** (нативний AWDL) | iPhone · iPad · Mac | ✅ Нативно | З'являється прямо в системному меню AirDrop; **53 МБ/с** в обидва боки; підтримує **Лише контакти** (вхід через Apple ID або імпорт сертифіката Mac) та iOS / iPadOS 26.x |
+| **Apple AirDrop** (нативний AWDL) | iPhone · iPad · Mac | ✅ Нативно | З'являється прямо в системному меню AirDrop; до **74,6 МБ/с**; підтримує **Лише контакти** (вхід через Apple ID або імпорт сертифіката Mac) та iOS / iPadOS 26.x |
 | **Android Mutual Transmission Alliance** (MTA v2, експерим.) | Перевірено: OPPO · OnePlus · realme; vivo · Honor не тестувалися | ✅ Нативно | Виявлення через BLE-радар та швидка двостороння передача в одній мережі Wi-Fi, плюс знеособлений BLE-сканер діагностики (вимк. за замовчуванням) |
 | **Xiaomi Share** (HyperOS / MIUI, експерим.) | Xiaomi, Redmi, HyperOS / MIUI | ✅ Вбудовано | Один раз увійдіть в акаунт Xiaomi за QR у NekoDrop. Далі нативний Lyra / mDNS забезпечує передавання ПК ↔ телефон у тій самій LAN без QR для кожної передачі, ADB чи Xiaomi PC Manager. Перевірено на реальному обладнанні: ПК → телефон із Xiaomi 12S Ultra та 17 Pro Max; телефон → ПК із Xiaomi 12S Ultra та 17 Pro Max. Приймання за QR збережено для старих пристроїв |
 | **Google Quick Share** (експерим.) | Pixel · Samsung · інші Android із вбудованим Quick Share | ✅ Нативно | Двостороння передача в одній LAN; звірте код на обох пристроях перед прийомом. Встановіть видимість «Усі»; Wi-Fi Direct і режим контактів поки не підтримуються (вимк. за замовчуванням; повідомляйте моделі в [#128](../../../../issues/128)) |
@@ -54,7 +59,7 @@
 
 ## Ключові переваги
 
-- **53 МБ/с в обидва боки:** 846 МБ за ~16 с із 0 втрат на Intel AX201, стабільні послідовні відправки без BLE-перешкод, що скидають Wi-Fi на розблокованому iPhone ([виміри](#швидкість)).
+- **До 74,6 МБ/с:** нативний Rust-рушій AirDrop у v3 передав той самий файл 846 МБ на 74,6 МБ/с — приблизно на 30% швидше за старий рушій; на Intel AX201 — 53 МБ/с в обидва боки, 846 МБ за ~16 с із 0 втрат на Intel AX201, стабільні послідовні відправки без BLE-перешкод, що скидають Wi-Fi на розблокованому iPhone ([виміри](#швидкість)).
 - **Інтернет не зникає під час AirDrop:** Intel та MediaTek (MT7902 / MT7925 / MT7922) підтримують **одночасний режим (Concurrent)** (Wi-Fi + AirDrop на одній карті); за замовчуванням зберігається рідна MAC-адреса Windows (DHCP і MAC-фільтри продовжують працювати), а при непідтримуваному шифруванні роутера (напр., змішаний WPA/TKIP) карта коректно повертається Windows.
 - **Чистий user-mode, без драйверів ядра:** Працює через UMDF-проксі регістрів та 5 радіобекендів в просторі користувача (Intel / MediaTek / Realtek). **Не потрібно вимикати Secure Boot або вмикати тестовий режим Windows**; повернення до штатного Wi-Fi Windows в один клік.
 - **Нативний інтерфейс Windows:** Радар у стилі AirDrop, пункт першого рівня у контекстному меню Windows 11 (**Надіслати через nekodrop**), плаваюче вікно біля краю екрана (перетягування файлів, посилань та веб-зображень на один чи кілька пристроїв), Ctrl+V для надсилання файлів / скриншотів / тексту, пристрої за замовчуванням, інтеграція з панеллю «Поділитися» Windows, попередній перегляд у сповіщеннях із копіюванням у буфер в один клік, зрозумілі картки для непідтримуваних типів ([підтримувані типи](../FILE-TYPES.md)) та очищення черги в один клік.
@@ -68,6 +73,8 @@
 Схема показує архітектуру після переходу на Rust. Інтеграція деяких протоколів ще триває. [Архітектура та перебіг переходу](../ARCHITECTURE.md) · [Як це працює](../HOW-IT-WORKS.md)
 
 ## Швидкість
+
+**Нативний рушій AirDrop у v3** (`v3.0.0+`): той самий файл 846 МБ на той самий iPhone — 57,3 МБ/с на старому рушії та **74,6 МБ/с** на v3, приблизно на 30% швидше (інший вимір: 68,8 МБ/с).
 
 Виміряно на Intel AX201, Windows 11, `v2.2.9+` у режимі високої пропускної здатності (HE80 + MTU 1500):
 
@@ -100,7 +107,8 @@ Intel AX211 (`v2.4.1+`, після виправлення A-MPDU сімейст�
 | **Intel** | `iwxradio` | Рідкісний варіант AX201 SoF/HR2 ([нотатки](../AX201-SOF.md), `7AF0` + `SUBSYS_00748086`) | Одночасний Wi-Fi / За запитом | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>На каналі 149 автоматично 20 МГц</sub> |
 | **Intel** | `iwxradio` | AX211 (Meteor Lake CNVi, `8086:7E40`, Ma) | Одночасний Wi-Fi / За запитом | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Тест 1 карти, повільно поза ch 149</sub> |
 | **Intel** | `iwxradio` | BE201 (Wi-Fi 7, CNVi, `8086:A840`) | Одночасний (експ.) / За запитом | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Зависання RX у concurrent, перезапуск FW</sub> |
-| **Intel** | `iwxradio` | BE200 (Wi-Fi 7, MLD, `8086:272B`) | За запитом (одночасний вимкнено) | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Працює в обидва боки; приймання великих файлів обривається</sub> |
+| **Intel** | `iwxradio` | BE200 (Wi-Fi 7, MLD, `8086:272B`) | Одночасний (експериментально) / За запитом | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Одночасне приймання між каналами до 25,8 МБ/с без розриву Wi-Fi; надсилання ~2,5 МБ/с</sub> |
+| **Intel** | `iwxradio` | AX211 / BE211 (Panther Lake, Sc CNVi, `8086:E440`, радіо GF) | Одночасний / За запитом | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Обидва напрямки на одній машині; замірів швидкості ще немає</sub> |
 | **MediaTek / AMD** | `mtradio` | MT7925 / AMD RZ717 | 5 ГГц одночасний Wi-Fi / За запитом | <img src="../badges/tier-diamond.png" alt="Diamond" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7902 | 5 ГГц одночасний Wi-Fi / За запитом | <img src="../badges/tier-platinum.png" alt="Platinum" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7927 / AMD RZ738 (`14C3:7927` / `6639` / `0738`, Wi-Fi 7) | За запитом | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Експериментально, перевірено на одній карті</sub> |
@@ -109,7 +117,8 @@ Intel AX211 (`v2.4.1+`, після виправлення A-MPDU сімейст�
 | **Realtek** | `devourer` | RTL8852CE | За запитом | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE (`10EC:8922`, Wi-Fi 7)](../RTL8922AE.md) | Лише за запитом | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>Виміряно 22–33 МБ/с</sub> |
 | **Realtek** | `devourer` | RTL8852BE (`10EC:B852` / `B85B`) | За запитом | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Перевірено на одному ПК, 32–40 МБ/с в обидва боки</sub> |
-| Інші | — | Qualcomm, Broadcom, Intel BE211, старі Intel 9260 / 9560 (8–9 пок.), USB-адаптери | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
+| **Realtek** | `devourer` | RTL8822CE (`10EC:C822`) | За запитом | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Перевірено на одному ПК в обидва боки; агрегації кадрів поки немає</sub> |
+| Інші | — | Qualcomm, Broadcom, Intel BE211 (радіо WH), старі Intel 9260 / 9560 (8–9 пок.), USB-адаптери | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
 > **Підвищення та пониження:** Карта підвищується у рівні (Bronze → Silver → Gold → Platinum → Diamond) після підтвердження діагностичним звітом та вимірами швидкості; у разі серйозних невиправлених регресій рівень може бути знижено.
 > Невказані карти не підтримують AWDL. Повний список PCI ID, прошивок і посібник із портування: **[Сумісність карт](../COMPATIBILITY.md)** · **[Статус і портування](../CARDS.md)**.

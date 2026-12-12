@@ -28,7 +28,12 @@
 </p>
 
 <p align="center">
-  <a href="https://trendshift.io/repositories/374013" target="_blank"><img src="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%2B%2B" alt="zheznanohana/nekodrop | Trendshift #4 C++ Repository of the Day" width="250" height="55"></a>
+  <a href="https://trendshift.io/repositories/374013?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-374013" target="_blank" rel="noopener noreferrer">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%23&amp;theme=dark"/>
+      <img src="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%23" alt="zheznanohana%2Fnekodrop | Trendshift" width="250" height="55"/>
+    </picture>
+  </a>
 </p>
 
 > [!CAUTION]
@@ -44,7 +49,7 @@
 
 | 生态 / 协议 | 对端设备 | 是否免装 App | 说明 |
 |---|---|---|---|
-| **Apple AirDrop**（原生 AWDL） | iPhone · iPad · Mac | ✅ 原生免装 | 直接出现在苹果隔空投送列表，实测双向 **53 MB/s**；支持「仅限联系人」（Apple ID / 导入 Mac 证书）与 iOS / iPadOS 26.x |
+| **Apple AirDrop**（原生 AWDL） | iPhone · iPad · Mac | ✅ 原生免装 | 直接出现在苹果隔空投送列表，实测最高 **74.6 MB/s**；支持「仅限联系人」（Apple ID / 导入 Mac 证书）与 iOS / iPadOS 26.x |
 | **安卓互传联盟**（MTA v2，实验性） | 已实测：OPPO · 一加 · 真我；vivo · 荣耀待实测 | ✅ 原生免装 | 同局域网 Wi-Fi 下 BLE 雷达自动发现、双向高速收发，内置隐私脱敏 BLE 诊断扫描器（默认关闭，可在设置开启） |
 | **小米互传**（澎湃 OS / MIUI，实验性） | 小米、Redmi、澎湃 OS / MIUI | ✅ 手机自带，免装 App | 首次在 NekoDrop 扫码登录小米账号一次；之后同一局域网内通过原生 Lyra / mDNS 双向收发电脑 ↔ 手机，无需逐次二维码、ADB 或小米电脑管家。真机验证：电脑 → 手机为 Xiaomi 12S Ultra、17 Pro Max；手机 → 电脑为 Xiaomi 12S Ultra、17 Pro Max。旧设备仍可使用扫码接收作为兼容回退 |
 | **Google Quick Share**（实验性） | Pixel · 三星 · 其他内置快速分享的 Android | ✅ 原生免装 | 同局域网双向收发，接收前核对两端验证码；手机端接收范围需设为「所有人」，暂不支持 Wi-Fi Direct 与联系人模式（默认关闭，欢迎在 [#128](../../issues/128) 反馈机型） |
@@ -54,7 +59,7 @@
 
 ## 核心亮点
 
-- **双向 53 MB/s 极速直连**：Intel AX201 实测 846 MB 文件约 16 秒传完、0 丢包，连发稳定不掉线，且不干扰亮屏 iPhone 的正常 Wi-Fi（[实测数据](#速度)）。
+- **最高 74.6 MB/s 极速直连**：v3 原生 Rust AirDrop 引擎同一个 846 MB 文件实测 74.6 MB/s，比旧引擎快约 30%；Intel AX201 双向 53 MB/s， 846 MB 文件约 16 秒传完、0 丢包，连发稳定不掉线，且不干扰亮屏 iPhone 的正常 Wi-Fi（[实测数据](#速度)）。
 - **单卡同时上网 + AirDrop**：Intel 与 MediaTek（MT7902 / MT7925 / MT7922）支持**并发模式**，一张网卡同时连 Wi-Fi 上网与收发 AirDrop；默认沿用原网卡 MAC 地址（路由器 DHCP 固定 IP、MAC 过滤照常生效），遇到 WPA/TKIP 混合加密等旧路由器时自动说明原因并优雅退回 Windows Wi-Fi。
 - **纯用户态、零内核驱动门槛**：基于 UMDF 寄存器代理驱动与 5 套独立用户态无线电后端（Intel / MediaTek / Realtek），**无需关闭 Secure Boot、无需开启 Windows 测试模式**，出问题一键回退到 Windows 原厂 Wi-Fi。
 - **像原生系统一样顺手**：AirDrop 风格雷达视图、资源管理器一级右键 **用 nekodrop 发送**、拖文件、网页链接或网页图片到屏幕边的悬浮窗发给一台或多台设备、Ctrl+V 粘贴文件 / 截图 / 文字发送、默认发送设备、Windows 共享面板、系统通知预览与一键复制剪贴板、不可发送文件类型/文件夹清晰引导卡片（[支持的文件类型](docs/FILE-TYPES.zh-CN.md)）、一键清空待发送列表。
@@ -68,6 +73,8 @@
 图中展示的是迁移目标，部分协议仍在接入。查看[全景架构与迁移进度](docs/ARCHITECTURE.zh-CN.md) · [工作原理](docs/HOW-IT-WORKS.zh-CN.md)
 
 ## 速度
+
+**v3 原生 AirDrop 引擎**（`v3.0.0+`）：同一个 846 MB 文件、同一台 iPhone，旧引擎 57.3 MB/s，v3 **74.6 MB/s**，约快 30%（另一次 68.8 MB/s）。
 
 Intel AX201、Windows 11、`v2.2.9+`，开启高吞吐模式（HE80 + MTU 1500）实测：
 
@@ -100,7 +107,8 @@ Intel AX211（`v2.4.1+`，AX210 家族 A-MPDU 聚合修复后）电脑 → iPhon
 | **Intel** | `iwxradio` | AX201 少见 SoF/HR2 变体（[说明](docs/AX201-SOF.md)，`7AF0` + `SUBSYS_00748086`） | 同时连 Wi-Fi / 按需 | <img src="docs/badges/tier-silver.png" alt="Silver" height="24"><br><sub>149 信道自动用 20 MHz</sub> |
 | **Intel** | `iwxradio` | AX211（Meteor Lake CNVi，`8086:7E40`，Ma） | 同时连 Wi-Fi / 按需 | <img src="docs/badges/tier-silver.png" alt="Silver" height="24"><br><sub>单机已测，异信道降速</sub> |
 | **Intel** | `iwxradio` | BE201（Wi-Fi 7，CNVi，`8086:A840`） | 同时联网（实验性）/ 按需 | <img src="docs/badges/tier-silver.png" alt="Silver" height="24"><br><sub>并发大文件卡住、重连重启固件</sub> |
-| **Intel** | `iwxradio` | BE200（Wi-Fi 7，MLD，`8086:272B`） | 按需（暂不支持同时连 Wi-Fi） | <img src="docs/badges/tier-silver.png" alt="Silver" height="24"><br><sub>双向已跑通，收大文件会中断</sub> |
+| **Intel** | `iwxradio` | BE200（Wi-Fi 7，MLD，`8086:272B`） | 同时连 Wi-Fi（实验性）/ 按需 | <img src="docs/badges/tier-silver.png" alt="Silver" height="24"><br><sub>跨信道并发接收峰值 25.8 MB/s，Wi-Fi 不掉线；发送约 2.5 MB/s</sub> |
+| **Intel** | `iwxradio` | AX211 / BE211（Panther Lake，Sc CNVi，`8086:E440`，GF 射频） | 同时连 Wi-Fi / 按需 | <img src="docs/badges/tier-silver.png" alt="Silver" height="24"><br><sub>单机已测双向，暂无测速记录</sub> |
 | **MediaTek / AMD** | `mtradio` | MT7925 / AMD RZ717 | 5 GHz 同时连 Wi-Fi / 按需 | <img src="docs/badges/tier-diamond.png" alt="Diamond" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7902 | 5 GHz 同时连 Wi-Fi / 按需 | <img src="docs/badges/tier-platinum.png" alt="Platinum" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7927 / AMD RZ738（`14C3:7927` / `6639` / `0738`，Wi-Fi 7） | 按需 | <img src="docs/badges/tier-silver.png" alt="Silver" height="24"><br><sub>实验性，单卡实测</sub> |
@@ -109,8 +117,9 @@ Intel AX211（`v2.4.1+`，AX210 家族 A-MPDU 聚合修复后）电脑 → iPhon
 | **Realtek** | `devourer` | RTL8852CE | 按需接管 | <img src="docs/badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE（`10EC:8922`，Wi-Fi 7）](docs/RTL8922AE.md) | 仅按需接管 | <img src="docs/badges/tier-gold.png" alt="Gold" height="24"><br><sub>实测 22–33 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8852BE（`10EC:B852` / `B85B`） | 按需接管 | <img src="docs/badges/tier-silver.png" alt="Silver" height="24"><br><sub>单机实测，双向 32–40 MB/s</sub> |
+| **Realtek** | `devourer` | RTL8822CE (`10EC:C822`) | 按需接管 | <img src="docs/badges/tier-silver.png" alt="Silver" height="24"><br><sub>单机已测双向，暂无聚合提速</sub> |
 | **Realtek** | `devourer` | RTL8832CU（USB，`2357:0150`，C8852C die） | 仅按需（WinUSB 接管，期间不上网） | <img src="docs/badges/tier-silver.png" alt="Silver" height="24"><br><sub>🧪 实验性，双向已实测</sub> |
-| 其他 | — | 高通 Qualcomm、博通 Broadcom、Intel BE211、老款 Intel 9260 / 9560（8–9 代平台）、其他 USB 网卡 | — | <img src="docs/badges/tier-unsupported.png" alt="Unsupported" height="24"> |
+| 其他 | — | 高通 Qualcomm、博通 Broadcom、Intel BE211（WH 射频）、老款 Intel 9260 / 9560（8–9 代平台）、其他 USB 网卡 | — | <img src="docs/badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
 > **USB 网卡（实验性）**：Realtek RTL8832CU（USB，`2357:0150`）经 WinUSB 绑定后由 `nekodrop-radio-rtl.exe --usb 2357:0150` 驱动，仅按需接管：绑定与接管需管理员权限，AirDrop 期间该卡不上网，传完交还 Realtek / TP-Link 原厂驱动。已与 iPhone 实测双向 AirDrop（PC→iPhone 约 2.5 MB/s、iPhone→PC 约 11 MB/s），等级暂以 Silver 占位；发送稳定且能正常交还 Wi-Fi 后定 Gold。其余 USB 网卡仍待适配。
 

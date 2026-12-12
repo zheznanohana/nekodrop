@@ -71,6 +71,8 @@ if ((Get-Command cargo -ErrorAction SilentlyContinue) -and (Test-Path "$wd\Cargo
   try {
     cargo test --release --locked -q -p wirdrop-appleid aidc::tests::classifies_certificate_connection_failure
     if ($LASTEXITCODE -ne 0) { throw 'appleid certificate transport test failed' }
+    cargo test --release --locked -q -p wirdrop-appleid contacts::tests::names_the_mainland_partition
+    if ($LASTEXITCODE -ne 0) { throw 'appleid mainland contacts test failed' }
     cargo build --release --locked -q -p wirdrop-appleid
     if ($LASTEXITCODE -ne 0) { throw 'appleid build failed' }
     cargo build --release --locked -q -p wirdrop-appleid-anisette --target i686-pc-windows-msvc

@@ -35,7 +35,8 @@ a card or administrator rights.
 | Another Intel device ID | `8086:*` | maybe easy | If upstream has firmware for it, adding the ID to `cards.h`, `CardCatalog.cs`, the register proxy's INF and `install.ps1` may be all. The report says *an Intel device ID nekodrop does not know*: please post it. |
 | **Realtek RTL8852CE** | `10EC:C852` | **built-in (on-demand)** | Native dual-binary backend (`nekodrop-radio-rtl.exe`, from winawdl/devourer) is built and offline-tested in CI; awaiting real-hardware confirmation inside nekodrop. See below. |
 | **Realtek RTL8922AE** | `10EC:8922` | **built-in, experimental (on demand)** | The Linux `rtw89` port (`nekodrop-radio-rtw89.exe`) has passed two-way AirDrop tests with an iPhone. See the [RTL8922AE guide](RTL8922AE.md) for firmware, Block Ack and benchmarks. |
-| Other Realtek (RTL8852AE, RTL8851BE, RTL8821CE/8822CE…) | `10EC:*` | low | These chips need a user-mode Windows radio backend. |
+| **Realtek RTL8822CE** | `10EC:C822` | **built-in, experimental (on demand)** | Wi-Fi 5 card on `nekodrop-radio-rtl.exe` (devourer, 88xx ring plane). Two-way AirDrop with an iPhone tested on one PC ([#462](https://github.com/zheznanohana/nekodrop/pull/462)). |
+| Other Realtek (RTL8852AE, RTL8851BE, RTL8821CE…) | `10EC:*` | low | These chips need a user-mode Windows radio backend. |
 | MediaTek MT7921/7922/7925/7902, AMD RZ608/616/717 | `14C3:*` | low (long project) | No user-mode Windows driver exists. Would be a port of Linux `mt76` (registers, DMA, firmware, power) with nobody here owning the hardware. |
 | Qualcomm (FastConnect 6800/6900/7800), Atheros | `17CB:*` `168C:*` | low | No user-mode Windows driver path. |
 | Broadcom | `14E4:*` | very low | No open driver path on Windows. |

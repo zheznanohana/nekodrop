@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! Complete 35-profile PCIe/USB Wi-Fi hardware catalog matching `app/service/CardCatalog.cs`
+//! Complete 36-profile PCIe/USB Wi-Fi hardware catalog matching `app/service/CardCatalog.cs`
 //! (v2.9.8), plus strict PnP hardware/instance ID parsing, subsystem classification,
 //! manual model overrides, vendor driver matching, and dynamic NPP-Radio v1 plugin profiles.
 
@@ -361,7 +361,7 @@ pub fn is_ax201_sof_hr(profile: &AdapterProfile) -> bool {
     *profile == ax201_sof_hr_profile() || *profile == ax201_sof_hr_7a70_profile()
 }
 
-/// All 35 built-in active hardware profiles matching `CardCatalog.AllProfiles` in C# (v2.9.8).
+/// All 36 built-in active hardware profiles matching `CardCatalog.AllProfiles` in C# (v2.9.8).
 pub fn builtin_profiles() -> Vec<AdapterProfile> {
     vec![
         // Intel Qu/QuZ CNVi: AX201, 9560 class (7)
@@ -406,7 +406,7 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             INTEL_PROVIDERS,
             Some("be200"),
         ),
-        // Realtek RTL8852CE / BE (3)
+        // Realtek RTL8852CE / RTL8822CE / RTL8852BE (4)
         pcie(
             "10EC",
             "C852",
@@ -415,6 +415,18 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             ChipKind::Rtl8852,
             AdapterCapabilities::RTL8852,
             REALTEK_PROVIDERS,
+            None,
+        ),
+        // RTL8822CE (#437): same backend as the 8852, on demand only. It ships on
+        // the in-box Microsoft driver as well as Realtek's own.
+        pcie(
+            "10EC",
+            "C822",
+            "Realtek",
+            "RTL8822CE (experimental)",
+            ChipKind::Rtl8852,
+            AdapterCapabilities::RTL8852,
+            &["Realtek", "Microsoft"],
             None,
         ),
         pcie(
@@ -938,9 +950,9 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn catalog_has_35_active_unique_valid_profiles() {
+    fn catalog_has_36_active_unique_valid_profiles() {
         let profiles = builtin_profiles();
-        assert_eq!(profiles.len(), 35);
+        assert_eq!(profiles.len(), 36);
         assert!(profiles.iter().all(|p| p.active));
 
         let mut seen = HashSet::new();

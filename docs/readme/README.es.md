@@ -28,7 +28,12 @@
 </p>
 
 <p align="center">
-  <a href="https://trendshift.io/repositories/374013" target="_blank"><img src="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%2B%2B" alt="zheznanohana/nekodrop | Trendshift #4 C++ Repository of the Day" width="250" height="55"></a>
+  <a href="https://trendshift.io/repositories/374013?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-374013" target="_blank" rel="noopener noreferrer">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%23&amp;theme=dark"/>
+      <img src="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%23" alt="zheznanohana%2Fnekodrop | Trendshift" width="250" height="55"/>
+    </picture>
+  </a>
 </p>
 
 > [!CAUTION]
@@ -44,7 +49,7 @@
 
 | Ecosistema / Protocolo | Dispositivos compatibles | ¿Sin app en el móvil? | Notas |
 |---|---|---|---|
-| **Apple AirDrop** (AWDL nativo) | iPhone · iPad · Mac | ✅ Nativo | Aparece directamente en la hoja AirDrop de Apple; **53 MB/s** en ambos sentidos; admite **Solo contactos** (inicio con Apple ID o importación de certificado Mac) e iOS / iPadOS 26.x |
+| **Apple AirDrop** (AWDL nativo) | iPhone · iPad · Mac | ✅ Nativo | Aparece directamente en la hoja AirDrop de Apple; hasta **74,6 MB/s**; admite **Solo contactos** (inicio con Apple ID o importación de certificado Mac) e iOS / iPadOS 26.x |
 | **Android Mutual Transmission Alliance** (MTA v2, experimental) | Probado: OPPO · OnePlus · realme; vivo · Honor sin probar | ✅ Nativo | Descubrimiento por radar BLE y transferencias rápidas bidireccionales en la misma LAN Wi-Fi, con escáner BLE de diagnóstico anonimizado (opcional) |
 | **Xiaomi Share** (HyperOS / MIUI, experimental) | Xiaomi, Redmi, HyperOS / MIUI | ✅ Integrado | Inicia sesión una sola vez en tu cuenta Xiaomi mediante QR en NekoDrop. Después, Lyra / mDNS nativo permite enviar y recibir entre PC y móvil en la misma LAN sin QR por transferencia, ADB ni Xiaomi PC Manager. Probado en hardware: PC → móvil con Xiaomi 12S Ultra y 17 Pro Max; móvil → PC con Xiaomi 12S Ultra y 17 Pro Max. La recepción por QR se mantiene como alternativa para dispositivos antiguos |
 | **Google Quick Share** (experimental) | Pixel · Samsung · otros Android con Quick Share integrado | ✅ Nativo | Bidireccional en la misma LAN; verifica el código en ambos dispositivos antes de aceptar. Configura el móvil en Todos; aún sin Wi-Fi Direct ni modo contactos (opcional; reporta tu modelo en [#128](../../../../issues/128)) |
@@ -54,7 +59,7 @@
 
 ## Características principales
 
-- **53 MB/s en ambos sentidos:** 846 MB transferidos en ~16 s con 0 pérdidas en Intel AX201, envíos consecutivos estables y sin interferencia BLE que desconecte el Wi-Fi de un iPhone desbloqueado ([pruebas](#velocidad)).
+- **Hasta 74,6 MB/s:** el motor AirDrop nativo en Rust de la v3 movió el mismo archivo de 846 MB a 74,6 MB/s, un 30 % más rápido que el motor anterior; en Intel AX201, 53 MB/s en ambos sentidos y 846 MB transferidos en ~16 s con 0 pérdidas en Intel AX201, envíos consecutivos estables y sin interferencia BLE que desconecte el Wi-Fi de un iPhone desbloqueado ([pruebas](#velocidad)).
 - **Mantén el Wi-Fi conectado durante AirDrop:** Intel y MediaTek (MT7902 / MT7925 / MT7922) admiten **modo simultáneo** (Wi-Fi + AirDrop en una sola tarjeta); conserva tu MAC original de Windows (reservas DHCP y filtros MAC intactos) y devuelve limpiamente la tarjeta a Windows ante cifrados no compatibles (como WPA/TKIP mixto).
 - **100 % modo usuario, cero controladores de kernel:** Impulsado por un proxy de registros UMDF y 5 backends de radio en espacio de usuario (Intel / MediaTek / Realtek). **Sin desactivar Secure Boot ni modo de firma de pruebas**, con restauración en un clic al Wi-Fi original de Windows.
 - **Experiencia nativa en Windows:** Vista radar estilo AirDrop, menú contextual de primer nivel en Windows 11 (**Enviar con nekodrop**), ventana flotante en el borde de la pantalla (arrastra archivos, enlaces o imágenes web a uno o varios dispositivos), Ctrl+V para pegar archivos / capturas / texto, dispositivos predeterminados, panel Compartir de Windows, vista previa en notificaciones con copia en un clic, avisos claros para archivos no compatibles ([tipos compatibles](../FILE-TYPES.md)) y limpieza en un clic.
@@ -68,6 +73,8 @@
 El diagrama muestra el objetivo de la migración a Rust. La integración de algunos protocolos sigue en curso. [Arquitectura y progreso de la migración](../ARCHITECTURE.md) · [Cómo funciona](../HOW-IT-WORKS.md)
 
 ## Velocidad
+
+**Motor AirDrop nativo de la v3** (`v3.0.0+`): el mismo archivo de 846 MB al mismo iPhone pasó de 57,3 MB/s con el motor anterior a **74,6 MB/s**, un 30 % más rápido (otra prueba: 68,8 MB/s).
 
 Medido en Intel AX201, Windows 11, `v2.2.9+` en modo de alto rendimiento (HE80 + MTU 1500):
 
@@ -100,7 +107,8 @@ Usa la tarjeta PCIe / CNVi integrada en tu portátil o PC — sin adaptador USB 
 | **Intel** | `iwxradio` | Variante poco común AX201 SoF/HR2 ([notas](../AX201-SOF.md), `7AF0` + `SUBSYS_00748086`) | Wi-Fi simultáneo / Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>20 MHz automático en el canal 149</sub> |
 | **Intel** | `iwxradio` | AX211 (Meteor Lake CNVi, `8086:7E40`, Ma) | Wi-Fi simultáneo / Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Prueba en una unidad, lento fuera de ch 149</sub> |
 | **Intel** | `iwxradio` | BE201 (Wi-Fi 7, CNVi, `8086:A840`) | Simultáneo (exp.) / Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>RX simultáneo se bloquea, reinicio de FW</sub> |
-| **Intel** | `iwxradio` | BE200 (Wi-Fi 7, MLD, `8086:272B`) | Bajo demanda (simultáneo desactivado) | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Bidireccional; se corta al recibir archivos grandes</sub> |
+| **Intel** | `iwxradio` | BE200 (Wi-Fi 7, MLD, `8086:272B`) | Simultáneo (experimental) / Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Recepción simultánea entre canales de hasta 25,8 MB/s sin cortar el Wi-Fi; envío ~2,5 MB/s</sub> |
+| **Intel** | `iwxradio` | AX211 / BE211 (Panther Lake, Sc CNVi, `8086:E440`, radio GF) | Simultáneo / Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Ambos sentidos en un equipo; sin medición de velocidad aún</sub> |
 | **MediaTek / AMD** | `mtradio` | MT7925 / AMD RZ717 | Wi-Fi simultáneo 5 GHz / Bajo demanda | <img src="../badges/tier-diamond.png" alt="Diamond" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7902 | Wi-Fi simultáneo 5 GHz / Bajo demanda | <img src="../badges/tier-platinum.png" alt="Platinum" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7927 / AMD RZ738 (`14C3:7927` / `6639` / `0738`, Wi-Fi 7) | Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Experimental, probado en una tarjeta</sub> |
@@ -109,7 +117,8 @@ Usa la tarjeta PCIe / CNVi integrada en tu portátil o PC — sin adaptador USB 
 | **Realtek** | `devourer` | RTL8852CE | Bajo demanda | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE (`10EC:8922`, Wi-Fi 7)](../RTL8922AE.md) | Solo bajo demanda | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>Medido 22–33 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8852BE (`10EC:B852` / `B85B`) | Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Probado en un PC, 32–40 MB/s en ambos sentidos</sub> |
-| Otras | — | Qualcomm, Broadcom, Intel BE211, Intel 9260 / 9560 antiguos (8.ª–9.ª gen.), USB | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
+| **Realtek** | `devourer` | RTL8822CE (`10EC:C822`) | Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Probado en un PC en ambos sentidos; aún sin agregación de tramas</sub> |
+| Otras | — | Qualcomm, Broadcom, Intel BE211 (radio WH), Intel 9260 / 9560 antiguos (8.ª–9.ª gen.), USB | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
 > **Ascenso y descenso:** Cualquier tarjeta sube de nivel (Bronze → Silver → Gold → Platinum → Diamond) al verificarse con informes de diagnóstico y pruebas de velocidad reales; las regresiones graves sin mantenimiento pueden bajarla de nivel.
 > Las tarjetas no listadas no admiten AWDL. Lista completa de PCI IDs y guía de portado: **[Compatibilidad](../COMPATIBILITY.md)** · **[Estado y portado](../CARDS.md)**.

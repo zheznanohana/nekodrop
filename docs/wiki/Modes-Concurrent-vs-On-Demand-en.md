@@ -56,7 +56,7 @@ MediaTek MT7902, MT7925 / RZ717 and MT7922 / RZ616 can **only join a router's 5 
 
 ### Cards without Concurrent mode
 
-BE200, MT7921 / RZ608, MT7927 / RZ738 and all Realtek cards (RTL8852CE, RTL8852BE, RTL8922AE) run on demand only. If you choose Concurrent, nekodrop still runs on demand and shows "Running on demand". That's not a fault.
+BE200, MT7921 / RZ608, MT7927 / RZ738 and all Realtek cards (RTL8852CE, RTL8852BE, RTL8822CE, RTL8922AE) run on demand only. If you choose Concurrent, nekodrop still runs on demand and shows "Running on demand". That's not a fault.
 
 BE201 can use Concurrent, but it's experimental: large files from an iPhone can stall, so switch to On demand to receive those.
 

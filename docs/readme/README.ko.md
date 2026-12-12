@@ -28,7 +28,12 @@
 </p>
 
 <p align="center">
-  <a href="https://trendshift.io/repositories/374013" target="_blank"><img src="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%2B%2B" alt="zheznanohana/nekodrop | Trendshift #4 C++ Repository of the Day" width="250" height="55"></a>
+  <a href="https://trendshift.io/repositories/374013?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-374013" target="_blank" rel="noopener noreferrer">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%23&amp;theme=dark"/>
+      <img src="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%23" alt="zheznanohana%2Fnekodrop | Trendshift" width="250" height="55"/>
+    </picture>
+  </a>
 </p>
 
 > [!CAUTION]
@@ -44,7 +49,7 @@
 
 | 생태계 / 프로토콜 | 상대 기기 | 상대 앱 불필요? | 설명 |
 |---|---|---|---|
-| **Apple AirDrop** (네이티브 AWDL) | iPhone · iPad · Mac | ✅ 네이티브 | Apple AirDrop 목록에 바로 표시, 실측 양방향 **53 MB/s**; **연락처만** 모드(Apple ID 로그인 또는 Mac 인증서 가져오기) 및 iOS / iPadOS 26.x 지원 |
+| **Apple AirDrop** (네이티브 AWDL) | iPhone · iPad · Mac | ✅ 네이티브 | Apple AirDrop 목록에 바로 표시, 실측 최대 **74.6 MB/s**; **연락처만** 모드(Apple ID 로그인 또는 Mac 인증서 가져오기) 및 iOS / iPadOS 26.x 지원 |
 | **Android 상호 전송 연합** (MTA v2, 실험적) | 검증 완료: OPPO · OnePlus · realme; vivo · Honor 미검증 | ✅ 네이티브 | 동일 Wi-Fi LAN에서 BLE 레이더 자동 탐색 및 고속 양방향 전송, 개인정보 마스킹 BLE 진단 스캐너 내장(기본 꺼짐) |
 | **Xiaomi Share** (HyperOS / MIUI, 실험적) | Xiaomi, Redmi, HyperOS / MIUI | ✅ 기본 내장 | NekoDrop에서 QR로 Xiaomi 계정에 최초 1회 로그인하면, 이후 동일 LAN의 네이티브 Lyra / mDNS로 PC ↔ 스마트폰 양방향 전송이 가능합니다(매번 QR, ADB, Xiaomi PC Manager 불필요). 실기기 검증: PC → 스마트폰은 Xiaomi 12S Ultra 및 17 Pro Max, 스마트폰 → PC는 Xiaomi 12S Ultra 및 17 Pro Max. 구형 기기용 QR 수신도 계속 지원합니다 |
 | **Google Quick Share** (실험적) | Pixel · Samsung · 기타 Quick Share 내장 Android | ✅ 네이티브 | 동일 LAN 양방향 전송(수신 전 양쪽 인증 코드 확인). 스마트폰 공개 범위를 '모든 사용자'로 설정 필요. Wi-Fi Direct 및 연락처 모드는 미지원(기본 꺼짐, [#128](../../../../issues/128)에서 기기 제보 환영) |
@@ -54,7 +59,7 @@
 
 ## 주요 특징
 
-- **양방향 53 MB/s 초고속 직결:** Intel AX201 실측 846 MB 약 16초 전송·드롭 0, 연속 전송 안정적이며 잠금 해제된 iPhone의 Wi-Fi를 끊는 유휴 BLE 간섭 없음([벤치마크](#속도)).
+- **최대 74.6 MB/s 초고속 직결:** v3 네이티브 Rust AirDrop 엔진으로 같은 846 MB 파일 실측 74.6 MB/s(이전 엔진보다 약 30% 빠름). Intel AX201 양방향 53 MB/s, 846 MB 약 16초 전송·드롭 0, 연속 전송 안정적이며 잠금 해제된 iPhone의 Wi-Fi를 끊는 유휴 BLE 간섭 없음([벤치마크](#속도)).
 - **AirDrop 중에도 Wi-Fi 인터넷 유지:** Intel 및 MediaTek(MT7902 / MT7925 / MT7922)에서 **동시 연결(Concurrent) 모드** 지원. 기본으로 원래 Windows Wi-Fi MAC 주소 유지(DHCP 고정 IP, MAC 필터 정상 작동), 미지원 공유기 암호화(WPA/TKIP 혼합 등) 감지 시 안내 후 안전하게 Windows Wi-Fi로 복귀.
 - **순수 사용자 모드, 커널 드라이버 불필요:** UMDF 레지스터 프록시 드라이버와 5개의 사용자 모드 무선 백엔드(Intel / MediaTek / Realtek) 기반. **Secure Boot 해제·테스트 서명 모드 불필요**, 문제 시 원클릭으로 기본 Windows Wi-Fi 복구.
 - **네이티브 Windows 사용감:** AirDrop 스타일 레이더 뷰, Windows 11 1차 탐색기 우클릭(**nekodrop으로 보내기**), 화면 가장자리 드롭 창(파일·링크·웹 이미지를 한 대 또는 여러 기기로 전송), Ctrl+V 붙여넣기 전송(파일/스크린샷/텍스트), 기본 전송 기기, Windows 공유 시트 연동, 토스트 미리보기 및 원클릭 클립보드 복사, 미지원 파일/폴더 안내 카드([지원 파일 형식](../FILE-TYPES.md)), 대기 목록 일괄 비우기.
@@ -68,6 +73,8 @@
 Rust 전환이 완료된 후의 구조입니다. 일부 프로토콜은 아직 통합 중입니다. [아키텍처 및 전환 현황](../ARCHITECTURE.md) · [동작 원리](../HOW-IT-WORKS.md)
 
 ## 속도
+
+**v3 네이티브 AirDrop 엔진**(`v3.0.0+`): 같은 846 MB 파일, 같은 iPhone 기준 이전 엔진 57.3 MB/s → v3 **74.6 MB/s**, 약 30% 빠름(다른 측정 68.8 MB/s).
 
 Intel AX201, Windows 11, `v2.2.9+`, 고성능 모드(HE80 + MTU 1500) 실측:
 
@@ -100,7 +107,8 @@ Intel AX211(`v2.4.1+`, AX210 계열 A-MPDU 수정 이후): PC → iPhone 커뮤�
 | **Intel** | `iwxradio` | 희귀 AX201 SoF/HR2 변종([참고](../AX201-SOF.md), `7AF0` + `SUBSYS_00748086`) | 동시 Wi-Fi / 온디맨드 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>ch 149에서 자동으로 20 MHz 사용</sub> |
 | **Intel** | `iwxradio` | AX211(Meteor Lake CNVi, `8086:7E40`, Ma) | 동시 Wi-Fi / 온디맨드 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>단일 카드 테스트, ch 149 외 저속</sub> |
 | **Intel** | `iwxradio` | BE201(Wi-Fi 7, CNVi, `8086:A840`) | 동시(실험적) / 온디맨드 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>동시 수신 정지, 재연결 시 FW 재시작</sub> |
-| **Intel** | `iwxradio` | BE200(Wi-Fi 7, MLD, `8086:272B`) | 온디맨드(동시 연결 비활성) | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>양방향 동작, 대용량 수신은 중단됨</sub> |
+| **Intel** | `iwxradio` | BE200(Wi-Fi 7, MLD, `8086:272B`) | 동시 연결(실험적) / 온디맨드 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>교차 채널 동시 연결 수신 최대 25.8 MB/s·Wi-Fi 유지, 송신 약 2.5 MB/s</sub> |
+| **Intel** | `iwxradio` | AX211 / BE211(Panther Lake, Sc CNVi, `8086:E440`, GF 라디오) | 동시 연결 / 온디맨드 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>단일 기기 양방향 확인, 속도 기록 없음</sub> |
 | **MediaTek / AMD** | `mtradio` | MT7925 / AMD RZ717 | 5 GHz 동시 Wi-Fi / 온디맨드 | <img src="../badges/tier-diamond.png" alt="Diamond" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7902 | 5 GHz 동시 Wi-Fi / 온디맨드 | <img src="../badges/tier-platinum.png" alt="Platinum" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7927 / AMD RZ738(`14C3:7927` / `6639` / `0738`, Wi-Fi 7) | 온디맨드 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>실험적, 카드 1개로 검증</sub> |
@@ -109,7 +117,8 @@ Intel AX211(`v2.4.1+`, AX210 계열 A-MPDU 수정 이후): PC → iPhone 커뮤�
 | **Realtek** | `devourer` | RTL8852CE | 온디맨드 | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE(`10EC:8922`, Wi-Fi 7)](../RTL8922AE.md) | 온디맨드 전용 | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>실측 22–33 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8852BE(`10EC:B852` / `B85B`) | 온디맨드 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>PC 1대 실측, 양방향 32–40 MB/s</sub> |
-| 기타 | — | Qualcomm, Broadcom, Intel BE211, 구형 Intel 9260 / 9560(8–9세대), USB 어댑터 | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
+| **Realtek** | `devourer` | RTL8822CE (`10EC:C822`) | 온디맨드 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>PC 1대에서 양방향 실측, 프레임 집계는 아직 미지원</sub> |
+| 기타 | — | Qualcomm, Broadcom, Intel BE211(WH 라디오), 구형 Intel 9260 / 9560(8–9세대), USB 어댑터 | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
 > **승급 및 강등:** 실기기 진단 보고서와 기준 속도 측정 기록을 제출하면 티어가 승급되며(Bronze → Silver → Gold → Platinum → Diamond), 심각한 회귀가 장기간 방치되면 강등될 수 있습니다.
 > 목록에 없는 카드는 AWDL을 지원하지 않습니다. 전체 PCI ID, 펌웨어 및 포팅 가이드: **[카드 호환성](../COMPATIBILITY.md)** · **[카드 현황 및 포팅](../CARDS.md)**.
