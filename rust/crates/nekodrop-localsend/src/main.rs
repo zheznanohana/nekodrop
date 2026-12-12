@@ -107,7 +107,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = Config::new(name, folder);
     config.take_all = take_all;
     let identity = Identity::load(Some(&data))?;
-    let listener = TcpListener::bind(("0.0.0.0", port)).await?;
+
+    // The debug smoke test must not bind the installed client's port or advertise.
+    let bind = "0.0.0.0";
+    #[cfg(debug_assertions)]
+    let bind = if let Ok(value) = env::var("NEKODROP_TEST_LOOPBACK_PORT") {
+        port = value.parse()?;
+        "127.0.0.1"
+    } else {
+        bind
+    };
+    let listener = TcpListener::bind((bind, port)).await?;
     let (engine, mut events) = Engine::new(config.clone(), identity, listener.local_addr()?.port());
     let ctx = PluginContext::new(io::stdout(), io::stderr());
     let out = ctx.clone();
@@ -118,8 +128,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok::<_, io::Error>(())
     });
     let server = tokio::spawn(engine.clone().serve(listener));
-    if let Err(e) = engine.discover() {
-        ctx.log(&format!("LocalSend discovery unavailable: {e}"))
+    if bind != "127.0.0.1" {
+        if let Err(e) = engine.discover() {
+            ctx.log(&format!("LocalSend discovery unavailable: {e}"))
+        }
     }
     let mut plugin = Plugin {
         engine,

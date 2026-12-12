@@ -63,9 +63,12 @@ def run(app, module):
                     entry=dict(type="exe", program=exe.name),
                     permissions=["send-urls", "notify"], capabilities=["send-urls"])
     (folder / "plugin.json").write_text(json.dumps(manifest))
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        local_port = probe.getsockname()[1]
     proc = subprocess.Popen([cli, "daemon", "--events"], cwd=app, text=True,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8",
-                            env={**os.environ, "LOCALAPPDATA": str(app), "USERPROFILE": str(app)})
+                            env={**os.environ, "NEKODROP_TEST_LOOPBACK_PORT": str(local_port), "LOCALAPPDATA": str(app), "USERPROFILE": str(app)})
     frames = queue.Queue()
     def read():
         for line in proc.stdout:
@@ -126,15 +129,13 @@ def run(app, module):
         if "--localsend" in sys.argv:
             protocol = "localsend"
             shutil.copy2(DEBUG / "nekodrop-localsend.exe", app)
-            with socket.socket() as check:
-                check.bind(("127.0.0.1", 53317))
             rpc("settings.set", LocalSendOn=True, DeviceName="Loopback test", SaveFolder=str(app / "drop"))
             rpc("protocol.start", protocol=protocol)
             event("protocol.started")
 
             def post(endpoint, body):
                 # Fresh LocalSend identity, loopback only, no external peers.
-                conn = http.client.HTTPSConnection("127.0.0.1", 53317, timeout=8,
+                conn = http.client.HTTPSConnection("127.0.0.1", local_port, timeout=8,
                                                    context=ssl._create_unverified_context())
                 for _ in range(10):
                     try:
