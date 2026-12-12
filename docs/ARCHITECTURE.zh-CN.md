@@ -26,6 +26,6 @@
 
 ## 实现与验证
 
-图中的六个内置协议均由 Rust 引擎处理。真机互通仍需验证。参见[协议调度](../rust/crates/nekodrop-core/src/transport.rs)、[Rust 工作区](../rust/Cargo.toml)和[更新日志](../CHANGELOG.md)。
+图中的六个内置协议均由 Rust 引擎处理。参见[协议调度](../rust/crates/nekodrop-core/src/transport.rs)、[Rust 工作区](../rust/Cargo.toml)和[更新日志](../CHANGELOG.md)。
 
 更多细节：[底层设计](DESIGN.md) · [客户端与服务](CLIENT.md)

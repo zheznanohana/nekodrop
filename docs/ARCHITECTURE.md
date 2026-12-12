@@ -26,6 +26,6 @@ Built-in modules and third-party plugins share the `plugin.json` format. `Plugin
 
 ## Implementation and testing
 
-Rust engines handle all six built-in protocols shown in the diagram. Interoperability with physical devices still needs verification. See [protocol routing](../rust/crates/nekodrop-core/src/transport.rs), the [Rust workspace](../rust/Cargo.toml), and the [changelog](../CHANGELOG.md).
+Rust engines handle all six built-in protocols shown in the diagram. See [protocol routing](../rust/crates/nekodrop-core/src/transport.rs), the [Rust workspace](../rust/Cargo.toml), and the [changelog](../CHANGELOG.md).
 
 Further reading: [Design notes](DESIGN.md) · [Client and service](CLIENT.md)
