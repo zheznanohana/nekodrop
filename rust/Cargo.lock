@@ -499,6 +499,7 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "nekodrop-contracts",
+ "nekodrop-core",
  "nekodrop-plugin-sdk",
  "nekodrop-transfer",
  "rcgen",

@@ -16,10 +16,13 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+#[cfg(not(test))]
+fn temp() -> io::Result<tempfile::TempDir> {
+    tempfile::tempdir().or_else(|_| tempfile::tempdir_in(std::env::current_dir()?))
+}
+
+#[cfg(test)]
 pub(crate) fn temp() -> io::Result<tempfile::TempDir> {
-    #[cfg(not(test))]
-    let base = std::env::current_dir()?;
-    #[cfg(test)]
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp");
     fs::create_dir_all(&base)?;
     tempfile::tempdir_in(base)

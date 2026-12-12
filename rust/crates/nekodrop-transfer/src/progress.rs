@@ -59,6 +59,9 @@ impl TransferCancellation {
     }
     pub async fn cancelled(&self) {
         let wake = self.0.wake.notified();
+        // Register before checking the flag so cancellation covers both orderings.
+        tokio::pin!(wake);
+        wake.as_mut().enable();
         if !self.is_cancelled() {
             wake.await
         }
@@ -103,6 +106,28 @@ impl ProgressTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancellation_during_waiter_registration() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for _ in 0..256 {
+                let token = TransferCancellation::new();
+                let other = token.clone();
+                let barrier = Arc::new(tokio::sync::Barrier::new(2));
+                let ready = barrier.clone();
+                let waiter = tokio::spawn(async move {
+                    ready.wait().await;
+                    other.cancelled().await;
+                });
+                barrier.wait().await;
+                token.cancel();
+                waiter.await.unwrap();
+                token.cancelled().await;
+            }
+        })
+        .await
+        .expect("a waiter missed cancellation");
+    }
+
     #[tokio::test]
     async fn propagation() {
         let root = TransferCancellation::new();

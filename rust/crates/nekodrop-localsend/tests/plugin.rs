@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::{fs, io, path::Path, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
-    net::{TcpStream, UdpSocket},
+    net::{TcpListener, TcpStream, UdpSocket},
     process::{Child, ChildStdout, Command},
     time::{sleep, timeout},
 };
@@ -16,12 +16,18 @@ struct Plugin {
     port: u16,
 }
 impl Plugin {
-    async fn start(dir: &Path, name: &str) -> Self {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+    async fn start(dir: &Path, name: &str, avoid: Option<u16>) -> Self {
+        // Windows can exclude different port ranges for UDP and TCP. Hold the
+        // UDP socket while probing TCP, then release both before spawning.
+        let port = loop {
+            if let Ok(udp) = UdpSocket::bind("0.0.0.0:0").await {
+                let addr = udp.local_addr().unwrap();
+                if Some(addr.port()) != avoid && TcpListener::bind(addr).await.is_ok() {
+                    break addr.port();
+                }
+            }
+            sleep(Duration::from_millis(10)).await;
+        };
         let mut child = Command::new(env!("CARGO_BIN_EXE_nekodrop-localsend"))
             .args(["--name", name, "--port", &port.to_string(), "--data"])
             .arg(dir.join(name))
@@ -88,6 +94,8 @@ impl Plugin {
     }
     async fn quit(mut self) {
         self.command(json!({"do":"quit"})).await;
+        // Child::wait normally closes stdin. Keep it open to test quit without EOF.
+        let _stdin = self.child.stdin.take().unwrap();
         assert!(self.child.wait().await.unwrap().success());
     }
 }
@@ -102,8 +110,8 @@ async fn round_trip() {
     fs::create_dir_all(&base).unwrap();
     let root = tempfile::tempdir_in(&base).unwrap();
     let folder = root.path().join("configured");
-    let mut a = Plugin::start(root.path(), "Alice").await;
-    let mut b = Plugin::start(root.path(), "Bob").await;
+    let mut a = Plugin::start(root.path(), "Alice", None).await;
+    let mut b = Plugin::start(root.path(), "Bob", Some(a.port)).await;
     a.info().await;
     let info = b.info().await;
     a.command(json!({"do":"look","on":true})).await;

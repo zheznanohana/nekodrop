@@ -41,6 +41,20 @@ async fn terminal(rx: &mut UnboundedReceiver<Value>) -> Value {
     }
 }
 #[test]
+#[cfg(unix)]
+fn identity_repairs_permissions_on_reload() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp().unwrap();
+    let path = dir.path().join("localsend-identity.pem");
+    let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    Identity::load(Some(dir.path())).unwrap();
+    assert_eq!(mode(), 0o600);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    Identity::load(Some(dir.path())).unwrap();
+    assert_eq!(mode(), 0o600);
+}
+
+#[test]
 fn identity_persistence_and_pin() {
     let d = temp().unwrap();
     let first = Identity::load(Some(d.path())).unwrap();

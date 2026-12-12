@@ -21,6 +21,15 @@ use std::{
 use tokio::net::TcpStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+#[cfg(windows)]
+use nekodrop_core::identity::lock_to_current_user;
+
+#[cfg(unix)]
+fn lock_to_current_user(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+}
+
 pub fn matches_peer_certificate(pin: &str, der: Option<&[u8]>) -> bool {
     der.is_some_and(|d| pin.eq_ignore_ascii_case(&hex::encode(Sha256::digest(d))))
 }
@@ -42,6 +51,8 @@ impl Identity {
             let path = dir.join("localsend-identity.pem");
             if !path.try_exists()? {
                 let mut f = tempfile::NamedTempFile::new_in(dir)?;
+                // Protect the staging file before writing any private bytes.
+                lock_to_current_user(f.path())?;
                 f.write_all(generate()?.as_bytes())?;
                 if let Err(e) = f.persist_noclobber(&path) {
                     if e.error.kind() != io::ErrorKind::AlreadyExists {
@@ -49,6 +60,11 @@ impl Identity {
                     }
                 }
             }
+            // Also cover older identities and a concurrent creator winning the rename.
+            if !fs::symlink_metadata(&path)?.is_file() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            lock_to_current_user(&path)?;
             fs::read_to_string(path)?
         } else {
             generate()?

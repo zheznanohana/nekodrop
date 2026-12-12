@@ -18,10 +18,11 @@ struct Plugin {
 impl NekoDropPlugin for Plugin {
     fn on_config(&mut self, _: &PluginContext, v: &Value) {
         let c = &mut self.config;
-        if let Some(s) = v["deviceName"].as_str().or(v["name"].as_str()) {
-            c.name = s.trim().into()
+        let nonblank = |key: &str| v[key].as_str().map(str::trim).filter(|s| !s.is_empty());
+        if let Some(s) = nonblank("deviceName").or_else(|| nonblank("name")) {
+            c.name = s.into()
         }
-        if let Some(s) = v["saveFolder"].as_str().or(v["folder"].as_str()) {
+        if let Some(s) = nonblank("saveFolder").or_else(|| nonblank("folder")) {
             c.folder = s.into()
         }
         if let Some(on) = v["preserveTimestamps"].as_bool() {
@@ -125,8 +126,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config,
         jobs: vec![],
     };
-    for line in io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
+    // A blocking read may outlive a quit command when the host keeps its pipe open.
+    let (tx, mut lines) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    while let Some(line) = lines.recv().await {
         if line.trim() == "quit" {
             break;
         }
@@ -145,4 +154,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(plugin.engine);
     writer.await??;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn config_keeps_active_values_and_uses_nonblank_aliases() {
+        let config = Config::new("Alice".into(), "downloads".into());
+        let (engine, _) = Engine::new(config.clone(), Identity::load(None).unwrap(), 0);
+        let mut plugin = Plugin {
+            engine,
+            config,
+            jobs: vec![],
+        };
+        let ctx = PluginContext::new(io::sink(), io::sink());
+        plugin.on_config(
+            &ctx,
+            &json!({
+                "deviceName": " ", "name": "", "saveFolder": "", "folder": "  "
+            }),
+        );
+        assert_eq!(plugin.config.name, "Alice");
+        assert_eq!(plugin.config.folder, PathBuf::from("downloads"));
+
+        plugin.on_config(
+            &ctx,
+            &json!({
+                "deviceName": "", "name": " Bob ", "saveFolder": " ", "folder": " new folder "
+            }),
+        );
+        assert_eq!(plugin.config.name, "Bob");
+        assert_eq!(plugin.config.folder, PathBuf::from("new folder"));
+    }
 }
