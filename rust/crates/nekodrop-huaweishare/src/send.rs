@@ -123,7 +123,20 @@ async fn exchange<F: FnMut(u64)>(
     let mut meta_sent = false;
     let mut bytes: Option<(TcpStream, Key)> = None;
     let file_key: Key = random();
+    let mine = json(&meta(job.name, &job.me.node_id()));
     loop {
+        // A phone introduces itself first; speaking before it is not what its own
+        // software does. Another PC may wait for the sender, so help it along.
+        let quiet = Duration::from_secs(3);
+        let waiting = lan_sent && !meta_sent;
+        if waiting && timeout(quiet, stream.peek(&mut [0])).await.is_err() {
+            meta_sent = true;
+            let info = Header {
+                magic: META_INFO,
+                ..Header::new(5, 0)
+            };
+            write(stream, &session.channel(info, &mine, next())).await?;
+        }
         let frame = timeout_at(deadline, read_frame(stream, Duration::from_secs(60)))
             .await
             .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))?;
@@ -150,16 +163,6 @@ async fn exchange<F: FnMut(u64)>(
                 if tag == 10 && field(&tlvs(value)?, 1) != Some(phone.as_bytes()) {
                     return Err(bad("the phone moved to another address"));
                 }
-                // Some receivers wait for the sender to introduce itself after
-                // confirming the LAN address. Send our metadata exactly once.
-                if tag == 10 && !std::mem::replace(&mut meta_sent, true) {
-                    let info = Header {
-                        magic: META_INFO,
-                        ..Header::new(5, 0)
-                    };
-                    let mine = json(&meta(job.name, &job.me.node_id()));
-                    write(stream, &session.channel(info, &mine, next())).await?;
-                }
             }
             continue;
         }
@@ -171,7 +174,6 @@ async fn exchange<F: FnMut(u64)>(
             (META_INFO, ..) => {
                 progress.step = "device information";
                 parse_json(&plain)?;
-                let mine = json(&meta(job.name, &job.me.node_id()));
                 if !std::mem::replace(&mut meta_sent, true) {
                     write(stream, &session.channel(header, &mine, next())).await?;
                 }
