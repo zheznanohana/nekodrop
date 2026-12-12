@@ -78,6 +78,24 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build .NET solution
         run: dotnet build NekoDrop.sln -c Release
+      - name: Verify Rust vs C# --dump-radio-launches parity
+        shell: pwsh
+        run: |
+          $csExe = 'app\service\bin\Release\net8.0-windows\NekoDropService.exe'
+          if (-not (Test-Path $csExe)) { $csExe = (Get-ChildItem app\service\bin\Release -Recurse -Filter NekoDropService.exe | Select-Object -First 1 -ExpandProperty FullName) }
+          $csOut = & $csExe --dump-radio-launches
+          if ($LASTEXITCODE -ne 0) { throw "C# --dump-radio-launches failed" }
+          $rsOut = & .\rust\target\release\nekodrop-service.exe --dump-radio-launches
+          if ($LASTEXITCODE -ne 0) { throw "Rust --dump-radio-launches failed" }
+          if ($csOut.Count -ne $rsOut.Count) {
+            throw "dump-radio-launches line count mismatch: C#=$($csOut.Count) Rust=$($rsOut.Count)"
+          }
+          for ($i = 0; $i -lt $csOut.Count; $i++) {
+            if ($csOut[$i] -ne $rsOut[$i]) {
+              throw "dump-radio-launches mismatch at line $($i+1):`n  C#  : $($csOut[$i])`n  Rust: $($rsOut[$i])"
+            }
+          }
+          Write-Output "PASS: --dump-radio-launches parity ($($rsOut.Count) lines identical)"
       - name: Test AirDrop loopback
         env:
           PYTHONUTF8: '1'

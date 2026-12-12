@@ -3,8 +3,11 @@
 //!
 //! Modes:
 //! - `--selftest`: runs offline hardware catalog, NPP-Radio v1 plugin host, parser, and state machine checks.
-//! - `--console`: runs interactively in a console window serving `\\.\pipe\nekodrop`.
+//! - `--dump-radio-launches`: prints every card's planned radio command line (byte-compatible with C# `RadioLaunchDump`).
 //! - `--dump-profiles`: prints all 35 built-in + loaded plugin hardware profiles as JSON.
+//! - `--give-back`: hands the Wi-Fi card back to the vendor driver and restores backed-up Windows WLAN profiles.
+//! - `--status`: prints station TAP, card, bound driver, current Wi-Fi, and config summary.
+//! - `--console`: runs interactively in a console window serving `\\.\pipe\nekodrop`.
 //! - (default on Windows): registers with Windows Service Control Manager (`NekoDropService`).
 
 #![allow(dead_code)]
@@ -19,6 +22,7 @@ mod known_networks;
 mod passive_wake_gate;
 mod process_runner;
 mod radio_backends;
+mod radio_launch_dump;
 mod radio_plugin_host;
 mod station_dns;
 mod storage;
@@ -49,6 +53,120 @@ fn default_config_path() -> PathBuf {
     base.join("nekodrop").join("service.json")
 }
 
+fn default_data_dir() -> PathBuf {
+    default_config_path()
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\nekodrop"))
+}
+
+fn apply_manual_card(cfg: &ServiceConfig) {
+    card::set_manual_selection(cfg.manual_card.clone(), cfg.manual_model.clone());
+}
+
+fn run_give_back() -> std::process::ExitCode {
+    let cfg = ServiceConfig::load(&default_config_path());
+    apply_manual_card(&cfg);
+    let plugins = RadioPluginHost::load(
+        &RadioPluginHost::default_root(),
+        cfg.allow_unsigned_local_radio_plugins,
+        None,
+    );
+    let sup = Supervisor::new(cfg, &plugins);
+    sup.shutdown();
+    if sup.state() == supervisor::RadioState::Error {
+        eprintln!("Could not confirm that Windows' Wi-Fi driver started.");
+        return std::process::ExitCode::FAILURE;
+    }
+    #[cfg(windows)]
+    if let Some(c) = card::find(None) {
+        if let Some(wlan_id) = c.network_interface_id {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let _ = wlan_backup::restore(
+                &default_data_dir(),
+                wlan_id,
+                &c.instance_id,
+                None,
+                &|| std::time::Instant::now() >= deadline,
+            );
+        }
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+fn run_status() -> std::process::ExitCode {
+    let cfg = ServiceConfig::load(&default_config_path());
+    apply_manual_card(&cfg);
+    match tap_net::station_tap_find(cfg.station_tap_id) {
+        None => println!("station TAP: no nekodrop TAP-Windows adapter found"),
+        Some(tap) => println!(
+            "station TAP: {} {} ({})",
+            tap.name,
+            tap.id,
+            if tap.up { "Up" } else { "Down" }
+        ),
+    }
+    let found = card::find(None);
+    match &found {
+        None => println!("card: none found"),
+        Some(c) => {
+            println!(
+                "card: {}\n  driver service {}, INF {}, taken by nekodrop: {}",
+                c.instance_id,
+                c.service,
+                c.inf_path,
+                card::taken_by_proxy(c)
+            );
+            let p = &c.profile;
+            let caps = &p.capabilities;
+            let vendor = radio_backends::vendor_of(p.chip)
+                .map(|v| format!("{v:?}"))
+                .unwrap_or_else(|| "Plugin".into());
+            println!(
+                "  profile: {} {} ({}:{}), radio {:?} ({} backend), concurrent Wi-Fi {}, register BAR >= 0x{:x}",
+                p.vendor_name,
+                p.family_name,
+                p.vendor_id,
+                p.device_id,
+                p.chip,
+                vendor,
+                caps.supports_concurrent_wifi,
+                caps.min_bar_bytes
+            );
+            let bound = if card::bound_to_proxy(c) {
+                "nekodrop's register proxy".to_string()
+            } else if card_catalog::is_vendor_provider_match(p, &c.provider) {
+                format!("{}'s driver", p.vendor_name)
+            } else {
+                "not recognised as the vendor's driver".to_string()
+            };
+            println!("  bound driver provider \"{}\": {}", c.provider, bound);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let net = found
+            .as_ref()
+            .and_then(|c| c.network_interface_id)
+            .and_then(|wlan_id| wlan::current(false, Some(wlan_id)));
+        match net {
+            None => println!("wifi: not connected or no Windows WLAN interface"),
+            Some(n) => println!(
+                "wifi: \"{}\" {} channel {}, {}",
+                n.ssid, n.bssid, n.channel, n.security
+            ),
+        }
+    }
+    println!(
+        "mode {}, start channel {}, country \"{}\", peer channel {}",
+        cfg.mode.as_wire_str(),
+        cfg.start_channel,
+        cfg.country,
+        cfg.peer_channel
+    );
+    std::process::ExitCode::SUCCESS
+}
+
 fn main() -> std::process::ExitCode {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -69,6 +187,16 @@ fn main() -> std::process::ExitCode {
         };
     }
 
+    if args.iter().any(|a| a == "--dump-radio-launches") {
+        use std::io::{self, Write};
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        for line in radio_launch_dump::lines() {
+            let _ = writeln!(out, "{line}");
+        }
+        let _ = out.flush();
+        return std::process::ExitCode::SUCCESS;
+    }
+
     if args.iter().any(|a| a == "--dump-profiles") {
         let cfg = ServiceConfig::load(&default_config_path());
         let plugins = RadioPluginHost::load(
@@ -83,6 +211,14 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
 
+    if args.iter().any(|a| a == "--give-back") {
+        return run_give_back();
+    }
+
+    if args.iter().any(|a| a == "--status") {
+        return run_status();
+    }
+
     if args.iter().any(|a| a == "--console") {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         return match rt.block_on(run_service_loop(None)) {
@@ -95,7 +231,9 @@ fn main() -> std::process::ExitCode {
     }
 
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("Usage: nekodrop-service [--selftest | --console | --dump-profiles]");
+        println!(
+            "Usage: nekodrop-service [--selftest | --dump-radio-launches | --dump-profiles | --give-back | --status | --console]"
+        );
         return std::process::ExitCode::SUCCESS;
     }
 
