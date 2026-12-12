@@ -485,6 +485,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "nekodrop-huaweishare"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "hex",
+ "nekodrop-plugin-sdk",
+ "nekodrop-transfer",
+ "ring",
+ "serde",
+ "serde_json",
+ "socket2 0.5.10",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "nekodrop-localsend"
 version = "0.1.0"
 dependencies = [
@@ -513,6 +531,25 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "nekodrop-quickshare"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "hex",
+ "nekodrop-plugin-sdk",
+ "nekodrop-transfer",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2",
+ "socket2 0.5.10",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

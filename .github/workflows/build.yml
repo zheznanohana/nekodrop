@@ -68,6 +68,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\rust\target\release\nekodrop-localsend.exe --selftest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\rust\target\release\nekodrop-huaweishare.exe --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\rust\target\release\nekodrop-quickshare.exe --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\rust\target\release\nekodrop-cli.exe selftest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\rust\target\release\nekodrop-cli.exe verify-manifests .
