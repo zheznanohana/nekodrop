@@ -241,7 +241,8 @@ internal sealed class QuickShareBluetooth : IDisposable
             SetRadioError("Quick Share Bluetooth radio unavailable");
             return;
         }
-        bool extAdvSupported = adapter.IsExtendedAdvertisingSupported;
+        bool extAdvSupported = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041) && adapter.IsExtendedAdvertisingSupported;
+        if (!extAdvSupported) _log("Quick Share: extended advertisements need Windows 10 2004; using legacy advertising");
         lock (_lock)
         {
             _localBtAddr = adapter.BluetoothAddress;
@@ -258,7 +259,7 @@ internal sealed class QuickShareBluetooth : IDisposable
         {
             _publishedVersion = version;
             _mediumAdv ??= BuildMediumAdvertisement(endpointId, name, adapter.BluetoothAddress);
-            await EnsureGattAdvAsync(adapter.IsExtendedAdvertisingSupported, version, setup.Token);
+            await EnsureGattAdvAsync(extAdvSupported, version, setup.Token);
         }
         SetRadioError(null);
     }
@@ -792,7 +793,11 @@ internal sealed class QuickShareBluetooth : IDisposable
             body.CopyTo(data.AsSpan(2));
             var adv = new BluetoothLEAdvertisement();
             adv.DataSections.Add(new BluetoothLEAdvertisementDataSection(0x16, data.AsBuffer()));
-            var publisher = new BluetoothLEAdvertisementPublisher(adv) { UseExtendedAdvertisement = extended };
+            var publisher = new BluetoothLEAdvertisementPublisher(adv);
+            if (extended && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+                publisher.UseExtendedAdvertisement = true;
+            else if (extended)
+                _log($"Quick Share BLE {label}: extended advertisement needs Windows 10 2004; using legacy");
             publisher.StatusChanged += (_, e) =>
             {
                 if (e.Status is BluetoothLEAdvertisementPublisherStatus.Started or BluetoothLEAdvertisementPublisherStatus.Aborted)
@@ -840,8 +845,11 @@ internal sealed class QuickShareBluetooth : IDisposable
                 var w = new BluetoothLEAdvertisementWatcher
                 {
                     ScanningMode = BluetoothLEScanningMode.Active,
-                    AllowExtendedAdvertisements = true,
                 };
+                if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+                    w.AllowExtendedAdvertisements = true;
+                else
+                    _log("Quick Share BLE scan: extended advertisements unavailable on this Windows build; legacy only");
                 w.Received += OnAdvertisementReceived;
                 w.Stopped += OnWatcherStopped;
                 w.Start();
@@ -920,7 +928,9 @@ internal sealed class QuickShareBluetooth : IDisposable
                 if (!ShouldFetchGattSlots(localExtAdv, peerExtAdv))
                     continue;
 
-                var addrType = args.BluetoothAddressType;
+                var addrType = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)
+                    ? args.BluetoothAddressType
+                    : BluetoothAddressType.Public;
                 var hdrKey = $"hdr:{hash:X8}";
                 var addrKey = $"addr:{addr:X12}:{addrType}";
                 var now = DateTime.UtcNow;

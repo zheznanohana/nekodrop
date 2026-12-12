@@ -27,9 +27,9 @@ HKR,,,,%ClassName%
 HKR,,Icon,,"-5"
 
 [Manufacturer]
-%Provider% = Models, NTamd64.10.0...19041
+%Provider% = Models, NTamd64.10.0...18362
 
-[Models.NTamd64.10.0...19041]
+[Models.NTamd64.10.0...18362]
 %DeviceDesc% = RegProxy, PCI\VEN_8086&DEV_43F0
 %DeviceDesc% = RegProxy, PCI\VEN_8086&DEV_A0F0
 %DeviceDesc% = RegProxy, PCI\VEN_8086&DEV_02F0
@@ -122,7 +122,7 @@ UmdfRegisterAccessMode    = RegisterAccessUsingUserModeMapping
 UmdfHostProcessSharing    = ProcessSharingDisabled
 
 [RegProxy_Umdf]
-UmdfLibraryVersion = 2.31.0
+UmdfLibraryVersion = 2.29.0
 ServiceBinary      = %13%\winawdl_regproxy.dll
 
 [Strings]
