@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/nekodrop-huaweishare",
+    "crates/nekodrop-quickshare",
     "crates/nekodrop-localsend",
     "crates/nekodrop-transfer",
     "crates/nekodrop-contracts",
@@ -63,3 +65,5 @@ nekodrop-plugin-sdk = { path = "crates/nekodrop-plugin-sdk" }
 nekodrop-core = { path = "crates/nekodrop-core" }
 nekodrop-transfer = { path = "crates/nekodrop-transfer" }
 nekodrop-localsend = { path = "crates/nekodrop-localsend" }
+nekodrop-huaweishare = { path = "crates/nekodrop-huaweishare" }
+nekodrop-quickshare = { path = "crates/nekodrop-quickshare" }
