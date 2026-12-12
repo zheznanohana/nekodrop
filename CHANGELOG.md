@@ -6,6 +6,15 @@
 
 ---
 
+## v3.0.2-alpha (Alpha / 测试版)
+
+> **特殊测试版**：应用内更新不会推送这个版本，需要手动下载安装。覆盖安装 v3.0.1 即可升级，设置、接收目录与 AirDrop 身份全部保留。 / **Special test build**: the in-app updater does not offer this build; download and install it manually. Installs over v3.0.1 in place while preserving settings, the receive folder, and AirDrop identity.
+
+- **Rust 后端重构合集（[#460](https://github.com/zheznanohana/nekodrop/pull/460)）**：
+  - **Rust 服务完整化与切换就绪（[#459](https://github.com/zheznanohana/nekodrop/pull/459)、[#465](https://github.com/zheznanohana/nekodrop/pull/465)）**：移植 Windows WLAN/站点网络（`wlan`/`wlan_backup`/`wlan_ipv4`/`wlan_wake`/`tap_net`/`station_dns`）与 Supervisor 完整编排；补齐 `--dump-radio-launches`（与 C# 逐行一致）、`--give-back` 与 `--status` CLI；`install.ps1` 新增 `-UseRustService`（及 `NEKODROP_USE_RUST_SERVICE=1`）可选切换开关。 / **Full Rust service & cutover readiness** (#459, #465): ported Windows WLAN/station networking and full Supervisor orchestration; added `--dump-radio-launches` (line-identical with C#), `--give-back`, and `--status` modes; added `-UseRustService` / `NEKODROP_USE_RUST_SERVICE=1` opt-in cutover in `install.ps1`.
+  - **共享传输层与原生协议插件（[#458](https://github.com/zheznanohana/nekodrop/pull/458)、[#466](https://github.com/zheznanohana/nekodrop/pull/466)）**：抽离共享 `nekodrop-transfer` crate，新增原生 Rust 协议引擎 `nekodrop-localsend`、`nekodrop-huaweishare`（CoAP UDP 5684 + P-256/AES-256-GCM + DFile TCP）与 `nekodrop-quickshare`（UKEY2 P-256 + Nearby Connections Protobuf + mDNS + BT 回环代理）。 / **Shared transfer layer & native Rust protocol plugins** (#458, #466): extracted shared `nekodrop-transfer` crate and added native Rust `nekodrop-localsend`, `nekodrop-huaweishare`, and `nekodrop-quickshare` engines.
+  - **发布优化、退役清理与防漂移门禁（[#456](https://github.com/zheznanohana/nekodrop/pull/456)、[#464](https://github.com/zheznanohana/nekodrop/pull/464)）**：优化 Rust Release 编译配置（thin LTO / strip），清理已退役的 C# `app/flclash-link/`、`scripts/patch-engine.py`、`installer/airdrop-beacon.ps1`；补齐 `iwxradio/radio.json` 中的 `8086:E440` 并在 `nekodrop-cli verify-manifests` 增加跨源硬件清单一致性校验；清零全 workspace `clippy -D warnings` 并加固生产锁抗 poison。 / **Release/CI optimization, legacy cleanup & drift guards** (#456, #464): optimized release profile, removed retired legacy assets, added `8086:E440` to `iwxradio/radio.json` with cross-source PCIe validation in `nekodrop-cli verify-manifests`, resolved all workspace clippy warnings, and hardened production mutex poison handling.
+
 ## v3.0.1 (Preview / 预览版)
 
 > 应用内更新会推送这个版本。从 v2.9.8 或 v3.0.0-alpha 直接升级，设置、接收目录和 AirDrop 身份都会保留。 / The in-app updater offers this build. It upgrades v2.9.8 and v3.0.0-alpha in place and keeps settings, the receive folder and the AirDrop identity.
