@@ -156,6 +156,13 @@ public static class CardCatalog
         new AdapterProfile("10EC", "C852", "Realtek", "RTL8852CE", ChipKind.Rtl8852,
             Rtl8852Caps,
             ProxyInf, ProxyService, ProxyProvider, ["Realtek"], Active: true),
+        // RTL8822CE (10EC:C822, #437): Jaguar3 on the same 88xx BD ring plane, 2T2R /
+        // 80 MHz, no HE. Same Devourer backend and the same user-mode proxy as the
+        // 8852, on-demand only. Two provider patterns: Realtek's own driver and the
+        // in-box Microsoft one, because this card ships on netrtwlane.inf.
+        new AdapterProfile("10EC", "C822", "Realtek", "RTL8822CE (experimental)", ChipKind.Rtl8852,
+            Rtl8852Caps,
+            ProxyInf, ProxyService, ProxyProvider, ["Realtek", "Microsoft"], Active: true),
         new AdapterProfile("10EC", "B852", "Realtek", "RTL8852BE", ChipKind.Rtl8852,
             Rtl8852Caps,
             ProxyInf, ProxyService, ProxyProvider, ["Realtek"], Active: true),
@@ -450,7 +457,7 @@ public static class CardCatalog
         // and the RTL8832CU USB adapter: 35 active profiles.
         string[] intel = ["43F0", "A0F0", "02F0", "06F0", "34F0", "3DF0", "4DF0",
                           "2723", "2725", "7A70", "7AF0", "51F0", "51F1", "54F0", "7F70", "7740", "A840", "7E40", "E440"];
-        Check(ActiveProfiles.Count == intel.Length + 16, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 16}");
+        Check(ActiveProfiles.Count == intel.Length + 17, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 17}");
         Check(AllProfiles.Count == ActiveProfiles.Count, $"{AllProfiles.Count} total profiles, expected {ActiveProfiles.Count}");
         foreach (var dev in intel)
         {
@@ -543,6 +550,28 @@ public static class CardCatalog
             Check(IsVendorProviderMatch(r, "Realtek Semiconductor Corp."), "Realtek provider not matched");
             Check(!IsVendorProviderMatch(r, "Intel"), "Intel provider matched as Realtek's");
             Check(!IsVendorProviderMatch(r, "winairdrop project"), "proxy provider matched as Realtek's");
+        }
+        // Built-in Realtek RTL8822CE (#437): same backend as the 8852, on demand only.
+        const string rtl8822 = "PCI\\VEN_10EC&DEV_C822&SUBSYS_37501A3B&REV_00\\6&4FEFEC1&0&0030020B";
+        var r822 = MatchActive(rtl8822);
+        if (r822 is null) fail.Add("10EC:C822 is not active");
+        else
+        {
+            Check(Classify(rtl8822) == r822, "10EC:C822 Classify and MatchActive disagree");
+            Check(MatchActive("pci\\ven_10ec&dev_c822") == r822, "lower-case 10EC:C822 not taken");
+            Check(r822.HardwareId == "PCI\\VEN_10EC&DEV_C822", $"10EC:C822 hardware ID {r822.HardwareId}");
+            Check(r822.VendorName == "Realtek" && r822.Chip == ChipKind.Rtl8852,
+                  $"10EC:C822 vendor {r822.VendorName} backend {r822.Chip}");
+            Check(r822.FamilyName == "RTL8822CE (experimental)", $"10EC:C822 family name {r822.FamilyName}");
+            Check(r822.ProxyService == "WUDFRd" && r822.ProxyProvider == "winairdrop project",
+                  $"10EC:C822 proxy service/provider {r822.ProxyService} / {r822.ProxyProvider}");
+            Check(EffectiveMode(NetMode.Concurrent, r822.Capabilities) == NetMode.OnDemand, "10EC:C822 Concurrent not forced to OnDemand");
+            Check(EffectiveMode(NetMode.OnDemand, r822.Capabilities) == NetMode.OnDemand, "10EC:C822 OnDemand changed");
+            Check(EffectiveMode(NetMode.Off, r822.Capabilities) == NetMode.Off, "10EC:C822 Off changed");
+            Check(IsVendorProviderMatch(r822, "Realtek Semiconductor Corp."), "Realtek provider not matched for 10EC:C822");
+            Check(IsVendorProviderMatch(r822, "Microsoft"), "in-box Microsoft provider not matched for 10EC:C822");
+            Check(!IsVendorProviderMatch(r822, "Intel"), "Intel provider matched as 10EC:C822's");
+            Check(!IsVendorProviderMatch(r822, "winairdrop project"), "proxy provider matched as 10EC:C822's");
         }
         foreach (var dev in new[] { "B852", "B85B" })
         {
