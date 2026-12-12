@@ -112,8 +112,36 @@ impl SupervisorInner {
             self.config.pin_channel,
         )
     }
+    /// Looks after the card once Windows has woken; true when that queued work.
+    fn wake_up(&mut self, at: Instant) -> bool {
+        if self.rt.shutdown || self.rt.stopping {
+            return false;
+        }
+        if !self.rt.wanted {
+            // Sleep can revive a card that had fallen off the PCIe bus (#338).
+            if self.config.card_off_bus {
+                self.queue(Work::Return)
+            }
+            return self.config.card_off_bus;
+        }
+        // Windows reports one wake more than once, and a little late.
+        if self.state == RadioState::Off || at < self.started_at + seconds(5) {
+            return false;
+        }
+        if self.rt.retained {
+            self.stop()
+        } else {
+            self.rt.retries = 0;
+            self.rt.failures = 0;
+            self.relaunch()
+        }
+        self.rt.pending.is_some()
+    }
     fn watch(&mut self, now: Instant, radio: bool, awdl: bool, tap: bool, wired: bool) {
         if self.rt.pending.is_some() {
+            return;
+        }
+        if self.rt.woke.take().is_some_and(|at| self.wake_up(at)) {
             return;
         }
         if let Some(t) = self.rt.retry_at {
@@ -548,7 +576,11 @@ impl Supervisor {
                 && s.rt.down.is_none_or(|t| age(now, t) > seconds(20))
         };
         let wired = should_scan && self.hw.wired();
+        let woke = self.lock().rt.woke.is_some();
         self.lock().watch(now, radio, awdl, tap, wired);
+        if woke && self.lock().rt.pending.is_some() {
+            self.log("Windows woke from sleep; checking the Wi-Fi card again")
+        }
         self.probe(now);
         let (work, epoch, commands) = {
             let mut s = self.lock();

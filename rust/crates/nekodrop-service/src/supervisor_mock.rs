@@ -678,7 +678,45 @@ fn control_contract() {
         assert!(snapshot.get(key).is_some(), "{key}")
     }
 }
+#[cfg_attr(test, test)]
+fn sleep_and_wake() {
+    let cfg = |off_bus| ServiceConfig {
+        mode: if off_bus { NetMode::Off } else { NetMode::Concurrent },
+        card_off_bus: off_bus,
+        ..Default::default()
+    };
+    let launches = |h: &MockHardwareBackend| {
+        let m = h.state();
+        m.ops.iter().filter(|o| *o == "radio").count()
+    };
+    let (s, h, t) = setup(cfg(false), ChipKind::Iwx);
+    boot(&s, &h, t);
+    let before = launches(&h);
+    s.tick(t + sec(1));
+    assert_eq!(launches(&h), before);
+    // Started before the sleep: once, however many times Windows reports it.
+    s.woke(t + sec(10));
+    s.tick(t + sec(11));
+    assert_eq!(launches(&h), before + 1);
+    s.woke(t + sec(12));
+    s.tick(t + sec(13));
+    assert_eq!(launches(&h), before + 1);
+
+    // Off and healthy: nothing to do. Off the bus: look at the card again.
+    let (s, h, t) = setup(cfg(true), ChipKind::Iwx);
+    h.state().proxy = true;
+    s.lock().rt.vendor_returned = true;
+    s.woke(t);
+    s.tick(t);
+    h.ordered(&["probe-off-bus"]);
+    s.lock().config.card_off_bus = false;
+    let quiet = h.state().ops.len();
+    s.woke(t + sec(1));
+    s.tick(t + sec(1));
+    assert!(!h.state().ops[quiet..].iter().any(|o| o == "kill"));
+}
 pub fn selftest() {
+    sleep_and_wake();
     concurrent();
     demand();
     modes();

@@ -164,6 +164,8 @@ struct SupervisorRuntime {
     retries: u32,
     retry_at: Option<Instant>,
     dma_until: Option<Instant>,
+    /// When Windows woke from sleep, until the radio has been looked after.
+    woke: Option<Instant>,
     quick: Option<Instant>,
     stall: Option<Instant>,
     passive: Option<Instant>,
@@ -221,6 +223,7 @@ impl SupervisorRuntime {
             retries: 0,
             retry_at: None,
             dma_until: None,
+            woke: None,
             quick: None,
             stall: None,
             passive: None,
@@ -593,6 +596,13 @@ impl Supervisor {
 
     pub fn snapshot(&self) -> Value {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).snapshot()
+    }
+
+    /// Windows woke from sleep at `at`, which may have cut the card's power. The
+    /// next tick restarts a radio that was started before that.
+    pub fn woke(&self, at: Instant) {
+        let mut s = self.lock();
+        s.rt.woke = s.rt.woke.max(Some(at));
     }
 
     pub fn state(&self) -> RadioState {

@@ -4,7 +4,7 @@
 //! Modes:
 //! - `--selftest`: runs offline hardware catalog, NPP-Radio v1 plugin host, parser, and state machine checks.
 //! - `--dump-radio-launches`: prints every card's planned radio command line (byte-compatible with C# `RadioLaunchDump`).
-//! - `--dump-profiles`: prints all 35 built-in + loaded plugin hardware profiles as JSON.
+//! - `--dump-profiles`: prints all built-in + loaded plugin hardware profiles as JSON.
 //! - `--give-back`: hands the Wi-Fi card back to the vendor driver and restores backed-up Windows WLAN profiles.
 //! - `--status`: prints station TAP, card, bound driver, current Wi-Fi, and config summary.
 //! - `--console`: runs interactively in a console window serving `\\.\pipe\nekodrop`.
@@ -221,7 +221,7 @@ fn main() -> std::process::ExitCode {
 
     if args.iter().any(|a| a == "--console") {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-        return match rt.block_on(run_service_loop(None)) {
+        return match rt.block_on(run_service_loop(None, tokio::sync::watch::channel(None).1)) {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(e) => {
                 tracing::error!("console service failed: {e}");
@@ -250,13 +250,14 @@ fn main() -> std::process::ExitCode {
     #[cfg(not(windows))]
     {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-        let _ = rt.block_on(run_service_loop(None));
+        let _ = rt.block_on(run_service_loop(None, tokio::sync::watch::channel(None).1));
         std::process::ExitCode::SUCCESS
     }
 }
 
 async fn run_service_loop(
     external_stop: Option<tokio::sync::watch::Receiver<bool>>,
+    mut wake: tokio::sync::watch::Receiver<Option<std::time::Instant>>,
 ) -> std::io::Result<()> {
     let cfg_path = default_config_path();
     let cfg = ServiceConfig::load(&cfg_path);
@@ -315,7 +316,17 @@ async fn run_service_loop(
         let worker = tokio::task::spawn_blocking(move || {
             while !finish.load(std::sync::atomic::Ordering::Acquire) && !*stop.borrow_and_update() {
                 driver.tick(std::time::Instant::now());
+                let rest = std::time::Instant::now();
                 std::thread::sleep(std::time::Duration::from_millis(200));
+                // Without a power event, a rest this long means Windows slept.
+                if rest.elapsed() > std::time::Duration::from_secs(30) {
+                    driver.woke(rest)
+                }
+                if wake.has_changed().unwrap_or(false) {
+                    if let Some(at) = *wake.borrow_and_update() {
+                        driver.woke(at)
+                    }
+                }
             }
             driver.shutdown()
         });
@@ -343,8 +354,8 @@ fn run_windows_service() -> windows_service::Result<()> {
     use std::ffi::OsString;
     use std::time::Duration;
     use windows_service::service::{
-        ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus,
-        ServiceType,
+        PowerEventParam, ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState,
+        ServiceStatus, ServiceType,
     };
     use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
     use windows_service::{define_windows_service, service_dispatcher};
@@ -353,10 +364,17 @@ fn run_windows_service() -> windows_service::Result<()> {
 
     fn my_service_main(_arguments: Vec<OsString>) {
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let (wake_tx, wake_rx) = tokio::sync::watch::channel(None);
         let status_handle =
             match service_control_handler::register(SERVICE_NAME, move |ev| match ev {
                 ServiceControl::Stop | ServiceControl::Shutdown => {
                     let _ = stop_tx.send(true);
+                    ServiceControlHandlerResult::NoError
+                }
+                ServiceControl::PowerEvent(event) => {
+                    if matches!(event, PowerEventParam::ResumeAutomatic) {
+                        let _ = wake_tx.send(Some(std::time::Instant::now()));
+                    }
                     ServiceControlHandlerResult::NoError
                 }
                 ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
@@ -369,7 +387,9 @@ fn run_windows_service() -> windows_service::Result<()> {
         let _ = status_handle.set_service_status(ServiceStatus {
             service_type: ServiceType::OWN_PROCESS,
             current_state: ServiceState::Running,
-            controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+            controls_accepted: ServiceControlAccept::STOP
+                | ServiceControlAccept::SHUTDOWN
+                | ServiceControlAccept::POWER_EVENT,
             exit_code: ServiceExitCode::Win32(0),
             checkpoint: 0,
             wait_hint: Duration::default(),
@@ -377,7 +397,7 @@ fn run_windows_service() -> windows_service::Result<()> {
         });
 
         if let Ok(rt) = tokio::runtime::Runtime::new() {
-            let _ = rt.block_on(run_service_loop(Some(stop_rx)));
+            let _ = rt.block_on(run_service_loop(Some(stop_rx), wake_rx));
         }
 
         let _ = status_handle.set_service_status(ServiceStatus {
@@ -405,8 +425,8 @@ fn run_selftest() -> Result<String, String> {
     known_networks::selftest();
     icmp::selftest();
     let profiles = card_catalog::builtin_profiles();
-    if profiles.len() != 35 {
-        return Err(format!("expected 35 profiles, got {}", profiles.len()));
+    if profiles.len() != 36 {
+        return Err(format!("expected 36 profiles, got {}", profiles.len()));
     }
     let ax210 = card_catalog::classify_instance_id(r"PCI\VEN_8086&DEV_2725&SUBSYS_00248086\4&1")
         .ok_or_else(|| "failed to classify AX210 profile".to_string())?;

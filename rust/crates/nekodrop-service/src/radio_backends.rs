@@ -336,25 +336,11 @@ const UNII3_REGIONS: &[&str] = &[
 
 #[cfg(windows)]
 fn system_two_letter_region() -> Option<String> {
-    const LOCALE_SISO3166CTRYNAME: u32 = 0x0000_005A;
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetLocaleInfoEx(
-            lp_locale_name: *const u16,
-            lc_type: u32,
-            lp_lc_data: *mut u16,
-            cch_data: i32,
-        ) -> i32;
-    }
+    use windows_sys::Win32::Globalization::GetUserDefaultGeoName;
+    // "Country or region" in Windows Settings, as .NET's RegionInfo.CurrentRegion
+    // reads it. The regional format next to it can name another country.
     let mut buf = [0u16; 16];
-    let len = unsafe {
-        GetLocaleInfoEx(
-            std::ptr::null(),
-            LOCALE_SISO3166CTRYNAME,
-            buf.as_mut_ptr(),
-            buf.len() as i32,
-        )
-    };
+    let len = unsafe { GetUserDefaultGeoName(buf.as_mut_ptr(), buf.len() as i32) };
     if len <= 1 {
         return None;
     }
