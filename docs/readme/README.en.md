@@ -56,12 +56,16 @@
 
 - **53 MB/s both ways:** 846 MB transferred in ~16 s with 0 drops on an Intel AX201, reliable back-to-back sends, and no idle BLE interference knocking unlocked iPhones off Wi-Fi ([benchmarks](#speed)).
 - **Stay online while using AirDrop:** Intel and MediaTek (MT7902 / MT7925 / MT7922) run **Concurrent mode** (Wi-Fi + AirDrop on one card); keeps your original Windows Wi-Fi MAC address by default (preserving DHCP leases and MAC filters) and gracefully returns the card to Windows on unsupported router encryption (such as WPA/TKIP mixed mode).
-- **Pure user-mode, zero kernel drivers:** Powered by a UMDF register-proxy driver and 4 user-mode radio backends (Intel / MediaTek / Realtek). **No disabling Secure Boot, no Windows Test Signing mode**, and one-click rollback to stock Windows Wi-Fi.
+- **Pure user-mode, zero kernel drivers:** Powered by a UMDF register-proxy driver and 5 user-mode radio backends (Intel / MediaTek / Realtek). **No disabling Secure Boot, no Windows Test Signing mode**, and one-click rollback to stock Windows Wi-Fi.
 - **Native Windows UX:** AirDrop-style radar view, Windows 11 first-level Explorer right-click (**Send with nekodrop**), a drop window at the screen edge for sending dragged files, links or web images to one or several devices, Ctrl+V to paste files / screenshots / text to send, default send devices, Windows Share sheet integration, rich toast preview with one-click clipboard copy, clear unsupported file/folder warning cards ([supported file types](../FILE-TYPES.md)), and one-click clear staged files.
 - **Experimental high-throughput switches (opt-in):** Intel Concurrent mode offers optional **Wi-Fi 6 (HE)** station connectivity and **Data-plane acceleration** (64-slot host STA RX Block Ack reordering + dual async TAP writers, measured 156–200 Mbps multi-connection).
 - **Install and forget:** Single installer, built-in auto-updater (Stable / Preview channels, with optional GitHub mirrors and SHA-256 checks), automatic service recovery, and all experimental features kept strictly opt-in.
 
-> See the **[Architecture Overview](../ARCHITECTURE.md)** and [How it works](../HOW-IT-WORKS.md) for how the client, modules and the plugin store, six protocol engines, rule relay, virtual interfaces, and five user-mode radio programs fit together.
+## Target architecture
+
+[![nekodrop target architecture: a C# client, six Rust protocol engines, a Rust system service, and five user-mode radio backends](../architecture.svg)](../ARCHITECTURE.md)
+
+This diagram shows the migration goal. Some protocol integrations are still in progress. [Architecture and migration status](../ARCHITECTURE.md) · [How it works](../HOW-IT-WORKS.md)
 
 ## Speed
 
@@ -167,7 +171,7 @@ More screenshots and every feature: [Using nekodrop](../USAGE.md).
 | [Troubleshooting](../SUPPORT.md) | Common issues, one-click restore, generating a redacted diagnostic report |
 | [Card compatibility](../COMPATIBILITY.md) · [Card status](../CARDS.md) | Full PCI IDs, firmware, per-card notes, and how to port a new card |
 | [Supported file types](../FILE-TYPES.md) | File/folder send rules and limitations |
-| [Architecture overview](../ARCHITECTURE.md) · [How it works](../HOW-IT-WORKS.md) | Four-layer architecture diagram, internals, project status, building from source |
+| [Architecture overview](../ARCHITECTURE.md) · [How it works](../HOW-IT-WORKS.md) | Target Rust architecture, internals, project status, building from source |
 | [Credits](../CREDITS.md) | Contributors, upstream code sources, licenses |
 | [Hardware Subsidy Program & Transparency Log](../SPONSOR.md) | Wi-Fi card subsidy rules, application workflow, and public income/payout log |
 | [Module guide](../MODULE-GUIDE.md) · [Module reference](../PLUGINS.md) | Writing a module, permissions and settings, getting into the plugin store |
