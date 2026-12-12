@@ -24,7 +24,7 @@
 # only AirDrop (with the radar view) for a new install. Every module's files are
 # always installed; modules.json only says which are on, so the plugin store
 # turns modules on and off without downloading anything.
-param([switch]$DryRun, [string]$Target = "$env:ProgramFiles\nekodrop", [switch]$SelfTest, [string]$Modules = '*', [switch]$UseRustService, [switch]$UseCSharpService)
+param([switch]$DryRun, [string]$Target = "$env:ProgramFiles\nekodrop", [switch]$SelfTest, [string]$Modules = '*')
 $ErrorActionPreference = 'Stop'
 
 # Started from PowerShell 7, Windows PowerShell inherits PS7's PSModulePath:
@@ -373,6 +373,33 @@ function Get-NekoPayloadFiles([string]$Root) {
   }
 }
 
+# Only remove legacy payload directories identified by their original markers.
+# Do not follow directory junctions or delete unrelated plugin/identity folders.
+function Clear-NekoLegacyPayload([string]$Root) {
+  $base = (Get-Item -LiteralPath $Root -Force -ErrorAction Stop)
+  if (($base.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $base.Parent) { throw "Unsafe install directory" }
+  $markers = @{ python="python.exe"; quickshare="quickshare-bridge.py"; huaweishare="huaweishare-bridge.py"; pydeps="cryptography" }
+  foreach ($name in $markers.Keys) {
+    $dir = Get-Item -LiteralPath (Join-Path $base.FullName $name) -Force -ErrorAction SilentlyContinue
+    if (-not $dir -or -not $dir.PSIsContainer) { continue }
+    if ($dir.Parent.FullName -ine $base.FullName -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Unsafe legacy directory: $name" }
+    if (-not (Test-Path -LiteralPath (Join-Path $dir.FullName $markers[$name]))) { continue }
+    $pending = New-Object "System.Collections.Generic.Stack[string]"
+    $pending.Push($dir.FullName)
+    while ($pending.Count) {
+      foreach ($child in (Get-ChildItem -LiteralPath $pending.Pop() -Force -ErrorAction Stop)) {
+        if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Link found under $name" }
+        if ($child.PSIsContainer) { $pending.Push($child.FullName) }
+      }
+    }
+    Remove-Item -LiteralPath $dir.FullName -Force -Recurse -ErrorAction Stop
+  }
+  foreach ($file in "NekoDropService.exe","NekoDropService.dll","NekoDropService.deps.json","NekoDropService.runtimeconfig.json") {
+    $path = Join-Path $base.FullName $file
+    if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force -ErrorAction Stop }
+  }
+}
+
 function Clear-NekoImageBackups([string]$Root) {
   Get-NekoPayloadFiles $Root | Where-Object {
     $_.Name -match '^(?:.+\.exe|nekodrop-shell\.dll)\.\d{14}(?:-[a-f0-9]{32})?\.old$'
@@ -697,6 +724,22 @@ if ($SelfTest) {
   try {
     $radio = Join-Path $imageDir 'radio'
     New-Item -ItemType Directory -Path $radio -Force | Out-Null
+    # Upgrade cleanup removes only app payload; settings and user data survive.
+    $old = @("python\python.exe","quickshare\quickshare-bridge.py","huaweishare\huaweishare-bridge.py","pydeps\cryptography","NekoDropService.exe")
+    $keep = @("nekodrop-service-rs.exe","modules.json","user-notes.txt")
+    foreach ($name in $old + $keep) {
+      $sample = Join-Path $imageDir $name
+      [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($sample))
+      [IO.File]::WriteAllText($sample,"test")
+    }
+    Clear-NekoLegacyPayload $imageDir
+    Clear-NekoLegacyPayload $imageDir
+    foreach ($name in $old) {
+      if (Test-Path -LiteralPath (Join-Path $imageDir $name)) { $fail += "legacy file left: $name" }
+    }
+    foreach ($name in $keep) {
+      if (-not (Test-Path -LiteralPath (Join-Path $imageDir $name))) { $fail += "upgrade lost: $name" }
+    }
     $image = Join-Path $radio 'nekodrop-radio-rtl.exe'
     [IO.File]::WriteAllText($image, 'previous radio')
     if (Move-NekoImageIfLocked $image) { $fail += 'an unlocked executable was renamed' }
@@ -730,7 +773,7 @@ if ($SelfTest) {
     Remove-Item -LiteralPath $imageDir -Force -ErrorAction SilentlyContinue
   }
   if ($fail) { $fail | ForEach-Object { Write-Host "FAIL $_" }; exit 1 }
-  Write-Host 'install.ps1 self-test: card checks, wireless selection and locked-image upgrade passed'
+  Write-Host 'install.ps1 self-test: card checks, wireless selection, legacy payload cleanup and locked-image upgrade passed'
   exit 0
 }
 
@@ -745,6 +788,13 @@ if (-not $isAdmin) {
 }
 
 $Source = $PSScriptRoot
+# Reject incomplete packages before touching the running installation.
+if (-not $DryRun) {
+  foreach ($name in 'service-rs','cli','airdrop','localsend','quickshare','huaweishare','mta','xiaomi') {
+    $required = Join-Path $Source "nekodrop-$name.exe"
+    if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Missing native component: $required" }
+  }
+}
 # The setup runs this hidden: keep a log, and say what failed through the exit
 # code and install-error.txt, which the setup shows.
 $LogDir = Join-Path $env:ProgramData 'nekodrop'
@@ -907,28 +957,7 @@ Step "copy to $Target" {
       Remove-Item -LiteralPath $kd -Recurse -Force -ErrorAction SilentlyContinue
     }
   }
-  # Upgrades from earlier versions: remove duplicate crypto wheels moved to pydeps\.
-  if (Test-Path -LiteralPath (Join-Path $Target 'pydeps\cryptography')) {
-    foreach ($worker in 'quickshare', 'huaweishare') {
-      $wdir = Join-Path $Target $worker
-      if (-not (Test-Path -LiteralPath $wdir)) { continue }
-      foreach ($pat in 'cryptography', 'cryptography-*.dist-info', 'cffi', 'cffi-*.dist-info',
-                       'pycparser', 'pycparser-*.dist-info', '_cffi_backend*.pyd') {
-        Get-ChildItem -LiteralPath $wdir -Filter $pat -Force -ErrorAction SilentlyContinue |
-          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-      }
-    }
-  }
-  # Upgrades from earlier versions: remove trimmed Python extensions no longer shipped.
-  $dstPy = Join-Path $Target 'python'
-  if (Test-Path -LiteralPath $dstPy) {
-    foreach ($unused in 'sqlite3.dll', '_sqlite3.pyd', 'python.cat', 'pythonw.exe',
-                        '_zoneinfo.pyd', '_msi.pyd', 'winsound.pyd') {
-      if (-not (Test-Path -LiteralPath (Join-Path $Source "python\$unused"))) {
-        Remove-Item (Join-Path $dstPy $unused) -Force -ErrorAction SilentlyContinue
-      }
-    }
-  }
+  if (-not $sameRoot) { Clear-NekoLegacyPayload $Target }
   # Upgrades from the Python AirDrop engine (before nekodrop-airdrop.exe): its
   # scripts and the Bluetooth beacon script it started are left over.
   if ((Test-Path -LiteralPath (Join-Path $Source 'nekodrop-airdrop.exe')) -and
@@ -1094,9 +1123,7 @@ Step 'firewall: AirDrop (link-local), Android Share, LocalSend, Quick Share, Hua
   # Three separated ranges so a 100-port Hyper-V/WinNAT excluded block (#30) cannot cover all of them.
   New-NetFirewallRule @common -DisplayName 'nekodrop AirDrop receiver' -Protocol TCP -LocalPort '8771-8779', '18771-18779', '28771-28779' | Out-Null
   New-NetFirewallRule @common -DisplayName 'nekodrop AirDrop discovery' -Protocol UDP -LocalPort 5353 | Out-Null
-  # The AirDrop engine by program as well as by port (#277): nekodrop-airdrop.exe
-  # now, python.exe for an install that still carries the Python engine.
-  foreach ($engineExe in (Join-Path $Target 'nekodrop-airdrop.exe'), (Join-Path $Target 'python\python.exe')) {
+  foreach ($engineExe in (Join-Path $Target 'nekodrop-airdrop.exe')) {
     if (Test-Path -LiteralPath $engineExe) {
       New-NetFirewallRule -Group $FirewallGroup -DisplayName 'nekodrop AirDrop engine' -Direction Inbound -Action Allow -Profile Any -Program $engineExe -RemoteAddress 'fe80::/64', 'LocalSubnet' | Out-Null
     }
@@ -1119,16 +1146,8 @@ Step 'firewall: AirDrop (link-local), Android Share, LocalSend, Quick Share, Hua
 
 'Service'
 Step 'install NekoDropService (LocalSystem) and start it if enabled' {
-  $useCSharp = $UseCSharpService -or ($env:NEKODROP_USE_CSHARP_SERVICE -eq '1')
-  $rsExe = Join-Path $Target 'nekodrop-service-rs.exe'
-  $csExe = Join-Path $Target 'NekoDropService.exe'
-  if (-not $useCSharp -and (Test-Path -LiteralPath $rsExe)) {
-    $exe = $rsExe
-  } elseif (-not $useCSharp -and $UseRustService) {
-    throw "Rust service requested (-UseRustService) but $rsExe is missing"
-  } else {
-    $exe = $csExe
-  }
+  $exe = Join-Path $Target 'nekodrop-service-rs.exe'
+  if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Rust service missing: $exe" }
   if (-not (Get-Service $Service -ErrorAction SilentlyContinue)) {
     New-Service -Name $Service -BinaryPathName "`"$exe`"" -DisplayName 'nekodrop AirDrop' `
       -Description 'AirDrop on the built-in Wi-Fi card: owns the card while AirDrop is on.' -StartupType Automatic | Out-Null

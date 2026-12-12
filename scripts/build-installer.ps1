@@ -4,14 +4,13 @@
 #             nekodrop-radio-rtw89.exe (RTL8922AE) + Realtek firmware,
 #             nekodrop-radio-mt.exe (MT7902) + nekodrop-radio-mtk.exe (MT7922/MT7921) + MediaTek firmware
 #   awdl\     awdld.exe (winawdl's AWDL daemon, OWL) + wintun.dll
-#   python\   the Python embeddable distribution (third-party Python plugins only)
 #   nekodrop-airdrop.exe, nekodrop-localsend.exe, nekodrop-mta.exe, nekodrop-quickshare.exe,
 #   nekodrop-huaweishare.exe, nekodrop-xiaomi.exe  native Rust protocol workers
 #   driver\   the register-proxy UMDF driver package (signed on the target PC)
-#   nekodrop.exe (client), NekoDropService.exe (service), install/uninstall scripts
-# -Offline skips the downloads (Python embeddable, TAP-Windows) and uses what
+#   nekodrop.exe (client), nekodrop-service-rs.exe (service), install/uninstall scripts
+# -Offline skips the downloads (TAP-Windows) and uses what
 # build\downloads already holds.
-param([switch]$Offline, [string]$PythonVersion = '3.12.8', [string]$TapVersion = '9.24.7-I601')
+param([switch]$Offline, [string]$TapVersion = '9.24.7-I601')
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\toolchain.ps1"
 $repo = Split-Path $PSScriptRoot -Parent
@@ -119,39 +118,11 @@ foreach ($f in 'signtool.exe', 'signtool.exe.manifest', 'mssign32.dll', 'wintrus
 }
 
 
-'service and client'
-# Self-contained with a shared .NET 8 runtime in $stage (no compressed single-file
-# bundles): avoids shipping two copies of CoreCLR/BCL and lets Windows memory-map
-# assemblies as shared MEM_IMAGE instead of decompressing them into private RAM.
-# Publish into separate folders first and verify every shared file matches byte-for-byte
-# so package version drift between client and service cannot silently overwrite DLLs.
+'Windows client'
+# Only the WPF UI and plugin sandbox need the .NET runtime.
 $publishArgs = '--self-contained', 'true', '-p:PublishSingleFile=false', '-p:DebugType=none'
-$pubSvc = "$repo\build\publish-service"
-$pubCli = "$repo\build\publish-client"
-foreach ($d in $pubSvc, $pubCli) {
-  if (Test-Path $d) { Remove-Item $d -Recurse -Force }
-  New-Item -ItemType Directory -Force $d | Out-Null
-}
-dotnet publish "$repo\app\service\NekoDrop.Service.csproj" -c Release -o $pubSvc --nologo -v q @publishArgs
-if ($LASTEXITCODE -ne 0) { throw 'service publish failed' }
-dotnet publish "$repo\app\client\NekoDrop.csproj" -c Release -o $pubCli --nologo -v q @publishArgs
+dotnet publish "$repo\app\client\NekoDrop.csproj" -c Release -o $stage --nologo -v q @publishArgs
 if ($LASTEXITCODE -ne 0) { throw 'client publish failed' }
-
-$seen = @{}
-$conflicts = @()
-foreach ($dir in $pubSvc, $pubCli) {
-  foreach ($f in Get-ChildItem $dir -Recurse -File) {
-    $rel = $f.FullName.Substring($dir.Length + 1).ToLowerInvariant()
-    $hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash
-    if (-not $seen.ContainsKey($rel)) { $seen[$rel] = $hash }
-    elseif ($seen[$rel] -ne $hash) { $conflicts += $rel }
-  }
-}
-if ($conflicts.Count -gt 0) {
-  throw "Shared .NET runtime conflict between service and client (keep package versions aligned): $(($conflicts | Sort-Object -Unique) -join ', ')"
-}
-Copy-Item "$pubSvc\*" $stage -Recurse -Force
-Copy-Item "$pubCli\*" $stage -Recurse -Force
 
 dotnet publish "$repo\app\NekoDrop.PluginHost\NekoDrop.PluginHost.csproj" -c Release -o "$repo\build\publish-plugin-host" --nologo -v q @publishArgs
 if ($LASTEXITCODE -ne 0) { throw 'Sandbox relay publish failed' }
@@ -196,9 +167,6 @@ foreach ($dir in Get-ChildItem $stage -Directory | Where-Object { $_.Name -notin
     Remove-Item -LiteralPath $dir.FullName -Recurse -Force
   }
 }
-# The card catalog's offline checks (app/service/CardCatalog.cs): no card or admin rights needed.
-& "$stage\NekoDropService.exe" --selftest
-if ($LASTEXITCODE -ne 0) { throw 'service self-test failed' }
 Copy-Item "$repo\installer\install.ps1", "$repo\installer\uninstall.ps1", "$repo\installer\setup-tap.ps1",
           "$repo\installer\restore.ps1", "$repo\installer\restore.cmd",
           "$repo\installer\report.ps1", "$repo\installer\report.cmd" $stage
@@ -215,25 +183,16 @@ foreach ($script in 'install.ps1', 'uninstall.ps1', 'restore.ps1', 'report.ps1')
   if ($LASTEXITCODE -ne 0) { throw "$script self-test failed ($LASTEXITCODE)" }
 }
 
-'downloads'
-$py = "$downloads\python-$PythonVersion-embed-amd64.zip"
-$tap = "$downloads\tap-windows-$TapVersion.exe"
-if (-not $Offline) {
-  if (-not (Test-Path $py)) {
-    Invoke-WebRequest "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip" -OutFile $py -UseBasicParsing
-  }
-  if (-not (Test-Path $tap)) {
-    Invoke-WebRequest "https://build.openvpn.net/downloads/releases/tap-windows-$TapVersion-Win10.exe" -OutFile $tap -UseBasicParsing
-  }
+# Refuse packages contaminated by legacy bridge or service outputs.
+$legacy = Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object {
+  $_.Name -match '^(python(w|[0-9]+)?\.(exe|dll|zip)|NekoDropService\.(exe|dll))$|\.(py|pyc|pyd)$'
 }
-if (Test-Path $py) {
-  Expand-Archive $py "$stage\python" -Force
-  # Drop unused embeddable extensions/files unreachable from third-party Python plugins (~2.36 MB).
-  foreach ($unused in 'sqlite3.dll', '_sqlite3.pyd', 'python.cat', 'pythonw.exe',
-                      '_zoneinfo.pyd', '_msi.pyd', 'winsound.pyd') {
-    Remove-Item (Join-Path "$stage\python" $unused) -Force -ErrorAction SilentlyContinue
-  }
-} else { '  (no Python embeddable: third-party Python plugins require a Python runtime)' }
+if ($legacy) { throw "Legacy runtime in payload: $($legacy.FullName -join ', ')" }
+'downloads'
+$tap = "$downloads\tap-windows-$TapVersion.exe"
+if (-not $Offline -and -not (Test-Path $tap)) {
+  Invoke-WebRequest "https://build.openvpn.net/downloads/releases/tap-windows-$TapVersion-Win10.exe" -OutFile $tap -UseBasicParsing
+}
 if (Test-Path $tap) {
   $sig = Get-AuthenticodeSignature $tap
   if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'OpenVPN') {
@@ -243,6 +202,8 @@ if (Test-Path $tap) {
 }
 
 'licenses'
+Copy-Item "$repo\third_party\androp\LICENSE" "$stage\HuaweiShare-LICENSE.txt"
+Copy-Item "$repo\third_party\androp\NOTICE.en.md" "$stage\HuaweiShare-NOTICE.md"
 New-Item -ItemType Directory -Force "$stage\licenses" | Out-Null
 Copy-Item "$repo\third_party\ForbiddenItlwm\LICENSE" "$stage\licenses\ForbiddenItlwm-GPL-2.0.txt"
 Copy-Item "$repo\third_party\ForbiddenItlwm\iwlwifi-firmware-license" "$stage\licenses\iwlwifi-firmware.txt"
