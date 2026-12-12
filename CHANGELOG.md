@@ -10,7 +10,9 @@
 
 - Windows：桌面端通过 Rust 守护进程启动协议工作进程。安装包不再携带 Python 运行时、Python 桥接脚本或旧版 .NET 服务，不提供旧引擎回退。
 - 华为分享、互传联盟、小米扫码及小米账号互传迁移至 Rust。小米账号登录和授权仍由 Windows 界面负责。感谢 @Futaoj 完成 Rust 重构的主体工作（[#460](https://github.com/zheznanohana/nekodrop/pull/460)）。
+- **插件：不再支持 Python 插件，只能安装 `.exe` 插件。** 已装的 Python 插件升级后不会加载，设置的商店页会显示提示，请向作者获取 `.exe` 版本。插件改由 Rust 核心统一管理，每个插件由独立的 `PluginHost` 进程启动，仍在沙盒中运行。开发者可参考改用 Rust 编写的 Folder Drop 示例和[模块制作指南](docs/MODULE-GUIDE.md)。
 - Windows now uses daemon-managed Rust workers without a bundled Python runtime, legacy bridge, or service fallback. Thanks to @Futaoj for the bulk of the Rust rewrite ([#460](https://github.com/zheznanohana/nekodrop/pull/460)).
+- **Plugins: Python plugins are no longer supported; only `.exe` plugins can be installed.** Python plugins you already have will not load after the update, and the Store page in Settings says so; ask the author for an `.exe` version. The Rust core now manages plugins, and each one is started by its own `PluginHost` process, still inside the sandbox. Developers can start from the Folder Drop sample, now written in Rust, and the [module guide](docs/MODULE-GUIDE.md).
 
 ## v3.0.4 (Preview / 预览版)
 
