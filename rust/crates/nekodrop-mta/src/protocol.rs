@@ -1,252 +1,143 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! MTA brand/model classification, P-256 + AES-256-GCM session crypto, and bounded
-//! TCP frame codec.
-
-use ring::{
-    aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM},
-    agreement::{self, EphemeralPrivateKey, UnparsedPublicKey, ECDH_P256},
-    hkdf,
-    rand::{SecureRandom, SystemRandom},
+//! MTA v2 GATT 9999, characteristics 9897/9898 (read) and 9896 (write).
+use super::*;
+use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use p256::{
+    ecdh::EphemeralSecret,
+    pkcs8::{DecodePublicKey, EncodePublicKey},
+    PublicKey,
 };
-use serde::{Deserialize, Serialize};
-use std::io;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use sha2::{Digest, Sha256};
 
-pub const MAX_FRAME_BYTES: usize = 256 * 1024;
-pub const CHUNK_BYTES: usize = 64 * 1024;
-pub const MAX_FILES: usize = 512;
+pub struct LinkKey(EphemeralSecret);
+pub struct Session([u8; 16]);
+const IV: &[u8; 16] = b"0102030405060708";
 
-pub const FRAME_HELLO: u8 = 0x01;
-pub const FRAME_CTRL: u8 = 0x02;
-pub const FRAME_DATA: u8 = 0x03;
-
-/// Maps an MTA vendor code (`0x01`..`0x14`) to its display brand name.
-pub fn brand_name(vendor_code: u8) -> &'static str {
-    match vendor_code {
-        0x01 => "OPPO",
-        0x02 => "vivo",
-        0x03 => "Xiaomi",
-        0x04 => "Realme",
-        0x05 => "OnePlus",
-        0x06 => "Meizu",
-        0x07 => "Samsung",
-        0x08 => "BlackShark",
-        0x09 => "ZTE",
-        0x0A => "ASUS",
-        0x0B => "Lenovo",
-        _ => "MTA",
+impl LinkKey {
+    pub fn generate() -> Self {
+        Self(EphemeralSecret::random(&mut rand::rngs::OsRng))
+    }
+    fn public(&self) -> Result<String> {
+        Ok(B64.encode(self.0.public_key().to_public_key_der()?.as_bytes()))
+    }
+    pub fn state(&self, busy: bool) -> Result<Value> {
+        Ok(json!({"key":self.public()?,"state":busy as u8,"version":"10014","isFast":0,"pv":4}))
+    }
+    pub fn agree(&self, peer: &Value) -> Result<Session> {
+        if peer["state"].as_i64().unwrap_or(0) != 0 {
+            return Err("MTA peer busy".into());
+        }
+        let der = B64.decode(peer["key"].as_str().ok_or("no GATT public key")?)?;
+        let public = PublicKey::from_public_key_der(&der)?;
+        let shared = self.0.diffie_hellman(&public);
+        let mut key = [0u8; 16];
+        key.copy_from_slice(&B64.encode(shared.raw_secret_bytes()).as_bytes()[..16]);
+        Ok(Session(key))
+    }
+    pub fn init(&self, session: &Session, name: &str, count: usize, mime: &str) -> Result<Value> {
+        Ok(
+            json!({"key":self.public()?,"version":session.encrypt("10014"),"pv":4,"isFast":0,
+    "number":session.encrypt(&count.to_string()),"type":session.encrypt(mime),
+    "device_name":session.encrypt(name),"random_code":session.encrypt("")}),
+        )
+    }
+}
+impl Session {
+    pub fn encrypt(&self, s: &str) -> String {
+        B64.encode(
+            cbc::Encryptor::<aes::Aes128>::new((&self.0).into(), IV.into())
+                .encrypt_padded_vec_mut::<Pkcs7>(s.as_bytes()),
+        )
+    }
+    pub fn decrypt(&self, v: &Value) -> Result<String> {
+        let bytes = B64.decode(v.as_str().ok_or("missing field")?)?;
+        Ok(String::from_utf8(
+            cbc::Decryptor::<aes::Aes128>::new((&self.0).into(), IV.into())
+                .decrypt_padded_vec_mut::<Pkcs7>(&bytes)
+                .map_err(|_| "invalid GATT value")?,
+        )?)
+    }
+    pub fn offer(&self, addr: SocketAddrV4) -> Value {
+        json!({"wlan":"wlan","ip":self.encrypt(&addr.ip().to_string()),"port":self.encrypt(&addr.port().to_string())})
+    }
+    pub fn route(&self, v: &Value, local: Ipv4Addr, prefix: u8) -> Result<SocketAddrV4> {
+        let ip: Ipv4Addr = self.decrypt(&v["ip"])?.parse()?;
+        let port: u16 = self.decrypt(&v["port"])?.parse()?;
+        if !local.is_private()
+            || !ip.is_private()
+            || ip == local
+            || prefix == 0
+            || prefix > 32
+            || port == 0
+            || (u32::from(ip) ^ u32::from(local)) >> (32 - prefix) != 0
+        {
+            return Err("not a LAN peer".into());
+        }
+        Ok(SocketAddrV4::new(ip, port))
     }
 }
 
-pub fn clean_device_name(raw: &str) -> String {
-    let s: String = raw
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(90)
-        .collect::<String>()
-        .trim()
-        .to_string();
-    if s.is_empty() {
-        "MTA Device".into()
+pub fn peer(identity: &str, name: &str) -> Option<(String, String)> {
+    let parts: Vec<_> = identity.trim_end_matches('\0').split('-').collect();
+    if !identity.is_empty() && !matches!(parts.get(1), Some(&"r" | &"sr")) {
+        return None;
+    }
+    let flags = if parts.len() == 6 && parts[4] == "11" {
+        parts[5].parse::<u8>().unwrap_or_default()
     } else {
-        s
+        0
+    };
+    let kind = if flags & 2 != 0 { "tablet" } else { "phone" };
+    let brand = match flags & 24 {
+        8 => "OPPO",
+        16 => "realme",
+        _ => "OPPO/OnePlus",
+    };
+    let key = if parts[0].len() == 12
+        && parts[0] != "000000000000"
+        && parts[0].bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        format!("mta11:{}", parts[0].to_ascii_lowercase())
+    } else {
+        let hash = Sha256::digest(format!("{}|{kind}", name.trim().to_lowercase()));
+        format!("n:{}", hex::encode(&hash[..6]))
+    };
+    Some((format!("mta:{key}"), format!("{brand} {kind}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn masked_rpa() {
+        let (a, m) = peer("000000000000-r-a-b-11-18", "MiX").unwrap();
+        assert_eq!(m, "realme tablet");
+        assert_eq!(a, peer("000000000000-r-x-y-11-18", "mix").unwrap().0);
+        assert!(peer("123-s-a-b-11-18", "x").is_none());
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DiscoveryBeacon {
-    pub id: String,
-    pub name: String,
-    pub vendor: u8,
-    pub host: String,
-    pub port: u16,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HelloFrame {
-    pub id: String,
-    pub name: String,
-    pub vendor: u8,
-    pub pubkey_b64: String,
-    pub salt_b64: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FileDesc {
-    pub name: String,
-    pub size: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
-pub enum ControlFrame {
-    Offer { files: Vec<FileDesc>, total: u64 },
-    Answer { accept: bool },
-    FileStart { index: usize, name: String, size: u64 },
-    FileEnd { index: usize },
-    Done,
-    Cancel { reason: String },
-}
-
-struct KeyLen32;
-impl hkdf::KeyType for KeyLen32 {
-    fn len(&self) -> usize {
-        32
+    #[test]
+    fn gatt_route_rejects_other_networks() -> Result<()> {
+        let a = LinkKey::generate();
+        let b = LinkKey::generate();
+        let sender = a.agree(&b.state(false)?)?;
+        let init = a.init(&sender, "电脑", 3, "*/*")?;
+        let receiver = b.agree(&init)?;
+        assert_eq!(receiver.decrypt(&init["device_name"])?, "电脑");
+        let local = "192.168.1.2".parse()?;
+        let addr = "192.168.1.5:38771".parse()?;
+        assert_eq!(receiver.route(&sender.offer(addr), local, 24)?, addr);
+        for ip in [
+            "127.0.0.1:5",
+            "192.168.2.5:38771",
+            "192.168.1.2:22",
+            "192.168.1.5:0",
+        ] {
+            assert!(receiver
+                .route(&sender.offer(ip.parse()?), local, 24)
+                .is_err())
+        }
+        assert!(a.agree(&b.state(true)?).is_err());
+        Ok(())
     }
-}
-
-pub struct EphemeralKey {
-    private: EphemeralPrivateKey,
-    pub public_bytes: Vec<u8>,
-}
-
-impl EphemeralKey {
-    pub fn generate() -> io::Result<Self> {
-        let rng = SystemRandom::new();
-        let private = EphemeralPrivateKey::generate(&ECDH_P256, &rng)
-            .map_err(|_| io::Error::other("P-256 keygen failed"))?;
-        let public = private
-            .compute_public_key()
-            .map_err(|_| io::Error::other("P-256 pubkey failed"))?;
-        Ok(Self {
-            private,
-            public_bytes: public.as_ref().to_vec(),
-        })
-    }
-
-    pub fn agree(
-        self,
-        peer_pub: &[u8],
-        salt: &[u8],
-        is_initiator: bool,
-    ) -> io::Result<SessionCipher> {
-        let peer_key = UnparsedPublicKey::new(&ECDH_P256, peer_pub);
-        agreement::agree_ephemeral(self.private, &peer_key, |shared| {
-            let s = hkdf::Salt::new(hkdf::HKDF_SHA256, salt);
-            let prk = s.extract(shared);
-            let mut k_tx = [0u8; 32];
-            let mut k_rx = [0u8; 32];
-            prk.expand(&[b"nekodrop-mta-init-v1"], KeyLen32)
-                .map_err(|_| io::Error::other("hkdf init"))?
-                .fill(&mut k_tx)
-                .map_err(|_| io::Error::other("hkdf init fill"))?;
-            prk.expand(&[b"nekodrop-mta-resp-v1"], KeyLen32)
-                .map_err(|_| io::Error::other("hkdf resp"))?
-                .fill(&mut k_rx)
-                .map_err(|_| io::Error::other("hkdf resp fill"))?;
-            let (tx_raw, rx_raw) = if is_initiator {
-                (k_tx, k_rx)
-            } else {
-                (k_rx, k_tx)
-            };
-            Ok::<_, io::Error>(SessionCipher {
-                tx: LessSafeKey::new(
-                    UnboundKey::new(&AES_256_GCM, &tx_raw)
-                        .map_err(|_| io::Error::other("tx key"))?,
-                ),
-                rx: LessSafeKey::new(
-                    UnboundKey::new(&AES_256_GCM, &rx_raw)
-                        .map_err(|_| io::Error::other("rx key"))?,
-                ),
-                tx_seq: 0,
-                rx_seq: 0,
-            })
-        })
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "MTA ECDH failed"))?
-    }
-}
-
-pub fn random_salt() -> io::Result<[u8; 16]> {
-    let mut salt = [0u8; 16];
-    SystemRandom::new()
-        .fill(&mut salt)
-        .map_err(|_| io::Error::other("rng failed"))?;
-    Ok(salt)
-}
-
-pub struct SessionCipher {
-    tx: LessSafeKey,
-    rx: LessSafeKey,
-    tx_seq: u64,
-    rx_seq: u64,
-}
-
-impl SessionCipher {
-    fn nonce(seq: u64) -> Nonce {
-        let mut n = [0u8; 12];
-        n[4..12].copy_from_slice(&seq.to_be_bytes());
-        Nonce::assume_unique_for_key(n)
-    }
-
-    pub fn encrypt(&mut self, plain: &[u8]) -> io::Result<Vec<u8>> {
-        let seq = self.tx_seq;
-        self.tx_seq = self
-            .tx_seq
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("tx seq overflow"))?;
-        let mut buf = plain.to_vec();
-        self.tx
-            .seal_in_place_append_tag(Self::nonce(seq), Aad::empty(), &mut buf)
-            .map_err(|_| io::Error::other("encrypt failed"))?;
-        Ok(buf)
-    }
-
-    pub fn decrypt(&mut self, cipher: &[u8]) -> io::Result<Vec<u8>> {
-        let seq = self.rx_seq;
-        self.rx_seq = self
-            .rx_seq
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("rx seq overflow"))?;
-        let mut buf = cipher.to_vec();
-        let pt = self
-            .rx
-            .open_in_place(Self::nonce(seq), Aad::empty(), &mut buf)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "decrypt failed"))?;
-        Ok(pt.to_vec())
-    }
-}
-
-pub async fn write_raw<W: AsyncWrite + Unpin>(w: &mut W, kind: u8, data: &[u8]) -> io::Result<()> {
-    if data.len() > MAX_FRAME_BYTES {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too large"));
-    }
-    let len = (1 + data.len()) as u32;
-    w.write_all(&len.to_be_bytes()).await?;
-    w.write_all(&[kind]).await?;
-    w.write_all(data).await?;
-    w.flush().await
-}
-
-pub async fn read_raw<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<(u8, Vec<u8>)> {
-    let mut hdr = [0u8; 4];
-    r.read_exact(&mut hdr).await?;
-    let len = u32::from_be_bytes(hdr) as usize;
-    if len == 0 || len > MAX_FRAME_BYTES + 1 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad frame len"));
-    }
-    let mut buf = vec![0u8; len];
-    r.read_exact(&mut buf).await?;
-    Ok((buf[0], buf[1..].to_vec()))
-}
-
-pub async fn write_enc<W: AsyncWrite + Unpin>(
-    w: &mut W,
-    c: &mut SessionCipher,
-    kind: u8,
-    plain: &[u8],
-) -> io::Result<()> {
-    let ct = c.encrypt(plain)?;
-    write_raw(w, kind, &ct).await
-}
-
-pub async fn read_enc<R: AsyncRead + Unpin>(
-    r: &mut R,
-    c: &mut SessionCipher,
-) -> io::Result<(u8, Vec<u8>)> {
-    let (kind, ct) = read_raw(r).await?;
-    let pt = c.decrypt(&ct)?;
-    Ok((kind, pt))
 }

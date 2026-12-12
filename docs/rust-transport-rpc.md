@@ -75,19 +75,37 @@ python scripts/test-rust-transports.py --desktop --localsend
 ```
 
 The test uses a stand-in AirDrop executable and a temporary AppContainer module.
-The optional LocalSend check starts the real listener on port 53317 and transfers
-a file over loopback. Omit `--localsend` when the port is already in use.
+The optional LocalSend check uses a debug-only loopback port and disables
+multicast discovery. It can run alongside an installed client on 53317.
 
 ## Desktop architecture boundaries
 
-- LocalSend, Quick Share, and Huawei Share run exclusively through the Rust daemon
-  workers (`nekodrop-localsend.exe`, `nekodrop-quickshare.exe`, `nekodrop-huaweishare.exe`).
-  The legacy C# LocalSend implementation and Python Quick Share / Huawei Share bridges
-  have been removed; if the CLI or protocol executable is absent, `ProtocolCatalog`
-  reports the protocol unavailable without crashing offline startup.
-- Necessary Windows-native and unreplaced capabilities remain in C#: WPF UI,
-  `QuickShareBluetooth` (WinRT BLE/GATT/RFCOMM loopback proxy), `nekodrop-plugin-host.exe`
-  (AppContainer sandbox and WinRT Bluetooth relay), `MtaEngine` (WinRT BLE discovery/GATT
-  fallback), `XiaomiLyraShareEngine` (account-based Lyra), `XiaomiShareEngine` (legacy
-  QR preview), and thin local-file fallbacks in `Settings` / `TransferHistory` for offline
-  self-tests and missing-CLI startup.
+- AirDrop, LocalSend, Quick Share, Huawei Share and MTA v2 are Rust workers.
+  Missing CLI: normal startup stops with a repair message. Missing worker:
+  that protocol cannot start. Neither path activates a substitute engine.
+- Windows adapters in C# include WPF, QuickShareBluetooth (WinRT BLE/GATT/RFCOMM
+  relay) and nekodrop-plugin-host.exe (AppContainer). Third-party packages must
+  provide an exe entry. The host does not launch Python.
+- MTA v2 scans BLE service data 3333/3334, advertises 8881, negotiates GATT
+  service 9999, then uses WSS and HTTPS ZIP on TCP 38771–38779. The C# MtaEngine
+  is now static: identifiers, read-only diagnostics and legacy test helpers only.
+  The Rust worker does not implement v1 discovery, thumbnail previews, bandwidth
+  probes or timestamp preservation yet. It stages ZIPs on disk.
+- Xiaomi remains a migration in progress: account-based Lyra and the pairing
+  preview still use C# code. Do not treat the Rust self-test as phone compatibility.
+
+### Offline MTA test
+
+From the repository root, with aiohttp and cryptography installed in a
+test environment only:
+
+```powershell
+cargo build --locked --manifest-path rust/Cargo.toml -p nekodrop-mta --example mta_interop
+python scripts/test-mta-interop.py
+```
+
+An independent Python test peer and the Rust implementation exchange GATT
+payloads over pipes, then negotiate via WSS and transfer over HTTPS on loopback.
+Both roles exercise accept and decline. The test verifies the SHA-256 of each
+file including a Unicode name and an empty file. It cannot validate WinRT
+advertising, BLE signal or vendor-specific phone behavior.

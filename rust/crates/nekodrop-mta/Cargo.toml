@@ -10,11 +10,19 @@ base64.workspace = true
 hex.workspace = true
 nekodrop-plugin-sdk.workspace = true
 nekodrop-transfer.workspace = true
-ring = "0.17"
-serde.workspace = true
 serde_json.workspace = true
-socket2 = { version = "0.5", features = ["all"] }
 tempfile.workspace = true
-thiserror.workspace = true
-tokio.workspace = true
 uuid.workspace = true
+
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+p256 = { workspace = true, features = ["ecdh"] }
+rand = "0.8"
+sha2.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring","pem"] }
+tungstenite = "0.28"
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = ["Devices_Bluetooth", "Devices_Bluetooth_Advertisement", "Devices_Bluetooth_GenericAttributeProfile", "Devices_Radios", "Foundation", "Foundation_Collections", "Storage_Streams", "Win32_System_WinRT"] }

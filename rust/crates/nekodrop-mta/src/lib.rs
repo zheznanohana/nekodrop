@@ -1,18 +1,69 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! Native Rust MTA (Mutual Transfer Alliance / 互传联盟) LAN transport plugin
-//! (`NPP-User v3`), replacing `app/NekoDrop.Core/Protocols/MtaEngine.cs`.
-//!
-//! Implements UDP LAN discovery (brand/model mapping for OPPO, vivo, Xiaomi,
-//! Realme, OnePlus, Meizu, Samsung), P-256 ECDH + AES-256-GCM authenticated
-//! TCP file transfer, and atomic storage via `nekodrop-transfer`.
-
-pub mod engine;
-pub mod protocol;
+//! MTA v2: WinRT GATT discovery and negotiation, HTTPS ZIP payloads and WSS control.
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::{self, Read, Write},
+    net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+#[cfg(windows)]
+mod bluetooth;
+mod lan;
+mod protocol;
 pub mod selftest;
 
-pub use engine::{Config, Engine};
-
-/// Default MTA LAN discovery UDP port.
-pub const DEFAULT_DISCOVERY_PORT: u16 = 53319;
-/// Default MTA TCP transfer port.
-pub const DEFAULT_TRANSFER_PORT: u16 = 53320;
+#[derive(Default)]
+struct Job {
+    id: String,
+    stop: AtomicBool,
+    answer: Mutex<Option<bool>>,
+    sockets: Mutex<Vec<TcpStream>>,
+    quiet: bool,
+}
+impl Job {
+    fn event(&self, mut v: Value) {
+        if !self.quiet {
+            v["id"] = json!(self.id);
+            println!("{v}")
+        }
+    }
+    fn check(&self) -> Result<()> {
+        if self.stop.load(Ordering::Acquire) {
+            Err("cancelled".into())
+        } else {
+            Ok(())
+        }
+    }
+    fn cancel(&self) {
+        self.stop.store(true, Ordering::Release);
+        for socket in self.sockets.lock().unwrap().iter() {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+    }
+    fn socket(&self, s: TcpStream) -> Result<TcpStream> {
+        s.set_read_timeout(Some(Duration::from_secs(65)))?;
+        s.set_write_timeout(Some(Duration::from_secs(30)))?;
+        s.set_nodelay(true)?;
+        self.sockets.lock().unwrap().push(s.try_clone()?);
+        self.check()?;
+        Ok(s)
+    }
+}
+pub fn run() -> Result<()> {
+    #[cfg(windows)]
+    {
+        bluetooth::run()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("MTA needs WinRT".into())
+    }
+}

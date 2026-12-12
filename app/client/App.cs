@@ -178,10 +178,10 @@ public sealed partial class App : Application
             EngineLog(o.ToJsonString());
         };
         Protocols.Log += EngineLog;
-        Protocols.Created += (name, engine) =>
+        Protocols.Event += (name, data) =>
         {
-            if (engine is not MtaEngine mta) return;
-            mta.IncomingHandshake += () => Dispatcher.BeginInvoke(() =>
+            if (name != "mta2" || (string?)data["event"] != "mta_handshake") return;
+            Dispatcher.BeginInvoke(() =>
             {
                 /* An Android phone starts a transfer: if it may be a relay end, wake the other end's protocol early. */
                 foreach (var protocol in WorkingRelayRules.Where(r => r.From.Protocol == RelayEnd.Mta).Select(r => r.To.Protocol).Distinct())

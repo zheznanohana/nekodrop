@@ -242,6 +242,7 @@ impl WorkerSink for Sink {
 struct Session {
     input: Mutex<Option<mpsc::Sender<Value>>>,
     looking: AtomicBool,
+    yielding: AtomicBool,
     sends: Mutex<HashSet<String>>,
     /// Transfers the worker reported as running.
     busy: Mutex<HashSet<String>>,
@@ -315,6 +316,9 @@ impl ShareProtocol for Adapter {
     fn set_radio_yield(&self, on: bool) {
         if let Some(p) = &self.plugin {
             p.set_radio_yield(on)
+        } else {
+            self.session.yielding.store(on, Ordering::Release);
+            let _ = self.submit(&json!({"do":"radio_yield","on":on}));
         }
     }
     fn submit(&self, cmd: &Value) -> Result<(), String> {
@@ -446,6 +450,9 @@ async fn supervise(
                         p.attach_worker(Arc::new(Sink(tx.clone())), &net.0, net.1);
                     }
                     *session.input.lock().unwrap() = Some(tx);
+                    if session.yielding.load(Ordering::Acquire) {
+                        child.send(&json!({"do":"radio_yield","on":true})).await;
+                    }
                     if session.looking.load(Ordering::Acquire) {
                         child.send(&json!({"do":"look","on":true})).await;
                     }
