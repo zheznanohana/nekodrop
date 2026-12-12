@@ -153,7 +153,7 @@ fn find_link(loopback: bool, alias: &str) -> Option<(u32, Ipv6Addr)> {
 fn apply_set(cmd: &Map<String, Value>, settings: &Settings, events: &Events) {
     let mut refused = Map::new();
     let pub_val = {
-        let mut s = settings.lock().unwrap();
+        let mut s = settings.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(v) = cmd.get("name") {
             let raw = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
             match valid_name(raw.trim()) {
@@ -259,7 +259,7 @@ async fn main() {
     let sending = Sending::new(events.clone(), settings.clone(), looking.clone(), client_tls);
 
     let ready_fields = {
-        let s = settings.lock().unwrap();
+        let s = settings.lock().unwrap_or_else(|e| e.into_inner());
         let mut m = Map::new();
         m.insert("protocol".into(), json!(PROTOCOL));
         if let Value::Object(p) = public(&s) {
@@ -304,7 +304,7 @@ async fn main() {
                 if found != current {
                     receiving.lock().await.stop(None).await;
                     let new_scope = found.map(|(idx, _)| idx);
-                    *scope_cell.lock().unwrap() = new_scope;
+                    *scope_cell.lock().unwrap_or_else(|e| e.into_inner()) = new_scope;
                     looking.lock().await.link(new_scope).await;
                     current = found;
                     next_bind = Instant::now();
@@ -376,7 +376,7 @@ async fn main() {
                     .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
                     .unwrap_or_default();
                 let icon = nekodrop_airdrop::sender::file_icon(cmd.get("icon").and_then(|v| v.as_str()));
-                let scope = *scope_cell.lock().unwrap();
+                let scope = *scope_cell.lock().unwrap_or_else(|e| e.into_inner());
                 sending
                     .start(id, peer, files, scope, (!urls.is_empty()).then_some(urls), icon)
                     .await;

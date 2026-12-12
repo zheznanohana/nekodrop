@@ -31,7 +31,7 @@ impl MockHardwareBackend {
         }
     }
     fn state(&self) -> std::sync::MutexGuard<'_, Sim> {
-        self.sim.lock().unwrap()
+        self.sim.lock().unwrap_or_else(|e| e.into_inner())
     }
     fn record(&self, name: &str) {
         self.state().ops.push(name.into())

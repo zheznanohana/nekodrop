@@ -48,7 +48,7 @@ impl Beacon {
     pub fn acquire(looking: bool) -> Beacon {
         let mut need_edge = false;
         let (on, said) = {
-            let mut s = SHARED.lock().unwrap();
+            let mut s = SHARED.lock().unwrap_or_else(|e| e.into_inner());
             if s.on && s.tx.is_some() {
                 s.refs += 1;
                 if looking {
@@ -99,7 +99,7 @@ impl Beacon {
 }
 
 fn send(c: Cmd) -> bool {
-    let s = SHARED.lock().unwrap();
+    let s = SHARED.lock().unwrap_or_else(|e| e.into_inner());
     match &s.tx {
         Some(tx) if s.on => tx.send(c).is_ok(),
         _ => false,
@@ -113,7 +113,7 @@ impl Drop for Beacon {
         }
         let mut join = None;
         {
-            let mut s = SHARED.lock().unwrap();
+            let mut s = SHARED.lock().unwrap_or_else(|e| e.into_inner());
             if self.looking && s.looking_refs > 0 {
                 s.looking_refs -= 1;
             }
@@ -197,7 +197,7 @@ mod win {
                     move |_, args| {
                         if let Some(a) = args.as_ref() {
                             if a.Status()? == BluetoothLEAdvertisementPublisherStatus::Aborted {
-                                *e2.lock().unwrap() = format!("{:?}", a.Error()?);
+                                *e2.lock().unwrap_or_else(|e| e.into_inner()) = format!("{:?}", a.Error()?);
                             }
                         }
                         Ok(())
@@ -228,7 +228,7 @@ mod win {
                 std::thread::sleep(Duration::from_secs(1));
             }
         }
-        let why = err.lock().unwrap().clone();
+        let why = err.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let why = if why.is_empty() { String::new() } else { format!(" (error {why})") };
         Err(format!("Bluetooth did not start advertising, status {last}{why} after {START_TRIES} tries"))
     }

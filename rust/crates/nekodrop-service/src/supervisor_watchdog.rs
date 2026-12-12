@@ -471,7 +471,7 @@ impl Supervisor {
         parsed
     }
     pub fn tick(&self, now: Instant) {
-        let _gate = self.worker.lock().unwrap();
+        let _gate = self.worker.lock().unwrap_or_else(|e| e.into_inner());
         let before = self.snapshot();
         for output in self.hw.output() {
             {

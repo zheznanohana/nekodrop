@@ -214,7 +214,7 @@ fn parse_web_url(url: &str) -> Option<WebUrl<'_>> {
     }
 
     let authority_end = rest
-        .find(|ch| ch == '/' || ch == '?' || ch == '#')
+        .find(['/', '?', '#'])
         .unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     let after_authority = &rest[authority_end..];
@@ -236,7 +236,7 @@ fn parse_web_url(url: &str) -> Option<WebUrl<'_>> {
     }
 
     let path_end = after_authority
-        .find(|ch| ch == '?' || ch == '#')
+        .find(['?', '#'])
         .unwrap_or(after_authority.len());
     Some(WebUrl {
         host,

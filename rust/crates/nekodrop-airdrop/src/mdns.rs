@@ -415,7 +415,7 @@ pub async fn announce(
             }
             continue;
         }
-        if last_announce.map_or(true, |t| t.elapsed() >= ANNOUNCE_PERIOD) {
+        if last_announce.is_none_or(|t| t.elapsed() >= ANNOUNCE_PERIOD) {
             send(&mut sock, &announcement, group(index), index, &mut link).await;
             last_announce = Some(Instant::now());
             if link.paused() {
@@ -489,7 +489,7 @@ pub async fn announce(
         if any_qu {
             let target = SocketAddr::V6(SocketAddrV6::new(*src.ip(), src.port(), 0, index));
             let key = (target, address_only);
-            if recent.get(&key).map_or(true, |t| now.duration_since(*t) >= MIN_REPLY_GAP) {
+            if recent.get(&key).is_none_or(|t| now.duration_since(*t) >= MIN_REPLY_GAP) {
                 if recent.len() >= MAX_RECENT_QU_REPLIES {
                     recent.retain(|_, t| now.duration_since(*t) < MIN_REPLY_GAP);
                 }
@@ -499,7 +499,7 @@ pub async fn announce(
                 }
             }
         }
-        if last_reply.map_or(true, |t| now.duration_since(t) >= MIN_REPLY_GAP) {
+        if last_reply.is_none_or(|t| now.duration_since(t) >= MIN_REPLY_GAP) {
             send(&mut sock, &reply, group(index), index, &mut link).await;
             last_reply = Some(now);
             if !address_only {
@@ -652,7 +652,7 @@ impl Browser {
             tokio::time::sleep(wait).await;
             return;
         }
-        if self.last_asked.map_or(true, |t| t.elapsed() >= QUERY_PERIOD) {
+        if self.last_asked.is_none_or(|t| t.elapsed() >= QUERY_PERIOD) {
             self.last_asked = Some(Instant::now());
             let q = query(&self.instances.questions());
             match self.sock.send_to(&q, group(self.index)).await {

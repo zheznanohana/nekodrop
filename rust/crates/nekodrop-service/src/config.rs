@@ -14,9 +14,11 @@ use std::path::{Path, PathBuf};
 /// How Wi-Fi and AirDrop share the radio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum NetMode {
     /// The driver joins the Wi-Fi network beside AWDL.
     #[serde(alias = "Concurrent", alias = "CONCURRENT")]
+    #[default]
     Concurrent,
     /// Windows keeps the Wi-Fi card between AirDrop sessions.
     #[serde(alias = "OnDemand", alias = "ONDEMAND")]
@@ -47,28 +49,16 @@ impl NetMode {
     }
 }
 
-impl Default for NetMode {
-    fn default() -> Self {
-        NetMode::Concurrent
-    }
-}
 
 /// A network the station found it cannot join beside AirDrop, by SSID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Default)]
 pub struct UnsupportedNetwork {
     pub reason: String,
     pub seen_utc: String,
 }
 
-impl Default for UnsupportedNetwork {
-    fn default() -> Self {
-        Self {
-            reason: String::new(),
-            seen_utc: String::new(),
-        }
-    }
-}
 
 /// The settings stored in `%ProgramData%\nekodrop\service.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -382,11 +372,13 @@ mod tests {
         let dir = test_dir("save");
         let path = dir.path().join("service.json");
 
-        let mut cfg = ServiceConfig::default();
-        cfg.mode = NetMode::OnDemand;
-        cfg.country = "JP".into();
-        cfg.start_channel = 44;
-        cfg.peer_visits_149 = true;
+        let mut cfg = ServiceConfig {
+            mode: NetMode::OnDemand,
+            country: "JP".into(),
+            start_channel: 44,
+            peer_visits_149: true,
+            ..ServiceConfig::default()
+        };
         cfg.stable_awdl_address = false;
         cfg.keep_windows_mac = false;
         cfg.idle_seconds = 120;

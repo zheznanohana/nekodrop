@@ -518,13 +518,15 @@ impl SupervisorInner {
 /// The state mutex only protects logical transitions. The worker gate
 /// serializes PnP and process work. Never join the reconnect task with
 /// the state locked, since its cancellation check reads the current epoch.
+type StateChangeCallback = Arc<dyn Fn(&Value) + Send + Sync>;
+
 pub struct Supervisor {
     hw: Arc<dyn HardwareBackend>,
     worker: Mutex<()>,
     reconnect: Mutex<Option<std::thread::JoinHandle<()>>>,
     log_cb: Option<Log>,
     inner: Arc<Mutex<SupervisorInner>>,
-    on_state_change: Option<Arc<dyn Fn(&Value) + Send + Sync>>,
+    on_state_change: Option<StateChangeCallback>,
 }
 
 impl Supervisor {
@@ -598,7 +600,7 @@ impl Supervisor {
     }
 
     pub fn profile_count(&self) -> usize {
-        self.inner.lock().unwrap().profiles.len()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).profiles.len()
     }
 
     fn emit_change(&self, snap: &Value) {
@@ -633,7 +635,7 @@ impl Supervisor {
         self.publish()
     }
     fn wait_restore(&self) {
-        let task = self.reconnect.lock().unwrap().take();
+        let task = self.reconnect.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(task) = task {
             let _ = task.join();
         }
@@ -660,7 +662,7 @@ impl Supervisor {
         self.wait_restore()
     }
     fn lock(&self) -> std::sync::MutexGuard<'_, SupervisorInner> {
-        self.inner.lock().unwrap()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
     fn publish(&self) {
         self.emit_change(&self.snapshot())

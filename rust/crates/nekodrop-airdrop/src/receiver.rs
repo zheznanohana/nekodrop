@@ -195,7 +195,7 @@ fn save_preview_icon(ask: &plist::Dictionary, key: &str) -> String {
                 Some((m, p))
             })
             .collect();
-        items.sort_by(|a, b| b.0.cmp(&a.0));
+        items.sort_by_key(|item| std::cmp::Reverse(item.0));
         for (_, stale) in items.into_iter().skip(24) {
             let _ = std::fs::remove_file(stale);
         }
@@ -298,7 +298,7 @@ impl Receiving {
         if tx.send(address).is_err() {
             return false;
         }
-        let port = self.settings.lock().unwrap().port;
+        let port = self.settings.lock().unwrap_or_else(|e| e.into_inner()).port;
         log::info!("receiving address rotated on ifIndex {index} -> {address} (port {port} kept)");
         true
     }
@@ -316,7 +316,7 @@ impl Receiving {
             return true;
         }
         let (preferred_port, flags, name, dest) = {
-            let mut s = self.settings.lock().unwrap();
+            let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
             s.interface_index = index;
             (s.port, s.flags, s.name.clone(), s.dest.clone())
         };
@@ -329,7 +329,7 @@ impl Receiving {
                 return false;
             }
         };
-        self.settings.lock().unwrap().port = port;
+        self.settings.lock().unwrap_or_else(|e| e.into_inner()).port = port;
         self.index = index;
         let (stop_tx, stop_rx) = watch::channel(false);
         self.stop_tx = Some(stop_tx);
@@ -413,7 +413,7 @@ impl Receiving {
             if let Some(t) = self.accept_task.take() {
                 let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
             }
-            let port = self.settings.lock().unwrap().port;
+            let port = self.settings.lock().unwrap_or_else(|e| e.into_inner()).port;
             self.say(false, reason, port);
         }
     }
@@ -476,10 +476,10 @@ async fn serve_tls(
                 }
             }
             "POST" if path == "/Discover" || path == "/Ask" => {
-                if head.header("Expect").is_some_and(|v| v.eq_ignore_ascii_case("100-continue")) {
-                    if conn.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await.is_err() || conn.flush().await.is_err() {
-                        break;
-                    }
+                if head.header("Expect").is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
+                    && (conn.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await.is_err() || conn.flush().await.is_err())
+                {
+                    break;
                 }
                 let body = match conn.read_small_body(&head, MAX_METADATA_BYTES, READ_IDLE_TIMEOUT).await {
                     Ok(b) => b,
@@ -560,7 +560,7 @@ async fn answer<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
 
 fn identity_plist(settings: &Settings, status_code: Option<i64>) -> Vec<u8> {
     let (name, model, original) = {
-        let s = settings.lock().unwrap();
+        let s = settings.lock().unwrap_or_else(|e| e.into_inner());
         (s.name.clone(), s.model.clone(), s.original_media)
     };
     let caps = if original { MEDIA_CAPABILITIES_ORIGINAL } else { MEDIA_CAPABILITIES };
@@ -642,7 +642,7 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         .map(|s| serde_json::Value::String(s.to_string()))
         .unwrap_or(serde_json::Value::Null);
 
-    let waits = settings.lock().unwrap().ask;
+    let waits = settings.lock().unwrap_or_else(|e| e.into_inner()).ask;
     let (acc, rx_opt) = incoming.open(
         sender_val,
         model_val,
@@ -691,7 +691,7 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
 
     let mut links_stored = false;
     if has_links_kind || !urls.is_empty() {
-        let dest = settings.lock().unwrap().dest.clone();
+        let dest = settings.lock().unwrap_or_else(|e| e.into_inner()).dest.clone();
         let mut stored_links = Vec::new();
         for url in &urls {
             match store::store_link(url, &dest) {
@@ -832,7 +832,7 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     };
 
     let (dest, max_pct, preserve_ts) = {
-        let s = settings.lock().unwrap();
+        let s = settings.lock().unwrap_or_else(|e| e.into_inner());
         (s.dest.clone(), s.max_receive_percent, s.preserve_timestamps)
     };
     let budget = match Budget::new(&dest, max_pct) {
@@ -861,11 +861,11 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         budget.free_bytes,
         budget.byte_limit
     );
-    if head.header("Expect").is_some_and(|v| v.eq_ignore_ascii_case("100-continue")) {
-        if conn.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await.is_err() || conn.flush().await.is_err() {
-            incoming.failed(&acc, "connection closed before upload");
-            return false;
-        }
+    if head.header("Expect").is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
+        && (conn.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await.is_err() || conn.flush().await.is_err())
+    {
+        incoming.failed(&acc, "connection closed before upload");
+        return false;
     }
 
     let mut extractor = Extractor::new(&dest, budget.byte_limit, preserve_ts);
@@ -933,6 +933,7 @@ async fn fill_or_abort<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     conn: &mut Conn<S>,
     framing: Framing,

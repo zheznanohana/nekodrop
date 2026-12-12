@@ -179,7 +179,7 @@ fn read_machine_guid() -> Option<String> {
         )
     };
     let result = if rc == ERROR_SUCCESS && value_type == REG_SZ && byte_len >= 2 {
-        let mut buf = vec![0u16; (byte_len as usize + 1) / 2];
+        let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
         let mut actual_len = byte_len;
         let rc2 = unsafe {
             RegQueryValueExW(
@@ -704,7 +704,7 @@ mod tests {
             cmd,
             ["/d", "/c", script.to_str().unwrap()],
             move |line| {
-                lines_cb.lock().unwrap().push(line);
+                lines_cb.lock().unwrap_or_else(|e| e.into_inner()).push(line);
             },
         )
         .expect("spawn cmd");
@@ -714,12 +714,12 @@ mod tests {
         // Wait briefly for "ready" line to arrive.
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
-            if lines.lock().unwrap().iter().any(|l| l == "ready") {
+            if lines.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|l| l == "ready") {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        assert!(lines.lock().unwrap().iter().any(|l| l == "ready"));
+        assert!(lines.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|l| l == "ready"));
 
         let outcome = child
             .stop_gracefully(RadioStop::QuitCheckExit, Duration::from_secs(5))
@@ -727,7 +727,7 @@ mod tests {
         assert!(outcome.clean);
         assert_eq!(outcome.exit_code, Some(0));
         assert!(!outcome.forced_kill);
-        assert!(lines.lock().unwrap().iter().any(|l| l == "got:quit"));
+        assert!(lines.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|l| l == "got:quit"));
     }
 
     #[cfg(windows)]

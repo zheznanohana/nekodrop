@@ -186,7 +186,7 @@ impl Engine {
         )
     }
     pub fn configure(&self, config: Config) {
-        *self.config.lock().unwrap() = config;
+        *self.config.lock().unwrap_or_else(|e| e.into_inner()) = config;
         self.announce.notify_one()
     }
     pub(crate) fn emit(&self, event: Value) {
@@ -194,7 +194,7 @@ impl Engine {
     }
     pub fn info(&self, port: bool) -> Value {
         let mut info = json!({
-            "alias": self.config.lock().unwrap().name,
+            "alias": self.config.lock().unwrap_or_else(|e| e.into_inner()).name,
             "version": PROTOCOL_VERSION,
             "deviceModel": "Windows",
             "deviceType": "desktop",
@@ -214,10 +214,10 @@ impl Engine {
         }
     }
     pub fn cancel(&self, id: &str) {
-        if let Some(token) = self.sends.lock().unwrap().get(id) {
+        if let Some(token) = self.sends.lock().unwrap_or_else(|e| e.into_inner()).get(id) {
             token.cancel()
         }
-        let mut slot = self.session.lock().unwrap();
+        let mut slot = self.session.lock().unwrap_or_else(|e| e.into_inner());
         if slot.as_ref().is_some_and(|s| s.request == id) {
             self.lose(&mut slot, "cancelled")
         }
@@ -238,13 +238,13 @@ impl Engine {
     }
     pub fn shutdown(&self) {
         self.stop.cancel();
-        self.lose(&mut self.session.lock().unwrap(), "cancelled");
-        for p in self.peers.lock().unwrap().drain().map(|(_, p)| p) {
+        self.lose(&mut self.session.lock().unwrap_or_else(|e| e.into_inner()), "cancelled");
+        for p in self.peers.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(_, p)| p) {
             self.emit(json!({"event":"peer_gone","id":p.id}))
         }
     }
     fn expire(&self) {
-        self.peers.lock().unwrap().retain(|_, p| {
+        self.peers.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, p| {
             if p.seen.elapsed() < Duration::from_secs(75) {
                 true
             } else {
@@ -252,7 +252,7 @@ impl Engine {
                 false
             }
         });
-        let mut slot = self.session.lock().unwrap();
+        let mut slot = self.session.lock().unwrap_or_else(|e| e.into_inner());
         if slot
             .as_ref()
             .is_some_and(|s| s.last.elapsed() >= Duration::from_secs(120))
@@ -318,7 +318,7 @@ impl Engine {
             }
             ("POST", "upload") => self.upload(&q, ip, &mut body, &mut w).await,
             ("POST", "cancel") => {
-                let mut slot = self.session.lock().unwrap();
+                let mut slot = self.session.lock().unwrap_or_else(|e| e.into_inner());
                 if slot.as_ref().is_some_and(|s| s.matches(&q, ip)) {
                     self.lose(&mut slot, "cancelled")
                 }
@@ -332,11 +332,11 @@ impl Engine {
         let Some(entries) = v["files"].as_object() else {
             return status(400);
         };
-        let config = self.config.lock().unwrap().clone();
+        let config = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if !config.discoverable {
             return status(403);
         }
-        if self.session.lock().unwrap().is_some() {
+        if self.session.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
             return status(409);
         }
         let mut files = BTreeMap::new();
@@ -381,7 +381,7 @@ impl Engine {
             preserve: config.preserve_timestamps,
         };
         {
-            let mut slot = self.session.lock().unwrap();
+            let mut slot = self.session.lock().unwrap_or_else(|e| e.into_inner());
             if slot.is_some() {
                 return status(409);
             }
@@ -402,7 +402,7 @@ impl Engine {
             self.answer(&request, true)
         }
         let accepted = matches!(timeout(Duration::from_secs(60), rx).await, Ok(Ok(true)));
-        let mut slot = self.session.lock().unwrap();
+        let mut slot = self.session.lock().unwrap_or_else(|e| e.into_inner());
         let Some(s) = slot.as_mut().filter(|s| s.request == request) else {
             return status(403);
         };
@@ -457,7 +457,7 @@ impl Engine {
             return status(400);
         };
         let (folder, size, hash, cancel) = {
-            let mut slot = self.session.lock().unwrap();
+            let mut slot = self.session.lock().unwrap_or_else(|e| e.into_inner());
             let Some(s) = slot.as_mut().filter(|s| s.matches(q, ip)) else {
                 return status(403);
             };
@@ -487,7 +487,7 @@ impl Engine {
                     break;
                 }
                 temp.write_all(&buf[..n]).await?;
-                let mut slot = self.session.lock().unwrap();
+                let mut slot = self.session.lock().unwrap_or_else(|e| e.into_inner());
                 let s = slot
                     .as_mut()
                     .filter(|s| &s.id == sid)
@@ -507,7 +507,7 @@ impl Engine {
             _ = cancel.cancelled() => return status(500),
             result = receive => result,
         };
-        let mut slot = self.session.lock().unwrap();
+        let mut slot = self.session.lock().unwrap_or_else(|e| e.into_inner());
         let Some(s) = slot.as_mut().filter(|s| &s.id == sid) else {
             return status(500);
         };
@@ -596,15 +596,15 @@ mod tests {
         cfg.take_all = true;
         engine.configure(cfg);
         assert_eq!(engine.prepare(req, ip).await.0, 200);
-        engine.session.lock().unwrap().as_mut().unwrap().last -= Duration::from_secs(121);
+        engine.session.lock().unwrap_or_else(|e| e.into_inner()).as_mut().unwrap().last -= Duration::from_secs(121);
         engine.expire();
-        assert!(engine.session.lock().unwrap().is_none());
+        assert!(engine.session.lock().unwrap_or_else(|e| e.into_inner()).is_none());
         engine.remember(&json!({"fingerprint":"other"}), ip);
-        Arc::get_mut(engine.peers.lock().unwrap().get_mut("other").unwrap())
+        Arc::get_mut(engine.peers.lock().unwrap_or_else(|e| e.into_inner()).get_mut("other").unwrap())
             .unwrap()
             .seen -= Duration::from_secs(76);
         engine.expire();
-        assert!(engine.peers.lock().unwrap().is_empty());
+        assert!(engine.peers.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
         let mut found = vec![];
         while let Ok(e) = events.try_recv() {
             found.push(e["event"].clone())

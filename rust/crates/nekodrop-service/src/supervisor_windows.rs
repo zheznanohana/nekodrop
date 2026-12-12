@@ -331,7 +331,7 @@ impl HardwareBackend for WindowsHardwareBackend {
             .map(PathBuf::from)
             .unwrap_or_else(|| self.root.join("radio").join(l.exe_name));
         self.scanning.store(false, Ordering::Release);
-        self.children.lock().unwrap().radio = Some(self.spawn(&exe, l.args, g, true)?);
+        self.children.lock().unwrap_or_else(|e| e.into_inner()).radio = Some(self.spawn(&exe, l.args, g, true)?);
         Ok(())
     }
     fn awdl(&self, ch: i32, he: bool, single: bool, stable: bool, g: u64) -> Result<()> {
@@ -346,11 +346,11 @@ impl HardwareBackend for WindowsHardwareBackend {
         if stable && runner::probe_awdld_fixed_address(&exe) {
             args.extend(["-a".into(), runner::stable_awdl_mac().into()])
         }
-        self.children.lock().unwrap().awdl = Some(self.spawn(&exe, args, g, false)?);
+        self.children.lock().unwrap_or_else(|e| e.into_inner()).awdl = Some(self.spawn(&exe, args, g, false)?);
         Ok(())
     }
     fn stop(&self, t: ChipTraits, only: bool) -> bool {
-        let mut children = self.children.lock().unwrap();
+        let mut children = self.children.lock().unwrap_or_else(|e| e.into_inner());
         let awdl = children.awdl.take();
         let radio = if only { None } else { children.radio.take() };
         drop(children);
@@ -382,14 +382,14 @@ impl HardwareBackend for WindowsHardwareBackend {
         ok
     }
     fn command(&self, line: &str) {
-        if let Some(r) = &self.children.lock().unwrap().radio {
+        if let Some(r) = &self.children.lock().unwrap_or_else(|e| e.into_inner()).radio {
             let _ = block(async {
                 tokio::time::timeout(Duration::from_secs(2), r.send_stdin_line(line)).await
             });
         }
     }
     fn alive(&self, radio: bool) -> bool {
-        let c = self.children.lock().unwrap();
+        let c = self.children.lock().unwrap_or_else(|e| e.into_inner());
         let child = if radio { &c.radio } else { &c.awdl };
         child
             .as_ref()
