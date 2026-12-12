@@ -66,7 +66,11 @@
 - **Options haut débit expérimentales (opt-in) :** Le mode simultané Intel propose le **Wi-Fi 6 (HE)** et l'**accélération du plan de données** (réordonnancement STA RX Block Ack 64 slots + double écriture TAP asynchrone, mesuré à 156–200 Mbit/s en multi-connexions).
 - **Installer et oublier :** Installateur unique, mise à jour automatique intégrée (canaux Stable / Preview, miroirs GitHub optionnels et vérification SHA-256), récupération automatique du service et toutes les fonctions expérimentales désactivées par défaut.
 
-> Consultez l'**[Architecture](../ARCHITECTURE.md)** et **[Comment ça marche](../HOW-IT-WORKS.md)** pour voir comment le client, les modules et la boutique de plugins, les six moteurs de protocoles, le relais par règles, les interfaces virtuelles et les cinq programmes radio en mode utilisateur fonctionnent ensemble.
+## Architecture cible
+
+[![nekodrop · Architecture cible · C# / Rust / C++](../architecture.svg)](../ARCHITECTURE.md)
+
+Le schéma présente l’objectif de la migration vers Rust. L’intégration de certains protocoles est encore en cours. [Architecture et état de la migration](../ARCHITECTURE.md) · [Comment ça marche](../HOW-IT-WORKS.md)
 
 ## Vitesse
 
@@ -172,7 +176,7 @@ Plus de captures et toutes les fonctionnalités : [Guide d'utilisation](../USAGE
 | [Dépannage](../SUPPORT.md) | Problèmes courants, restauration en un clic, génération d'un rapport de diagnostic anonymisé |
 | [Compatibilité cartes](../COMPATIBILITY.md) · [Statut](../CARDS.md) | PCI IDs complets, firmwares, notes par carte et guide de portage |
 | [Types de fichiers pris en charge](../FILE-TYPES.md) | Règles et limites d'envoi de fichiers/dossiers |
-| [Architecture](../ARCHITECTURE.md) · [Comment ça marche](../HOW-IT-WORKS.md) | Schéma d'architecture en 4 couches, fonctionnement interne, compilation depuis les sources |
+| [Architecture](../ARCHITECTURE.md) · [Comment ça marche](../HOW-IT-WORKS.md) | Architecture cible en Rust, fonctionnement interne, compilation depuis les sources |
 | [Crédits](../CREDITS.md) | Contributeurs, sources open-source amont, licences |
 | [Programme d'aide matérielle et registre](../SPONSOR.md) | Règles de subvention Wi-Fi, procédure de demande et registre public des recettes/dépenses |
 | [Guide de création de modules](../MODULE-GUIDE.md) · [Référence modules](../PLUGINS.md) | Créer un module, permissions et paramètres, publier dans la boutique |

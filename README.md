@@ -66,7 +66,11 @@
 - **实验性高阶性能开关（默认关闭）**：Intel 并发模式可选开启 **Wi-Fi 6 (HE) 上网** 与 **数据面加速**（64 槽位 STA RX Block Ack 重排 + 双线程异步 TAP 写入器，多线程下行实测 156–200 Mbps）。
 - **装上就不用管**：单安装包、内置自动更新（稳定版 / 预览版通道可选，GitHub 下载不动时可走镜像，安装前校验 SHA-256）、服务异常自动恢复，高风险实验特性全部默认关闭。
 
-> 想了解客户端、模块与插件商店、六种协议引擎、跨生态中继、虚拟网卡与 5 个用户态无线电程序的协作方式，见 **[全景架构图](docs/ARCHITECTURE.zh-CN.md)** 与 [工作原理](docs/HOW-IT-WORKS.zh-CN.md)。
+## 目标架构
+
+[![nekodrop 目标架构：C# 客户端、六个 Rust 协议引擎、Rust 系统服务与五个用户态无线电后端](docs/architecture.zh-CN.svg)](docs/ARCHITECTURE.zh-CN.md)
+
+图中展示的是迁移目标，部分协议仍在接入。查看[全景架构与迁移进度](docs/ARCHITECTURE.zh-CN.md) · [工作原理](docs/HOW-IT-WORKS.zh-CN.md)
 
 ## 速度
 
@@ -175,7 +179,7 @@ Intel AX211（`v2.4.1+`，AX210 家族 A-MPDU 聚合修复后）电脑 → iPhon
 | [常见问题](docs/SUPPORT.zh-CN.md) | 常见故障排查、一键回退、生成脱敏诊断报告 |
 | [网卡兼容性](docs/COMPATIBILITY.zh-CN.md) · [网卡状态](docs/CARDS.zh-CN.md) | 全部 PCI ID、固件、单卡说明与适配新网卡指南 |
 | [可发送文件类型](docs/FILE-TYPES.zh-CN.md) | 文件/文件夹发送规则与限制说明 |
-| [全景架构](docs/ARCHITECTURE.zh-CN.md) · [工作原理](docs/HOW-IT-WORKS.zh-CN.md) | 四层全景架构图、底层原理、开发进度与从源码构建 |
+| [全景架构](docs/ARCHITECTURE.zh-CN.md) · [工作原理](docs/HOW-IT-WORKS.zh-CN.md) | Rust 目标架构图、底层原理、开发进度与从源码构建 |
 | [致谢与代码来源](docs/CREDITS.zh-CN.md) | 贡献者名单、上游开源代码来源与许可证 |
 | [硬件适配补贴计划与收支记录](docs/SPONSOR.zh-CN.md) | 社区网卡适配补贴规则、申请流程与收支明细 |
 | [模块制作指南](docs/MODULE-GUIDE.md) · [模块规范](docs/PLUGINS.md) | 自己写模块、权限和设置、上架插件商店 |
