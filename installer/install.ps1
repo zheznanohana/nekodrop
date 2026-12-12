@@ -24,7 +24,7 @@
 # only AirDrop (with the radar view) for a new install. Every module's files are
 # always installed; modules.json only says which are on, so the plugin store
 # turns modules on and off without downloading anything.
-param([switch]$DryRun, [string]$Target = "$env:ProgramFiles\nekodrop", [switch]$SelfTest, [string]$Modules = '*')
+param([switch]$DryRun, [string]$Target = "$env:ProgramFiles\nekodrop", [switch]$SelfTest, [string]$Modules = '*', [switch]$UseRustService)
 $ErrorActionPreference = 'Stop'
 
 # Started from PowerShell 7, Windows PowerShell inherits PS7's PSModulePath:
@@ -1113,7 +1113,11 @@ Step 'firewall: AirDrop (link-local), Android Share, LocalSend, Quick Share, Hua
 
 'Service'
 Step 'install NekoDropService (LocalSystem) and start it if enabled' {
-  $exe = Join-Path $Target 'NekoDropService.exe'
+  $useRust = $UseRustService -or ($env:NEKODROP_USE_RUST_SERVICE -eq '1')
+  $exe = Join-Path $Target $(if ($useRust) { 'nekodrop-service-rs.exe' } else { 'NekoDropService.exe' })
+  if ($useRust -and -not (Test-Path -LiteralPath $exe)) {
+    throw "Rust service requested (-UseRustService) but $exe is missing"
+  }
   if (-not (Get-Service $Service -ErrorAction SilentlyContinue)) {
     New-Service -Name $Service -BinaryPathName "`"$exe`"" -DisplayName 'nekodrop AirDrop' `
       -Description 'AirDrop on the built-in Wi-Fi card: owns the card while AirDrop is on.' -StartupType Automatic | Out-Null

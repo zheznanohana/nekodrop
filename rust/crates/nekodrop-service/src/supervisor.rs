@@ -590,7 +590,11 @@ impl Supervisor {
     }
 
     pub fn snapshot(&self) -> Value {
-        self.inner.lock().unwrap().snapshot()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).snapshot()
+    }
+
+    pub fn state(&self) -> RadioState {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).state
     }
 
     pub fn profile_count(&self) -> usize {
