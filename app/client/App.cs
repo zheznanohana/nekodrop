@@ -97,7 +97,7 @@ public sealed partial class App : Application
     /// Share (Lyra and the QR receiver) and each installed third-party module.
     /// </summary>
     public ProtocolHost Protocols { get; }
-    /// <summary>The Xiaomi engines live the whole run (the pairing window uses the QR receiver); the host routes to them.</summary>
+    /// <summary>The QR window only renders pairing information supplied by the Rust listener.</summary>
     public XiaomiShareEngine Xiaomi { get; } = new();
     public XiaomiLyraShareEngine XiaomiLyra { get; } = new();
     /// <summary>Third-party modules from the plugin store (Plugins.cs): loaded once, routed by the host.</summary>
@@ -194,7 +194,7 @@ public sealed partial class App : Application
         foreach (var module in Plugins.Engines) module.Ended += e => Dispatcher.BeginInvoke(() => CloseModuleDialog(e));
         // One routing for every protocol: the host also owns the Xiaomi engines and the modules.
         Protocols.Add(DesktopSpec(new(XiaomiShareEngine.Protocol, s => s.XiaomiShareOn, XiaomiShareEngine.IsPeer, XiaomiShareEngine.IsRequest,
-            () => Readiness.Yes, () => Xiaomi, UntrustedNames: true, Resident: true)));
+            () => Readiness.No("Rust Xiaomi worker required"), () => throw new NotSupportedException(), UntrustedNames: true, Resident: true)));
         Protocols.Add(new(XiaomiLyraShareEngine.ProtocolName, s => s.XiaomiShareOn, XiaomiLyraShareEngine.IsPeer, XiaomiLyraShareEngine.IsRequest,
             () => Readiness.Yes, () => XiaomiLyra, UntrustedNames: true, Resident: true));
         foreach (var module in Plugins.Engines) Protocols.Add(DesktopSpec(module.Spec(), module));

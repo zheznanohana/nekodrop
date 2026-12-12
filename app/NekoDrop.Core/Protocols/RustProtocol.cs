@@ -14,13 +14,23 @@ internal sealed class RustProtocol(RustDesktop desktop, string name, PluginBridg
     QuickShareBluetooth? _bluetooth;
     string _deviceName = "";
     internal bool Held { get; private set; }
-    internal IShareProtocol? Preview { get; set; }
+    internal XiaomiShareEngine? PairingView { get; set; }
+    bool _qrPreview;
+    internal async Task<bool> PreviewPairingAsync(string folder)
+    {
+        if (PairingView is null) return false;
+        if (Active) return true;
+        _folder = folder;
+        Active = _qrPreview = true;
+        return await RestoreAsync();
+    }
     internal Task<bool> HoldAsync()
     {
         Held = true;
         return StopAsync();
     }
     internal void Release() => Held = false;
+    internal void EndPairingPreview() { if (_qrPreview) _ = StopAsync(); }
     string _folder = "", _key = "";
     public event Action<JsonObject>? Event;
     public event Action<string>? Log;
@@ -42,7 +52,7 @@ internal sealed class RustProtocol(RustDesktop desktop, string name, PluginBridg
     internal async Task<bool> RestoreAsync()
     {
         if (!Active) return true;
-        var ok = await Request("protocol.start", new() { ["folder"] = _folder });
+        var ok = await Request("protocol.start", new() { ["folder"] = _folder, ["qrPreview"] = _qrPreview });
         if (!ok) { Log?.Invoke($"{Name} startup failed"); return false; }
         if (Active && _looking) Look(true);
         if (Active && _yield) SetRadioYield(true);
@@ -52,7 +62,8 @@ internal sealed class RustProtocol(RustDesktop desktop, string name, PluginBridg
     internal Task<bool> StopAsync()
     {
         if (!Active) return Task.FromResult(true);
-        Active = false;
+        Active = _qrPreview = false;
+        PairingView?.Clear();
         _bluetooth?.Configure(false, _deviceName);
         return Request("protocol.stop");
     }
@@ -60,7 +71,7 @@ internal sealed class RustProtocol(RustDesktop desktop, string name, PluginBridg
     public void Apply(Settings settings)
     {
         if (Held) return;
-        if (Preview is not null && !settings.XiaomiShareOn) { _ = StopAsync(); return; }
+        if (PairingView is not null && !settings.XiaomiShareOn && !_qrPreview) { _ = StopAsync(); return; }
         if (Name == QuickShareEngine.Protocol)
         {
             _bluetooth ??= new QuickShareBluetooth(PeerFound, Nudge, msg => Log?.Invoke(msg));
@@ -112,13 +123,11 @@ internal sealed class RustProtocol(RustDesktop desktop, string name, PluginBridg
     }
     public void Answer(string id, bool accept)
     {
-        if (Held && Preview is not null) Preview.Answer(id, accept);
-        else _ = Submit("answer", id, new() { ["accept"] = accept });
+        _ = Submit("answer", id, new() { ["accept"] = accept });
     }
     public void Cancel(string id)
     {
-        if (Held && Preview is not null) Preview.Cancel(id);
-        else _ = Submit("cancel", id, new());
+        _ = Submit("cancel", id, new());
     }
     public void SendFiles(string id, string peer, IReadOnlyList<string> files) =>
         _ = Submit("send", id, new() { ["peer"] = peer, ["files"] = JsonSerializer.SerializeToNode(files) });
@@ -164,6 +173,11 @@ internal sealed class RustProtocol(RustDesktop desktop, string name, PluginBridg
     internal void Receive(JsonObject data)
     {
         var kind = (string?)data["event"];
+        if (kind == "pairing_ready" && PairingView is not null)
+        {
+            if (Active) PairingView.Ready((string)data["address"]!, (int)data["port"]!);
+            return;
+        }
         if (kind == "bt_ready" && _bluetooth is not null)
         {
             // Bluetooth and mDNS must show the same endpoint, or phones list the PC twice.
@@ -195,6 +209,6 @@ internal sealed class RustProtocol(RustDesktop desktop, string name, PluginBridg
     {
         _ = StopAsync();
         _bluetooth?.Dispose();
-        Preview?.Dispose();
+
     }
 }

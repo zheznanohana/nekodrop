@@ -53,12 +53,7 @@ public sealed partial class App
             Create = () =>
             {
                 var adapter = new RustProtocol(_desktop, spec.Name, plugin);
-                if (spec.Name == XiaomiShareEngine.Protocol)
-                {
-                    adapter.Preview = Xiaomi;
-                    Xiaomi.Event += DispatchEngine;
-                    Xiaomi.Log += EngineLog;
-                }
+                if (spec.Name == XiaomiShareEngine.Protocol) adapter.PairingView = Xiaomi;
                 _remote[adapter.WireName] = adapter;
                 return adapter;
             }
@@ -105,6 +100,7 @@ public sealed partial class App
 
     void DropRemote(RustProtocol engine)
     {
+        engine.PairingView?.Clear();
         if (engine.Name == "airdrop") { OnEngine(new() { ["event"] = "airdrop-stopped" }); return; }
         if (Plugins.ForProtocol(engine.Name) is { } plugin)
         {
@@ -133,15 +129,6 @@ public sealed partial class App
             }
         }
         finally { _recovering = false; }
-    }
-
-    internal async Task<RustProtocol?> BeginXiaomiPreviewAsync()
-    {
-        if (Protocols.Get(XiaomiShareEngine.Protocol) is not RustProtocol remote) return null;
-        if (await remote.HoldAsync()) return remote;
-        remote.Release();
-        ApplyMta();
-        throw new IOException("Xiaomi receiver did not stop");
     }
 
     internal async Task<bool> HoldPluginAsync(PluginBridgeEngine plugin, bool hold)

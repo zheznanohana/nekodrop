@@ -850,44 +850,26 @@ public partial class SettingsWindow : Window
     {
         XiaomiShareOnBox.IsChecked = true;
         var name = NameBox.Text.Trim();
-        // This legacy QR format needs the Windows receiver. Fully retire the
-        // daemon listener before binding it, including during an unsaved preview.
-        RustProtocol? remote;
+        var remote = A.Protocols.Get(XiaomiShareEngine.Protocol) as RustProtocol;
         try
         {
-            remote = await A.BeginXiaomiPreviewAsync();
+            if (remote is null || !await remote.PreviewPairingAsync(new Settings { CustomSaveFolder = _customFolder }.SaveFolder))
+                throw new System.IO.IOException("Rust Xiaomi receiver unavailable");
+            A.Xiaomi.UseName(name.Length > 0 ? name : A.Settings.DeviceName);
+            A.Model.XiaomiOn = true;
+            for (int i = 0; i < 100 && A.Xiaomi.Pairing is null; i++) await Task.Delay(50);
+            if (A.Xiaomi.Pairing is null) throw new System.IO.IOException("Xiaomi listener not ready");
+            new XiaomiShareWindow(A.Xiaomi) { Owner = this }.ShowDialog();
         }
         catch (System.IO.IOException ex)
         {
-            App.EngineLog($"xiaomi: preview aborted: {ex.Message}");
+            App.EngineLog($"xiaomi: pairing unavailable: {ex.Message}");
             XiaomiShareOnBox.IsChecked = A.Settings.XiaomiShareOn;
             WarningWindow.Show(this, L.T("mx.pairTitle"), L.T("mx.err.noLan"), L.T("mx.err.noLanBody"));
-            return;
-        }
-        try
-        {
-            A.Xiaomi.Apply(new Settings
-            {
-                DeviceName = name.Length > 0 ? name : A.Settings.DeviceName,
-                CustomSaveFolder = _customFolder,
-                XiaomiShareOn = true,
-            });
-            A.Model.XiaomiOn = true;
-            for (int i = 0; i < 40 && A.Xiaomi.Pairing is null; i++) await Task.Delay(50);
-            if (A.Xiaomi.Pairing is null)
-            {
-                WarningWindow.Show(this, L.T("mx.pairTitle"), L.T("mx.err.noLan"), L.T("mx.err.noLanBody"));
-                return;
-            }
-            new XiaomiShareWindow(A.Xiaomi) { Owner = this }.ShowDialog();
         }
         finally
         {
-            if (remote is not null)
-            {
-                A.Xiaomi.Apply(new Settings { XiaomiShareOn = false });
-                remote.Release();
-            }
+            remote?.EndPairingPreview();
             A.ApplyMta();
         }
     }

@@ -91,8 +91,10 @@ multicast discovery. It can run alongside an installed client on 53317.
   is now static: identifiers, read-only diagnostics and legacy test helpers only.
   The Rust worker does not implement v1 discovery, thumbnail previews, bandwidth
   probes or timestamp preservation yet. It stages ZIPs on disk.
-- Xiaomi remains a migration in progress: account-based Lyra and the pairing
-  preview still use C# code. Do not treat the Rust self-test as phone compatibility.
+- Xiaomi QR receive is a Rust worker. The WPF pairing dialog displays the address
+  and port from its pairing_ready event, including unsaved previews. The UI
+  does not open a second listener. Wi-Fi credentials stay in the QR renderer.
+  The account-based Lyra session is separate from this legacy QR protocol.
 
 ### Offline MTA test
 

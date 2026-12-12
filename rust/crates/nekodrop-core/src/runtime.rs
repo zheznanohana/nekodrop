@@ -195,6 +195,11 @@ impl CoreRuntime {
                 tasks: self.tasks.clone(),
                 gate: hosts.gates.entry(name.into()).or_default().clone(),
             };
+            // Explicitly requested from the QR dialog before settings are saved.
+            // This copy is scoped to the live worker and never persisted.
+            if name == "xiaomi" && params["qrPreview"] == true {
+                settings.xiaomi_share_on = true;
+            }
             if !launch.enabled(&settings) {
                 return Err("protocol disabled".into());
             }

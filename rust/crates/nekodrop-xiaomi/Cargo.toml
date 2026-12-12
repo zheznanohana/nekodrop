@@ -10,11 +10,12 @@ base64.workspace = true
 hex.workspace = true
 nekodrop-plugin-sdk.workspace = true
 nekodrop-transfer.workspace = true
-ring = "0.17"
-serde.workspace = true
 serde_json.workspace = true
-socket2 = { version = "0.5", features = ["all"] }
-tempfile.workspace = true
-thiserror.workspace = true
 tokio.workspace = true
 uuid.workspace = true
+des = "0.8"
+ecb = { version = "0.1", features = ["alloc"] }
+md5 = {package="md-5",version="0.10"}
+num-bigint = {version="0.4",features=["rand"]}
+rand = "0.8"
+percent-encoding = "2"
