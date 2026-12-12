@@ -128,6 +128,8 @@ pub struct Extractor {
     state: State,
 }
 
+type AppleDoubleDates = (Option<f64>, Option<f64>, Option<f64>);
+
 struct State {
     dest: PathBuf,
     limit: u64,
@@ -136,7 +138,7 @@ struct State {
     created: Vec<PathBuf>,
     written: Vec<Stored>,
     extracted: Vec<((String, String), usize, PathBuf, u64)>,
-    ad_dates: std::collections::HashMap<(String, String), (Option<f64>, Option<f64>, Option<f64>)>,
+    ad_dates: std::collections::HashMap<(String, String), AppleDoubleDates>,
     live_numbers: std::collections::HashMap<String, u32>,
     current: Current,
     preserve_timestamps: bool,
@@ -366,7 +368,9 @@ mod tests {
 
     #[test]
     fn stores_and_pairs() {
-        let dir = std::env::temp_dir().join(format!("nd-extract-{}", std::process::id()));
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("nd-extract-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut w = Writer::new();

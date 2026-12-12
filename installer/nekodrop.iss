@@ -1,8 +1,9 @@
 ; nekodrop setup (Inno Setup 6). Built by scripts\build-installer.ps1 from build\stage.
 ; One exe installs everything: the client and service (self-contained, no .NET
-; needed), the user-mode radio, awdld + Wintun, the AirDrop engine with its own
-; Python, the register-proxy driver, TAP-Windows, firewall rules and the service.
-#define AppVersion "3.0.1"
+; needed), the user-mode radios, awdld + Wintun, the native Rust AirDrop engine
+; (nekodrop-airdrop.exe), Python for optional protocol bridges, the register-proxy
+; driver, TAP-Windows, firewall rules and the service.
+#define AppVersion "3.0.2-alpha"
 
 [Setup]
 AppId={{6C1F2E7A-4B8E-4E57-9C61-5E2B1D0A9F31}

@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/nekodrop-mta",
+    "crates/nekodrop-xiaomi",
+    "crates/nekodrop-huaweishare",
+    "crates/nekodrop-quickshare",
+    "crates/nekodrop-localsend",
+    "crates/nekodrop-transfer",
     "crates/nekodrop-contracts",
     "crates/nekodrop-plugin-sdk",
     "crates/nekodrop-flclash-link",
@@ -15,6 +21,12 @@ version = "0.1.0"
 edition = "2021"
 license = "GPL-2.0-only"
 
+[profile.release]
+lto = "thin"
+strip = "symbols"
+codegen-units = 1
+# Keep the default panic = "unwind" for std::panic::catch_unwind in nekodrop-service/src/card.rs.
+
 [workspace.dependencies]
 base64 = "0.22"
 hex = "0.4"
@@ -25,7 +37,9 @@ serde_json = "1.0"
 sha2 = "0.10"
 tempfile = "3.14"
 thiserror = "2.0"
-tokio = { version = "1.43", features = ["full"] }
+tokio = { version = "1.43", features = [
+    "fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time",
+] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1.11", features = ["v4", "serde"] }
@@ -51,3 +65,9 @@ windows-sys = { version = "0.59", features = [
 nekodrop-contracts = { path = "crates/nekodrop-contracts" }
 nekodrop-plugin-sdk = { path = "crates/nekodrop-plugin-sdk" }
 nekodrop-core = { path = "crates/nekodrop-core" }
+nekodrop-transfer = { path = "crates/nekodrop-transfer" }
+nekodrop-localsend = { path = "crates/nekodrop-localsend" }
+nekodrop-huaweishare = { path = "crates/nekodrop-huaweishare" }
+nekodrop-quickshare = { path = "crates/nekodrop-quickshare" }
+nekodrop-mta = { path = "crates/nekodrop-mta" }
+nekodrop-xiaomi = { path = "crates/nekodrop-xiaomi" }

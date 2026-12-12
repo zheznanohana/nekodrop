@@ -164,16 +164,16 @@ pub fn uniform_type(name: &str) -> &'static str {
 fn is_cert_refusal(err: &io::Error) -> bool {
     let mut cur: Option<&(dyn std::error::Error + 'static)> = err.get_ref().map(|e| e as &(dyn std::error::Error + 'static));
     while let Some(e) = cur {
-        if let Some(re) = e.downcast_ref::<tokio_rustls::rustls::Error>() {
-            if let tokio_rustls::rustls::Error::AlertReceived(alert) = re {
-                return matches!(
-                    alert,
-                    AlertDescription::BadCertificate
-                        | AlertDescription::CertificateUnknown
-                        | AlertDescription::UnknownCA
-                        | AlertDescription::AccessDenied
-                );
-            }
+        if let Some(tokio_rustls::rustls::Error::AlertReceived(alert)) =
+            e.downcast_ref::<tokio_rustls::rustls::Error>()
+        {
+            return matches!(
+                alert,
+                AlertDescription::BadCertificate
+                    | AlertDescription::CertificateUnknown
+                    | AlertDescription::UnknownCA
+                    | AlertDescription::AccessDenied
+            );
         }
         cur = e.source();
     }
@@ -365,12 +365,12 @@ impl SendWatch {
     }
 
     pub fn progress(&self, done: u64) {
-        if let Some(cb) = self.on_progress.lock().unwrap().as_ref() {
+        if let Some(cb) = self.on_progress.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             cb();
         }
         let now = Instant::now();
         {
-            let mut s = self.said.lock().unwrap();
+            let mut s = self.said.lock().unwrap_or_else(|e| e.into_inner());
             if s.is_some_and(|t| now.duration_since(t) < PROGRESS_GAP) {
                 return;
             }
@@ -487,6 +487,7 @@ async fn write_chunk<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn deliver(
     address: Ipv6Addr,
     port: u16,

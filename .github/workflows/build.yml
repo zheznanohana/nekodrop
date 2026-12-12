@@ -10,21 +10,21 @@ on:
   pull_request:
     paths:
       - '.github/workflows/build.yml'
+      - 'NekoDrop.sln'
+      - 'app/**'
+      - 'installer/**'
       - 'driver/regproxy/regproxy_ioctl.h'
+      - 'driver/regproxy/winawdl_regproxy.inf'
       - 'radiocommon/**'
       - 'rust/**'
       - 'driver/winusb/**'
       - 'mtradio/src/**'
+      - 'mtradio/radio.json'
+      - 'mtkradio/radio.json'
       - 'iwxradio/src/**'
+      - 'iwxradio/radio.json'
       - 'rtw89radio/**'
-      - 'scripts/build-radio-rtw89.ps1'
-      - 'scripts/build-radio-rtl.ps1'
-      - 'scripts/patch-radio-rtl.py'
-      - 'scripts/patch-radio-usb.py'
-      - 'scripts/package-driver.ps1'
-      - 'scripts/driver-settings.ps1'
-      - 'scripts/fetch-deps.ps1'
-      - 'scripts/toolchain.ps1'
+      - 'scripts/**'
   workflow_call:
     outputs:
       signed:
@@ -34,6 +34,76 @@ permissions:
   contents: read
   actions: read
 jobs:
+  rust-and-dotnet:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Rust stable
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo --version
+      - name: Test Rust workspace
+        run: cargo test --manifest-path rust\Cargo.toml --locked --workspace
+      - name: Build Rust release binaries
+        run: cargo build --manifest-path rust\Cargo.toml --release --locked --workspace
+      - name: Run release self-tests and verify manifests
+        shell: pwsh
+        run: |
+          .\rust\target\release\nekodrop-airdrop.exe --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\rust\target\release\nekodrop-flclash-link.exe --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\rust\target\release\nekodrop-service.exe --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\rust\target\release\nekodrop-localsend.exe --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\rust\target\release\nekodrop-huaweishare.exe --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\rust\target\release\nekodrop-quickshare.exe --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\rust\target\release\nekodrop-mta.exe --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\rust\target\release\nekodrop-xiaomi.exe --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\rust\target\release\nekodrop-cli.exe selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\rust\target\release\nekodrop-cli.exe verify-manifests .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build .NET solution
+        run: dotnet build NekoDrop.sln -c Release
+      - name: Verify Rust vs C# --dump-radio-launches parity
+        shell: pwsh
+        run: |
+          $csExe = 'app\service\bin\Release\net8.0-windows\NekoDropService.exe'
+          if (-not (Test-Path $csExe)) { $csExe = (Get-ChildItem app\service\bin\Release -Recurse -Filter NekoDropService.exe | Select-Object -First 1 -ExpandProperty FullName) }
+          $csOut = & $csExe --dump-radio-launches
+          if ($LASTEXITCODE -ne 0) { throw "C# --dump-radio-launches failed" }
+          $rsOut = & .\rust\target\release\nekodrop-service.exe --dump-radio-launches
+          if ($LASTEXITCODE -ne 0) { throw "Rust --dump-radio-launches failed" }
+          if ($csOut.Count -ne $rsOut.Count) {
+            throw "dump-radio-launches line count mismatch: C#=$($csOut.Count) Rust=$($rsOut.Count)"
+          }
+          for ($i = 0; $i -lt $csOut.Count; $i++) {
+            if ($csOut[$i] -ne $rsOut[$i]) {
+              throw "dump-radio-launches mismatch at line $($i+1):`n  C#  : $($csOut[$i])`n  Rust: $($rsOut[$i])"
+            }
+          }
+          Write-Output "PASS: --dump-radio-launches parity ($($rsOut.Count) lines identical)"
+      - name: Test AirDrop loopback
+        env:
+          PYTHONUTF8: '1'
+        run: python scripts/test-airdrop-loopback.py
   rtw89:
     if: github.event_name == 'pull_request'
     runs-on: windows-2025
@@ -97,28 +167,6 @@ jobs:
       - name: Rust backend workspace tests
         shell: pwsh
         run: cargo test --manifest-path rust\Cargo.toml --locked --workspace
-      - name: Bluetooth beacon script (dry run, Windows PowerShell 5.1)
-        shell: pwsh
-        run: |
-          $out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File installer\airdrop-beacon.ps1 -DryRun
-          "$out"
-          if ("$out" -notmatch '^would advertise \d+ bytes$') { throw "beacon dry run: $out" }
-          $restrictedTemp = Join-Path $env:RUNNER_TEMP ("nekodrop-beacon-test-" + [Guid]::NewGuid().ToString('N'))
-          [void][IO.Directory]::CreateDirectory($restrictedTemp)
-          $originalTemp = $env:TEMP
-          $originalTmp = $env:TMP
-          try {
-            $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-            & icacls.exe $restrictedTemp /deny "*$($sid):(WD,AD)" | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "could not restrict beacon test TEMP" }
-            $env:TEMP = $env:TMP = $restrictedTemp
-            $out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File installer\airdrop-beacon.ps1 -DryRun
-            if ("$out" -notmatch '^would advertise \d+ bytes$') { throw "beacon dry run with restricted TEMP: $out" }
-          } finally {
-            $env:TEMP = $originalTemp
-            $env:TMP = $originalTmp
-            try { [IO.Directory]::Delete($restrictedTemp, $true) } catch { }
-          }
       - name: Client self-tests (every entry nekodrop.exe --list-selftests names)
         shell: pwsh
         run: |

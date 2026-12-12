@@ -243,7 +243,7 @@ pub fn registry_network_address(interface_id: Uuid) -> Option<String> {
         if rc != ERROR_SUCCESS || value_type != REG_SZ || byte_len < 2 {
             return None;
         }
-        let mut buf: Vec<u16> = vec![0u16; (byte_len as usize + 1) / 2];
+        let mut buf: Vec<u16> = vec![0u16; (byte_len as usize).div_ceil(2)];
         let mut actual_len = byte_len;
         let rc = unsafe {
             RegQueryValueExW(

@@ -373,7 +373,7 @@ fn validate_exe_path(id: &str, exe: &str) -> Result<(), ManifestError> {
     if !exe.to_ascii_lowercase().ends_with(".exe") {
         return Err(invalid_id(id, "entry.exe must end with .exe"));
     }
-    for segment in exe.split(|c| c == '/' || c == '\\') {
+    for segment in exe.split(['/', '\\']) {
         if segment.is_empty() || segment == "." || segment == ".." {
             return Err(invalid_id(
                 id,
@@ -646,7 +646,7 @@ impl RadioPluginManifest {
             )));
         }
 
-        let id = req_string(obj, "id").map_err(|message| invalid(message))?;
+        let id = req_string(obj, "id").map_err(invalid)?;
         if !id_regex().is_match(&id) {
             return Err(invalid_id(
                 &id,
