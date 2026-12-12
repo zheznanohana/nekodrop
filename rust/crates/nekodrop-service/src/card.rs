@@ -80,10 +80,7 @@ pub fn set_manual_selection(hardware_id: impl Into<String>, model: impl Into<Str
 
 /// Returns the current manual card override.
 pub fn manual_selection() -> ManualCardSelection {
-    manual_lock()
-        .read()
-        .map(|g| g.clone())
-        .unwrap_or_default()
+    manual_lock().read().map(|g| g.clone()).unwrap_or_default()
 }
 
 /// Device IDs (PCI DEV / USB PID) of all active catalog profiles.
@@ -103,7 +100,8 @@ pub fn is_usb_interface_child(instance_id: &str) -> bool {
 
 /// Whether the card's bound Windows service matches the profile's proxy service.
 pub fn taken_by_proxy(card: &CardInfo) -> bool {
-    card.service.eq_ignore_ascii_case(&card.profile.proxy_service)
+    card.service
+        .eq_ignore_ascii_case(&card.profile.proxy_service)
 }
 
 /// Bound to nekodrop's proxy, running or not. The INF name says nothing (`oemNN.inf`),
@@ -256,13 +254,10 @@ impl CardBindings {
     {
         let key = hardware_id.to_ascii_uppercase();
         let state = {
-            let mut map = self
-                .pending
-                .lock()
-                .map_err(|_| CardError::Bind {
-                    message: "card bindings lock poisoned".to_string(),
-                    code: None,
-                })?;
+            let mut map = self.pending.lock().map_err(|_| CardError::Bind {
+                message: "card bindings lock poisoned".to_string(),
+                code: None,
+            })?;
 
             if let Some(existing) = map.get(&key) {
                 let is_running = existing
@@ -362,6 +357,12 @@ pub fn restart(instance_id: &str) -> Result<bool, CardError> {
 }
 
 /// Finds the active card to drive: catalog match first, then user's manual selection.
+pub fn find_with_plugins(
+    instance_id: Option<&str>,
+    plugins: &[AdapterProfile],
+) -> Option<CardInfo> {
+    platform::find_with_plugins(instance_id, plugins)
+}
 pub fn find(instance_id: Option<&str>) -> Option<CardInfo> {
     find_platform(instance_id)
 }
@@ -551,11 +552,7 @@ mod platform {
         String::from_utf16_lossy(&buf[..end])
     }
 
-    fn registry_property(
-        set: HDEVINFO,
-        data: &mut SP_DEVINFO_DATA,
-        property: u32,
-    ) -> String {
+    fn registry_property(set: HDEVINFO, data: &mut SP_DEVINFO_DATA, property: u32) -> String {
         let mut buf = [0u8; 1024];
         let mut reg_type = 0u32;
         let mut required = 0u32;
@@ -695,6 +692,12 @@ mod platform {
     }
 
     pub fn find(instance_id: Option<&str>) -> Option<CardInfo> {
+        find_with_plugins(instance_id, &[])
+    }
+    pub fn find_with_plugins(
+        instance_id: Option<&str>,
+        plugins: &[AdapterProfile],
+    ) -> Option<CardInfo> {
         let manual_sel = manual_selection();
         let mut manual_match: Option<CardInfo> = None;
 
@@ -734,7 +737,9 @@ mod platform {
                 if is_usb_interface_child(&id) {
                     continue;
                 }
-                if let Some(profile) = match_active(&id) {
+                if let Some(profile) =
+                    match_active(&id).or_else(|| card_catalog::match_profile(plugins, &id).cloned())
+                {
                     found = Some(describe(set, &mut data, id, profile));
                     break;
                 }
@@ -854,7 +859,9 @@ mod platform {
     }
 
     pub fn restart(instance_id: &str) -> Result<bool, CardError> {
-        let pnputil = Path::new(&windows_dir()).join("System32").join("pnputil.exe");
+        let pnputil = Path::new(&windows_dir())
+            .join("System32")
+            .join("pnputil.exe");
         let mut child = Command::new(&pnputil)
             .args(["/restart-device", instance_id])
             .stdin(Stdio::null())
@@ -1022,7 +1029,10 @@ mod tests {
             },
         ];
 
-        assert_eq!(pick_vendor_inf(&infs, &profile), r"C:\Windows\INF\oem11.inf");
+        assert_eq!(
+            pick_vendor_inf(&infs, &profile),
+            r"C:\Windows\INF\oem11.inf"
+        );
     }
 
     #[test]

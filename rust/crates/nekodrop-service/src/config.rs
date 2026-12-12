@@ -104,6 +104,12 @@ pub struct ServiceConfig {
     /// Show the router the MAC address Windows' Wi-Fi adapter was using.
     pub keep_windows_mac: bool,
     /// The last MAC address Windows' Wi-Fi adapter used.
+    pub windows_mac_card: String,
+    pub hardware_mac_card: String,
+    pub vendor_inf: String,
+    pub tap_mac_applied: bool,
+    #[serde(rename = "ax201SofChannel149Test20MHz")]
+    pub ax201_sof_narrow_149: Option<bool>,
     pub windows_mac: String,
     /// The factory MAC address reported by the radio.
     pub hardware_mac: String,
@@ -114,6 +120,7 @@ pub struct ServiceConfig {
     /// The user's manual model key, `""` for automatic.
     pub manual_model: String,
     /// In on-demand mode, give the card back shortly after a transfer completes.
+    #[serde(alias = "quickReleaseOnDemand")]
     pub quick_release_ondemand: bool,
     /// Seconds without AirDrop use before on-demand mode gives the card back.
     pub idle_seconds: i32,
@@ -142,6 +149,11 @@ impl Default for ServiceConfig {
             data_plane_accel: false,
             station_wifi6: false,
             keep_windows_mac: true,
+            windows_mac_card: String::new(),
+            hardware_mac_card: String::new(),
+            vendor_inf: String::new(),
+            tap_mac_applied: false,
+            ax201_sof_narrow_149: None,
             windows_mac: String::new(),
             hardware_mac: String::new(),
             station_tap_id: None,
@@ -161,7 +173,31 @@ impl ServiceConfig {
     pub fn load(path: &Path) -> Self {
         fs::read_to_string(path)
             .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
+            .and_then(|text| {
+                let mut obj: serde_json::Map<String, serde_json::Value> =
+                    serde_json::from_str(&text).ok()?;
+                fn lower(obj: &mut serde_json::Map<String, serde_json::Value>) {
+                    for (k, v) in std::mem::take(obj) {
+                        let mut key = k;
+                        if let Some(c) = key.get_mut(..1) {
+                            c.make_ascii_lowercase();
+                        }
+                        obj.insert(key, v);
+                    }
+                }
+                lower(&mut obj);
+                if let Some(items) = obj
+                    .get_mut("unsupportedNetworks")
+                    .and_then(|v| v.as_object_mut())
+                {
+                    for value in items.values_mut() {
+                        if let Some(entry) = value.as_object_mut() {
+                            lower(entry)
+                        }
+                    }
+                }
+                serde_json::from_value(serde_json::Value::Object(obj)).ok()
+            })
             .unwrap_or_default()
     }
 
@@ -223,13 +259,10 @@ where
 mod tests {
     use super::*;
 
-    fn test_dir(name: &str) -> PathBuf {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/test-tmp")
-            .join(format!("config-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+    fn test_dir(_name: &str) -> tempfile::TempDir {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp");
         fs::create_dir_all(&dir).unwrap();
-        dir
+        tempfile::tempdir_in(dir).unwrap()
     }
 
     #[test]
@@ -291,7 +324,7 @@ mod tests {
     #[test]
     fn missing_malformed_and_partial_files_use_defaults() {
         let dir = test_dir("load");
-        let path = dir.join("service.json");
+        let path = dir.path().join("service.json");
 
         assert_eq!(ServiceConfig::load(&path).start_channel, 6);
 
@@ -334,9 +367,20 @@ mod tests {
     }
 
     #[test]
+    fn reads_windows_service_settings() {
+        let dir = test_dir("windows");
+        let p = dir.path().join("service.json");
+        fs::write(&p,r#"{"Mode":"OnDemand","QuickReleaseOnDemand":true,"VendorInf":"vendor.inf","UnsupportedNetworks":{"Campus":{"Reason":"enterprise","SeenUtc":"2026-01-01T00:00:00Z"}}}"#).unwrap();
+        let c = ServiceConfig::load(&p);
+        assert_eq!(c.mode, NetMode::OnDemand);
+        assert_eq!(c.vendor_inf, "vendor.inf");
+        assert!(c.quick_release_ondemand);
+        assert_eq!(c.unsupported_networks["Campus"].reason, "enterprise");
+    }
+    #[test]
     fn save_is_camel_case_atomic_and_round_trips() {
         let dir = test_dir("save");
-        let path = dir.join("service.json");
+        let path = dir.path().join("service.json");
 
         let mut cfg = ServiceConfig::default();
         cfg.mode = NetMode::OnDemand;
@@ -346,9 +390,8 @@ mod tests {
         cfg.stable_awdl_address = false;
         cfg.keep_windows_mac = false;
         cfg.idle_seconds = 120;
-        cfg.station_tap_id = Some(
-            uuid::Uuid::parse_str("12345678-1234-1234-1234-1234567890ab").unwrap(),
-        );
+        cfg.station_tap_id =
+            Some(uuid::Uuid::parse_str("12345678-1234-1234-1234-1234567890ab").unwrap());
         cfg.unsupported_networks.insert(
             "Home".into(),
             UnsupportedNetwork {

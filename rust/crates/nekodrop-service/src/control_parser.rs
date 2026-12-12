@@ -9,12 +9,25 @@ use std::sync::OnceLock;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RadioControlEvent {
-    Ready { channel: Option<i32> },
-    Channel { channel: i32 },
-    Client { attached: bool },
-    FactoryMac { mac: String },
-    Wifi { state: String },
-    Scan { frames: Option<i64>, state: Option<String> },
+    Ready {
+        channel: Option<i32>,
+    },
+    Channel {
+        channel: i32,
+    },
+    Client {
+        attached: bool,
+    },
+    FactoryMac {
+        mac: String,
+    },
+    Wifi {
+        state: String,
+    },
+    Scan {
+        frames: Option<i64>,
+        state: Option<String>,
+    },
     Stats {
         rx_frames: Option<i64>,
         rx_to_us: Option<i64>,
@@ -23,7 +36,10 @@ pub enum RadioControlEvent {
         tx_done: Option<i64>,
         tx_failed: Option<i64>,
     },
-    Fault { kind: String, detail: String },
+    Fault {
+        kind: String,
+        detail: String,
+    },
 }
 
 pub fn normalize_radio_line(line: &str) -> &str {
@@ -80,8 +96,14 @@ pub fn parse_awdl_count(text: &str) -> Option<i64> {
     }
     let parts: Vec<&str> = text.split_whitespace().collect();
     for i in 1..parts.len() {
-        if parts[i].trim_end_matches(&[',', ';'][..]).eq_ignore_ascii_case("AWDL") {
-            if let Ok(n) = parts[i - 1].trim_end_matches(&[',', ';'][..]).parse::<i64>() {
+        if parts[i]
+            .trim_end_matches(&[',', ';'][..])
+            .eq_ignore_ascii_case("AWDL")
+        {
+            if let Ok(n) = parts[i - 1]
+                .trim_end_matches(&[',', ';'][..])
+                .parse::<i64>()
+            {
                 return Some(n);
             }
         }
@@ -206,7 +228,10 @@ fn tx_regex() -> &'static Regex {
 }
 
 fn parse_legacy_line(text: &str, events: &mut Vec<RadioControlEvent>) {
-    if text.contains("off-bus") || text.contains("0xFFFFFFFF") {
+    if text.contains("the card stopped answering on PCIe")
+        || text.contains("off-bus")
+        || text.contains("0xFFFFFFFF")
+    {
         events.push(RadioControlEvent::Fault {
             kind: "off_bus".into(),
             detail: text.to_string(),
@@ -321,7 +346,9 @@ mod tests {
 
     #[test]
     fn parses_npp_radio_v1_json_events() {
-        let evs = parse_radio_line(r#"radio: [+1.2s] {"v":1,"event":"ready","channel":149,"mac":"aa:bb:cc:dd:ee:ff"}"#);
+        let evs = parse_radio_line(
+            r#"radio: [+1.2s] {"v":1,"event":"ready","channel":149,"mac":"aa:bb:cc:dd:ee:ff"}"#,
+        );
         assert_eq!(evs.len(), 2);
         assert_eq!(evs[0], RadioControlEvent::Ready { channel: Some(149) });
         assert_eq!(
@@ -331,7 +358,9 @@ mod tests {
             }
         );
 
-        let stats = parse_radio_line(r#"{"v":1,"event":"stats","rx":120,"awdl":45,"to_us":12,"tx_submitted":80,"tx_done":78,"tx_failed":2}"#);
+        let stats = parse_radio_line(
+            r#"{"v":1,"event":"stats","rx":120,"awdl":45,"to_us":12,"tx_submitted":80,"tx_done":78,"tx_failed":2}"#,
+        );
         assert_eq!(
             stats,
             vec![RadioControlEvent::Stats {
