@@ -66,11 +66,11 @@
 - **실험적 고성능 스위치(기본 꺼짐):** Intel 동시 연결 모드에서 **Wi-Fi 6 (HE)** 연결 및 **데이터 플레인 가속**(64슬롯 STA RX Block Ack 재정렬 + 듀얼 비동기 TAP 라이터, 멀티 커넥션 다운로드 실측 156–200 Mbps) 선택 가능.
 - **설치 후 신경 쓸 필요 없음:** 단일 설치 파일, 내장 자동 업데이터(Stable / Preview 채널, GitHub 미러 및 SHA-256 검증 지원), 서비스 자동 복구, 고위험 실험 기능은 모두 기본 비활성화.
 
-## 목표 아키텍처
+## 현재 아키텍처
 
-[![nekodrop · 목표 아키텍처 · C# / Rust / C++](../architecture.svg)](../ARCHITECTURE.md)
+[![nekodrop · 현재 아키텍처 · C# / Rust / C++](../architecture.svg)](../ARCHITECTURE.md)
 
-Rust 전환이 완료된 후의 구조입니다. 일부 프로토콜은 아직 통합 중입니다. [아키텍처 및 전환 현황](../ARCHITECTURE.md) · [동작 원리](../HOW-IT-WORKS.md)
+[아키텍처 개요](../ARCHITECTURE.md) · [동작 원리](../HOW-IT-WORKS.md)
 
 ## 속도
 
@@ -177,7 +177,7 @@ Intel AX211(`v2.4.1+`, AX210 계열 A-MPDU 수정 이후): PC → iPhone 커뮤�
 | [문제 해결](../SUPPORT.md) | 자주 발생하는 문제, 원클릭 복구, 마스킹된 진단 보고서 생성 |
 | [카드 호환성](../COMPATIBILITY.md) · [카드 현황](../CARDS.md) | 전체 PCI ID, 펌웨어, 카드별 참고 사항, 새 카드 포팅 가이드 |
 | [지원 파일 형식](../FILE-TYPES.md) | 파일/폴더 전송 규칙 및 제한 사항 |
-| [아키텍처 개요](../ARCHITECTURE.md) · [동작 원리](../HOW-IT-WORKS.md) | Rust 전환 후의 아키텍처, 내부 구조, 진행 상황, 소스 빌드 |
+| [아키텍처 개요](../ARCHITECTURE.md) · [동작 원리](../HOW-IT-WORKS.md) | Rust 아키텍처, 내부 구조, 진행 상황, 소스 빌드 |
 | [크레딧](../CREDITS.md) | 기여자, 업스트림 코드 출처, 라이선스 |
 | [하드웨어 지원금 프로그램 및 수지 기록](../SPONSOR.md) | Wi-Fi 카드 보조금 규칙, 신청 절차, 공개 수입/지출 로그 |
 | [모듈 제작 가이드](../MODULE-GUIDE.md) · [모듈 명세](../PLUGINS.md) | 모듈 작성, 권한 및 설정, 플러그인 스토어 등록 |
