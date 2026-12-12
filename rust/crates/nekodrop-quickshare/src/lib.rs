@@ -1,22 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! Native Rust Quick Share (Android Nearby Share) transport plugin (`NPP-User v3` + legacy bridge CLI).
-//!
-//! Replaces `installer/quickshare-bridge.py` with a zero-Python native binary
-//! implementing mDNS (`_FC9F5ED42C8A._tcp.local.`), BLE/BT RFCOMM loopback proxy
-//! integration, UKEY2 P-256 ECDH + AES-256-GCM/HMAC-SHA256 secure framing,
-//! Nearby Connections OfflineFrame / WireFormat protobuf framing, and bounded
-//! atomic file storage via `nekodrop-transfer`.
+//! Quick Share (Android Nearby Share): mDNS discovery and transfers on the LAN
+//! or over Bluetooth, interoperable with Android and Google's Windows app.
 
 pub mod bt_proxy;
 pub mod engine;
+pub mod lan;
 pub mod mdns;
+pub mod nearby;
 pub mod proto;
 pub mod selftest;
+pub mod session;
+pub mod transfer;
 pub mod ukey2;
 
 pub use engine::{Config, Engine};
 
-/// Default Quick Share LAN TCP listener port.
-pub const DEFAULT_PORT: u16 = 53318;
-/// Quick Share mDNS service type.
-pub const MDNS_SERVICE_TYPE: &str = "_FC9F5ED42C8A._tcp.local.";
+/// The port this PC listens on for Quick Share.
+pub const PORT: u16 = 53318;

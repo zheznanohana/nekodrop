@@ -90,7 +90,8 @@ impl CoreRuntime {
             paths,
             settings,
             hosts: Arc::new(Mutex::new(hosts)),
-            events: broadcast::channel(128).0,
+            // Room for bursts of worker log lines: a lagging client has to resync.
+            events: broadcast::channel(4096).0,
             tasks: Tasks::default(),
             service: None,
             listener: None,
@@ -234,6 +235,10 @@ impl CoreRuntime {
             engine.submit(
                 &json!({"do":"config","values":{"btProxyPort":port,"btProxyToken":token}}),
             )?;
+            return Ok(json!({"queued":true}));
+        }
+        if method == "quickshare.nudge" && name == "quickshare" {
+            engine.submit(&json!({"do":"nudge"}))?;
             return Ok(json!({"queued":true}));
         }
         if method == "protocol.yield" {

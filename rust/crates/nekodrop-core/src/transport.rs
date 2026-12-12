@@ -3,7 +3,7 @@
 use crate::{
     airdrop_engine::{AirdropEngine, AirdropOptions},
     identity,
-    networking::LanAddress,
+    networking::{LanAddress, LanCandidate},
     plugin_host::{IncomingDecision, PluginBridgeEngine, WorkerSink},
     plugin_runtime::BridgeWorker,
     protocols::{ProtocolSpec, Readiness, ShareProtocol},
@@ -104,6 +104,33 @@ impl Launch {
             .send(json!({"event":event,"protocol":self.name,"data":data}));
     }
 
+    /// Passes the worker's log lines on to the desktop client's engine.log.
+    fn log(&self, lines: Option<mpsc::Receiver<String>>) {
+        let Some(mut lines) = lines else { return };
+        let launch = self.clone();
+        tokio::spawn(async move {
+            while let Some(line) = lines.recv().await {
+                launch.emit("protocol.log", json!({"line":line}));
+            }
+        });
+    }
+
+    /// Quick Share listens on every LAN, the others on the best one.
+    fn network(&self) -> Network {
+        if self.name == "quickshare" {
+            return (all_networks(&LanAddress::live_candidates()), 24);
+        }
+        LanAddress::pick_ipv4_with_prefix(None)
+            .map(|(ip, prefix)| (ip.to_string(), prefix))
+            .unwrap_or_default()
+    }
+
+    /// Quick Share also works over Bluetooth alone.
+    fn runs_without_lan(&self) -> bool {
+        matches!(self.name.as_str(), "airdrop" | "quickshare")
+            || self.plugin.as_ref().is_some_and(|p| p.runs_without_lan())
+    }
+
     async fn spawn(&self, mut settings: Settings, net: &Network) -> Result<Child, String> {
         let binary = self.program();
         if !binary.is_file() {
@@ -117,8 +144,7 @@ impl Launch {
                 &crate::airdrop_engine::build_launch_spec(binary, &opts),
             )
             .map_err(|e| e.to_string())?;
-            // No UI log consumer yet. Dropping the receiver keeps stderr draining.
-            drop(engine.take_logs());
+            self.log(engine.take_logs());
             return Ok(Child::Air(Box::new(engine)));
         }
         let args = if let Some(p) = &self.plugin {
@@ -137,6 +163,7 @@ impl Launch {
         };
         let mut worker =
             BridgeWorker::spawn(&binary, &args, Some(&self.app), &[]).map_err(|e| e.to_string())?;
+        self.log(worker.take_logs());
         if let Some(p) = &self.plugin {
             let ack = timeout(Duration::from_secs(5), worker.events.recv())
                 .await
@@ -216,6 +243,8 @@ struct Session {
     input: Mutex<Option<mpsc::Sender<Value>>>,
     looking: AtomicBool,
     sends: Mutex<HashSet<String>>,
+    /// Transfers the worker reported as running.
+    busy: Mutex<HashSet<String>>,
     calls: Mutex<HashMap<String, (i64, Instant)>>,
 }
 struct Adapter {
@@ -354,10 +383,20 @@ impl Adapter {
     }
 }
 
-fn network() -> Network {
-    LanAddress::pick_ipv4_with_prefix(None)
-        .map(|(ip, prefix)| (ip.to_string(), prefix))
-        .unwrap_or_default()
+/// `ip/prefix,ip/prefix` of the adapters with a gateway, in a stable order.
+fn all_networks(candidates: &[LanCandidate]) -> String {
+    let usable = |c: &&LanCandidate| {
+        let own = c.is_nekodrop_tap();
+        c.has_gateway() && (own || !c.is_overlay_vpn() && !c.is_virtual_adapter())
+    };
+    let mut nets: Vec<_> = candidates
+        .iter()
+        .filter(usable)
+        .map(|c| (c.is_nekodrop_tap(), format!("{}/{}", c.ipv4, c.prefix_len())))
+        .collect();
+    nets.sort();
+    let nets: Vec<_> = nets.into_iter().map(|n| n.1).collect();
+    nets.join(",")
 }
 
 // A lost LAN must stop LAN-only workers even if they support address updates.
@@ -392,11 +431,8 @@ async fn supervise(
         let Some(settings) = config.borrow_and_update().clone() else {
             break;
         };
-        let mut net = network();
-        if net.0.is_empty()
-            && launch.name != "airdrop"
-            && !launch.plugin.as_ref().is_some_and(|p| p.runs_without_lan())
-        {
+        let mut net = launch.network();
+        if net.0.is_empty() && !launch.runs_without_lan() {
             launch.emit("protocol.waiting", json!({"reason":"no LAN"}));
         } else {
             match launch.spawn(settings, &net).await {
@@ -423,7 +459,9 @@ async fn supervise(
                             _ = tick.tick(), if launch.name != "airdrop" => {
                                 let plugin = launch.plugin.as_deref();
                                 if let Some(p) = plugin { expire_calls(&session, p); }
-                                let next = network();
+                                let next = launch.network();
+                                // A new address must not cut a transfer short.
+                                if next != net && !session.busy.lock().unwrap().is_empty() { continue; }
                                 if !keep_worker(plugin, &net, &next) { break; }
                                 net = next;
                             }
@@ -443,6 +481,7 @@ async fn supervise(
                         p.detach_worker();
                     }
                     session.calls.lock().unwrap().clear();
+                    session.busy.lock().unwrap().clear();
                     for id in session.sends.lock().unwrap().drain() {
                         launch.emit("protocol.event",json!({"event":"send","id":id,"state":"failed","reason":"worker stopped"}));
                     }
@@ -487,6 +526,16 @@ fn forward(launch: &Launch, session: &Session, event: Value) {
     } else {
         event
     };
+    if msg["event"] == "busy" && launch.plugin.is_none() {
+        let mut busy = session.busy.lock().unwrap();
+        let id = msg["id"].as_str().unwrap_or_default();
+        if msg["on"] == true {
+            busy.insert(id.to_owned());
+        } else {
+            busy.remove(id);
+        }
+        return;
+    }
     if msg["event"] == "send" {
         let Some(id) = msg["id"].as_str() else { return };
         let mut sends = session.sends.lock().unwrap();
@@ -509,6 +558,23 @@ fn forward(launch: &Launch, session: &Session, event: Value) {
 mod tests {
     use super::*;
     use nekodrop_contracts::plugin_manifest::PluginManifest;
+
+    #[test]
+    fn quick_share_listens_on_every_real_adapter() {
+        let adapter = |name: &str, description: &str, cidr: &str, gateway: Option<&str>| {
+            let mut c = LanCandidate::from_cidr(name, description, cidr, None).unwrap();
+            c.gateway = gateway.map(|g| g.parse().unwrap());
+            c
+        };
+        let list = [
+            adapter("nekodrop", "TAP-Windows Adapter V9", "192.168.1.8/24", Some("192.168.1.1")),
+            adapter("Ethernet", "Realtek", "10.0.0.5/16", Some("10.0.0.1")),
+            adapter("Ethernet 2", "Realtek", "10.9.0.5/16", None),
+            adapter("vEthernet", "Hyper-V Virtual Ethernet", "172.20.0.1/20", Some("172.20.0.2")),
+        ];
+        assert_eq!(all_networks(&list), "10.0.0.5/16,192.168.1.8/24");
+        assert_eq!(all_networks(&[]), "");
+    }
 
     #[test]
     fn network_changes_restart_static_workers_and_update_dynamic_workers() {

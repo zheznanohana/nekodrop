@@ -66,7 +66,7 @@ impl DaemonState {
     fn dispatch(&self, method: &str, params: &Value) -> Result<Value, String> {
         match method {
             "ping" => Ok(json!({ "pong": true, "version": env!("CARGO_PKG_VERSION") })),
-            "quickshare.proxy" | "quickshare.peer" | "plugin.reply" | "protocol.start"
+            "quickshare.proxy" | "quickshare.peer" | "quickshare.nudge" | "plugin.reply" | "protocol.start"
             | "protocol.yield" | "protocol.stop" | "protocol.look" | "transfer.send"
             | "transfer.answer" | "transfer.cancel" => self.runtime.protocol(method, params),
             "runtime.status" => Ok(self.runtime.status()),

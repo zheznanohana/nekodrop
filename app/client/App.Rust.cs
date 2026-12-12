@@ -80,6 +80,7 @@ public sealed partial class App
                 return;
             }
             if (frame["data"] is not JsonObject data) return;
+            if (kind == "protocol.log") { EngineLog((string?)data["line"] ?? ""); return; }
             if (kind == "plugin.call") engine.Call(data);
             if (kind == "protocol.event") engine.Receive(data);
         }

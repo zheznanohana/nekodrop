@@ -1,74 +1,76 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! Authenticated loopback Bluetooth RFCOMM proxy client (`QuickShareBluetooth.cs`).
-//!
-//! Connects to `127.0.0.1:<bt_proxy_port>`, authenticates using `NEKODROP_QUICKSHARE_BT_TOKEN`,
-//! and requests an RFCOMM tunnel to a peer's Bluetooth MAC address.
+//! Bluetooth goes through the desktop client (`QuickShareBluetooth.cs`), which
+//! owns the WinRT RFCOMM sockets and relays them over authenticated loopback.
+use crate::session::bad;
+use std::{io, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    time::timeout,
+};
 
-use std::io;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-
-/// Opens an authenticated loopback connection to `QuickShareBluetooth.cs` and asks it
-/// to dial the given Bluetooth MAC address.
-pub async fn connect_rfcomm(port: u16, token: &str, bt_mac: &str) -> io::Result<TcpStream> {
-    if port == 0 || bt_mac.trim().is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "bt proxy port or MAC missing",
-        ));
-    }
-    if bt_mac.len() > 32
-        || !bt_mac
-            .bytes()
-            .all(|c| c.is_ascii_hexdigit() || matches!(c, b':' | b'-'))
-        || token.is_empty()
-        || !token.bytes().all(|c| c.is_ascii_hexdigit())
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid proxy credentials",
-        ));
-    }
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).await?;
-    stream
-        .write_all(format!("CONNECT {bt_mac} {token}\n").as_bytes())
-        .await?;
-    if read_header(&mut stream).await? != b"OK" {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Bluetooth proxy rejected connection",
-        ));
-    }
-    Ok(stream)
+#[derive(Clone, Debug)]
+pub struct Proxy {
+    pub port: u16,
+    pub token: String,
 }
 
-// Do not buffer beyond the newline: the first frame may already follow it.
-async fn read_header(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    while bytes.len() < 256 {
-        match stream.read_u8().await? {
-            b'\n' => return Ok(bytes),
-            b'\r' => continue,
-            byte => bytes.push(byte),
+/// Upper-case `AA:BB:CC:DD:EE:FF`, or nothing for anything else.
+pub fn mac(text: &str) -> Option<String> {
+    let parts: Vec<_> = text.split(':').collect();
+    let valid = parts.len() == 6
+        && parts
+            .iter()
+            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+        && text != "00:00:00:00:00:00";
+    valid.then(|| text.to_ascii_uppercase())
+}
+
+/// Asks the client to dial a phone.
+pub async fn dial(proxy: &Proxy, mac: &str) -> io::Result<TcpStream> {
+    let mut tcp = TcpStream::connect(("127.0.0.1", proxy.port)).await?;
+    let request = format!("CONNECT {mac} {}\n", proxy.token);
+    tcp.write_all(request.as_bytes()).await?;
+    match line(&mut tcp, Duration::from_secs(15)).await?.as_str() {
+        "OK" => Ok(tcp),
+        other => Err(io::Error::other(format!("Bluetooth dial failed: {other}"))),
+    }
+}
+
+/// Checks the line in front of a relayed connection. Returns the phone's address,
+/// empty when Windows did not tell.
+pub async fn accept(tcp: &mut TcpStream, token: &str) -> io::Result<String> {
+    let text = line(tcp, Duration::from_secs(10)).await?;
+    let header: serde_json::Value = serde_json::from_str(&text)?;
+    let given = header["token"].as_str().unwrap_or_default().as_bytes();
+    let differing = given
+        .iter()
+        .zip(token.as_bytes())
+        .fold(0, |d, (a, b)| d | (a ^ b));
+    if token.is_empty() || given.len() != token.len() || differing != 0 {
+        return Err(bad("unauthorized Bluetooth relay"));
+    }
+    let from = header["bt_mac"].as_str().unwrap_or_default();
+    Ok(mac(from).unwrap_or_default())
+}
+
+// Byte by byte: the first Quick Share frame may follow the newline at once.
+async fn line(tcp: &mut TcpStream, limit: Duration) -> io::Result<String> {
+    let read = async {
+        let mut out = Vec::new();
+        while out.len() < 256 {
+            match tcp.read_u8().await? {
+                b'\n' => {
+                    return Ok(String::from_utf8_lossy(&out).trim().to_owned());
+                }
+                byte => out.push(byte),
+            }
         }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::InvalidData,
-        "invalid proxy header",
-    ))
-}
-
-pub(crate) async fn accepts(stream: &mut TcpStream, token: &str) -> bool {
-    if token.is_empty() {
-        return false;
-    }
-    let Ok(bytes) = read_header(stream).await else {
-        return false;
+        Err(bad("Bluetooth relay header too long"))
     };
-    let Ok(header) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return false;
-    };
-    header["token"].as_str() == Some(token)
+    timeout(limit, read)
+        .await
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
 }
 
 #[cfg(test)]
@@ -76,29 +78,43 @@ mod tests {
     use super::*;
     use tokio::net::TcpListener;
 
-    #[tokio::test]
-    async fn desktop_proxy_framing_preserves_first_data_byte() {
+    async fn header(text: &'static str) -> (io::Result<String>, u8) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let (mut conn, _) = listener.accept().await.unwrap();
-            assert_eq!(
-                read_header(&mut conn).await.unwrap(),
-                b"CONNECT 00:11:22:33:44:55 abcd"
-            );
-            conn.write_all(b"OK\nx").await.unwrap();
-            assert!(accepts(&mut conn, "abcd").await);
-            assert_eq!(conn.read_u8().await.unwrap(), b'y');
-            assert!(!accepts(&mut conn, "abcd").await);
+        let to = listener.local_addr().unwrap();
+        let client = tokio::spawn(async move {
+            let mut tcp = TcpStream::connect(to).await.unwrap();
+            tcp.write_all(text.as_bytes()).await.unwrap();
+            tcp.write_u8(42).await.unwrap();
+            tcp
         });
-        let mut client = connect_rfcomm(port, "abcd", "00:11:22:33:44:55")
-            .await
-            .unwrap();
-        assert_eq!(client.read_u8().await.unwrap(), b'x');
-        client
-            .write_all(b"{\"token\":\"abcd\"}\ny{\"token\":\"wrong\"}\n")
-            .await
-            .unwrap();
-        server.await.unwrap();
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        let result = accept(&mut tcp, "secret").await;
+        let next = tcp.read_u8().await.unwrap();
+        client.await.unwrap();
+        (result, next)
+    }
+
+    #[tokio::test]
+    async fn the_header_is_checked_and_nothing_after_it_is_consumed() {
+        let good = "{\"bt_mac\":\"aa:bb:cc:dd:ee:ff\",\"token\":\"secret\"}\n";
+        let (result, next) = header(good).await;
+        assert_eq!((result.unwrap().as_str(), next), ("AA:BB:CC:DD:EE:FF", 42));
+        assert_eq!(
+            header("{\"bt_mac\":\"\",\"token\":\"secret\"}\n")
+                .await
+                .0
+                .unwrap(),
+            ""
+        );
+        assert!(header("{\"token\":\"secreT\"}\n").await.0.is_err());
+        assert!(header("{\"token\":\"\"}\n").await.0.is_err());
+        assert!(header("nonsense\n").await.0.is_err());
+    }
+
+    #[test]
+    fn only_real_addresses_are_dialled() {
+        assert!(mac("AA:BB:CC:DD:EE").is_none());
+        assert!(mac("AA:BB:CC:DD:EE:FF\n").is_none());
+        assert!(mac("00:00:00:00:00:00").is_none());
     }
 }

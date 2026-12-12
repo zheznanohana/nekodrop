@@ -1,682 +1,596 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! Async Quick Share engine: UKEY2 P-256 encrypted LAN & BT-proxy transfers,
-//! bounded file/text receive via `nekodrop-transfer`, and JSON-Lines event emission.
-
-use crate::bt_proxy;
-use crate::mdns::{PeerEntry, ShareTargetType};
-use crate::proto::{FileMetadata, IntroductionFrame, PayloadChunk, QuickShareFrame, TextMetadata};
-use crate::ukey2;
-use nekodrop_transfer::{atomic::AtomicTempFile as AtomicFile, disk, names, progress::ProgressTracker, store};
+//! Devices around, the one transfer in each direction, and the JSON events the
+//! client sees.
+use crate::{
+    bt_proxy::{self, Proxy},
+    lan::Lan,
+    mdns::{self, Advert},
+    nearby::{self, V1Frame},
+    session::{self, bad, Session, Stream, Upgrade},
+    transfer::{self, Payload, Sent, MAX_FILES},
+};
+use nekodrop_transfer::progress::{ProgressTracker, TransferCancellation};
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-use tokio::fs::File;
-use tokio::io::AsyncReadExt;
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot};
-use uuid::Uuid;
+use std::{
+    collections::HashMap,
+    io::{self, ErrorKind},
+    net::{IpAddr, SocketAddr, SocketAddrV4},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::{mpsc, oneshot, watch, Notify},
+    time::{sleep, timeout},
+};
 
-pub const MAX_FILES: usize = 64;
-pub const MAX_TOTAL_BYTES: u64 = 128 * 1024 * 1024 * 1024;
-pub const MAX_TEXT_BYTES: u64 = 64 * 1024;
-pub const LAN_CHUNK_SIZE: usize = 64 * 1024;
-const APPROVE_TIMEOUT: Duration = Duration::from_secs(60);
-const DISK_RESERVE_BYTES: u64 = 1024 * 1024 * 1024;
+const LAN_TTL: Duration = Duration::from_secs(15);
+const BLE_TTL: Duration = Duration::from_secs(20);
+const LAN_LIMIT: Duration = Duration::from_secs(25);
+const SEND_LIMIT: Duration = Duration::from_secs(50);
+const BLUETOOTH_LIMIT: Duration = Duration::from_secs(60);
+const BROWSE: Duration = Duration::from_secs(3);
+const PROGRESS: Duration = Duration::from_millis(180);
 
-#[derive(Debug, Clone)]
 pub struct Config {
     pub name: String,
     pub folder: PathBuf,
-    pub address: String,
-    pub bt_proxy_port: u16,
-    pub bt_proxy_token: String,
-    pub take_all: bool,
-    pub discoverable: bool,
+    pub endpoint_id: String,
 }
 
-impl Config {
-    pub fn new(name: impl Into<String>, folder: impl Into<PathBuf>) -> Self {
-        Self {
-            name: name.into(),
-            folder: folder.into(),
-            address: String::new(),
-            bt_proxy_port: 0,
-            bt_proxy_token: String::new(),
-            take_all: false,
-            discoverable: true,
-        }
+#[derive(Default)]
+struct Peer {
+    name: String,
+    kind: u8,
+    lan: Option<(SocketAddrV4, Instant)>,
+    bluetooth: Option<(String, Instant)>,
+}
+impl Peer {
+    fn lan(&self) -> Option<SocketAddrV4> {
+        self.lan.filter(|l| l.1.elapsed() <= LAN_TTL).map(|l| l.0)
+    }
+    fn mac(&self) -> Option<String> {
+        let found = self.bluetooth.as_ref();
+        found
+            .filter(|b| b.1.elapsed() <= BLE_TTL)
+            .map(|b| b.0.clone())
+    }
+    fn alive(&self) -> bool {
+        self.lan().is_some() || self.mac().is_some()
     }
 }
 
+struct Job {
+    id: String,
+    stop: TransferCancellation,
+    /// Present while an incoming offer is unanswered.
+    decision: Option<oneshot::Sender<bool>>,
+    accepted: bool,
+    cancelled: bool,
+}
+
+#[derive(Default)]
 struct State {
-    config: Config,
-    looking: bool,
-    peers: HashMap<String, PeerEntry>,
-    shown: HashMap<String, String>,
-    decisions: HashMap<String, oneshot::Sender<bool>>,
-    active_cancels: HashMap<String, oneshot::Sender<()>>,
+    peers: HashMap<String, Peer>,
+    receiving: Option<Job>,
+    sending: Option<Job>,
+    proxy: Option<Proxy>,
 }
 
 pub struct Engine {
-    pub endpoint_id: String,
-    listen_port: u16,
+    config: Config,
+    lan: Arc<Lan>,
     state: Mutex<State>,
+    looking: watch::Sender<bool>,
+    nudge: Notify,
     events: mpsc::UnboundedSender<Value>,
 }
 
+fn peer_key(endpoint_id: &[u8]) -> String {
+    format!("qs:{}", hex::encode(endpoint_id))
+}
+
 impl Engine {
-    pub fn new(config: Config, listen_port: u16) -> (Arc<Self>, mpsc::UnboundedReceiver<Value>) {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let endpoint_id = Uuid::new_v4().simple().to_string()[..4].to_ascii_uppercase();
-        let engine = Arc::new(Self {
-            endpoint_id,
-            listen_port,
-            state: Mutex::new(State {
-                config,
-                looking: false,
-                peers: HashMap::new(),
-                shown: HashMap::new(),
-                decisions: HashMap::new(),
-                active_cancels: HashMap::new(),
-            }),
-            events: tx,
-        });
-        (engine, rx)
+    pub fn new(config: Config, lan: Lan) -> (Arc<Self>, mpsc::UnboundedReceiver<Value>) {
+        let (events, rx) = mpsc::unbounded_channel();
+        let engine = Self {
+            config,
+            lan: Arc::new(lan),
+            state: Mutex::default(),
+            looking: watch::channel(false).0,
+            nudge: Notify::new(),
+            events,
+        };
+        (Arc::new(engine), rx)
     }
 
-    pub fn listen_port(&self) -> u16 {
-        self.listen_port
+    pub fn lan(&self) -> &Lan {
+        &self.lan
+    }
+    pub fn endpoint_id(&self) -> &str {
+        &self.config.endpoint_id
     }
 
-    fn emit(&self, event: &str, mut body: Value) {
-        if let Some(obj) = body.as_object_mut() {
-            obj.insert("event".into(), Value::String(event.into()));
-            obj.insert("protocol".into(), Value::String("quickshare".into()));
-        }
+    pub fn emit(&self, event: &str, mut body: Value) {
+        body["event"] = event.into();
+        body["protocol"] = "quickshare".into();
         let _ = self.events.send(body);
     }
 
-    pub fn configure(&self, cfg: Config) {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.config = cfg;
+    pub fn set_proxy(&self, port: u16, token: &str) {
+        self.state.lock().unwrap().proxy = Some(Proxy {
+            port,
+            token: token.into(),
+        });
+    }
+
+    // ---- devices ----
+
+    fn show(&self, key: &str, peer: &Peer) {
+        if !*self.looking.borrow() {
+            return;
+        }
+        let model = match peer.kind {
+            mdns::TABLET => "Quick Share Tablet",
+            _ => "Quick Share",
+        };
+        let mut body = json!({"id":key,"name":peer.name,"model":model});
+        if let Some((address, _)) = peer.lan {
+            body["address"] = address.ip().to_string().into();
+        }
+        self.emit("peer", body);
+    }
+
+    pub fn found_bluetooth(&self, endpoint_id: &str, name: &str, kind: u8, mac: &str) {
+        let name = mdns::peer_name(name);
+        let (Ok(id), Some(mac)) = (hex::decode(endpoint_id), bt_proxy::mac(mac)) else {
+            return;
+        };
+        if id.len() != 4 || id == self.config.endpoint_id.as_bytes() || name.is_empty() {
+            return;
+        }
+        let key = peer_key(&id);
+        let mut state = self.state.lock().unwrap();
+        let peer = state.peers.entry(key.clone()).or_default();
+        (peer.name, peer.kind) = (name, kind);
+        peer.bluetooth = Some((mac, Instant::now()));
+        self.show(&key, peer);
+    }
+
+    pub fn found_lan(&self, device: mdns::Device) {
+        let name = mdns::peer_name(&device.name);
+        let own = device.endpoint_id == self.config.endpoint_id.as_bytes();
+        if own || name.is_empty() || device.port == 0 || !self.lan.permitted(device.address) {
+            return;
+        }
+        let key = peer_key(&device.endpoint_id);
+        let address = SocketAddrV4::new(device.address, device.port);
+        let mut state = self.state.lock().unwrap();
+        let peer = state.peers.entry(key.clone()).or_default();
+        (peer.name, peer.kind) = (name, device.kind);
+        peer.lan = Some((address, Instant::now()));
+        self.show(&key, peer);
+    }
+
+    fn sweep(&self) {
+        self.state.lock().unwrap().peers.retain(|key, peer| {
+            let alive = peer.alive();
+            if !alive {
+                self.emit("peer_gone", json!({"id":key}));
+            }
+            alive
+        });
     }
 
     pub fn look(&self, on: bool) {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.looking = on;
-        self.publish_peers_locked(&mut st);
+        if self.looking.send_replace(on) || !on {
+            return;
+        }
+        self.nudge();
+        self.sweep();
+        for (key, peer) in &self.state.lock().unwrap().peers {
+            self.show(key, peer);
+        }
     }
 
+    /// Announces at once: a phone nearby has started looking.
+    pub fn nudge(&self) {
+        self.nudge.notify_one();
+    }
+
+    pub async fn discover(self: Arc<Self>) {
+        let mut looking = self.looking.subscribe();
+        loop {
+            if looking.wait_for(|on| *on).await.is_err() {
+                return;
+            }
+            let nets = self.lan.advertised();
+            if nets.is_empty() {
+                sleep(BROWSE).await;
+            }
+            let searches = nets
+                .into_iter()
+                .map(|net| tokio::task::spawn_blocking(move || mdns::browse(net.address, BROWSE)));
+            for search in searches.collect::<Vec<_>>() {
+                match search.await {
+                    Ok(Ok(devices)) => devices.into_iter().for_each(|d| self.found_lan(d)),
+                    Ok(Err(e)) => eprintln!("Quick Share search: {e}"),
+                    Err(_) => {}
+                }
+            }
+            self.sweep();
+            sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    /// Keeps the PC visible: a burst when it starts and when someone looks, then
+    /// regularly.
+    pub async fn announce(self: Arc<Self>, port: u16, on: Vec<std::net::Ipv4Addr>) {
+        let mut adverts = Vec::new();
+        for address in on {
+            let (id, name) = (&self.config.endpoint_id, &self.config.name);
+            match Advert::new(address, port, id, name) {
+                Ok(advert) => adverts.push(advert),
+                Err(e) => eprintln!("Quick Share announce {address}: {e}"),
+            }
+        }
+        if adverts.is_empty() {
+            return;
+        }
+        let mut burst = 0;
+        loop {
+            for advert in &adverts {
+                if let Err(e) = advert.announce() {
+                    eprintln!("Quick Share announce: {e}");
+                }
+            }
+            let wait = match burst {
+                0 => 1500,
+                1 => 3000,
+                _ if *self.looking.borrow() => 3000,
+                _ => 30_000,
+            };
+            burst += 1;
+            if timeout(Duration::from_millis(wait), self.nudge.notified())
+                .await
+                .is_ok()
+            {
+                burst = 0;
+            }
+        }
+    }
+
+    // ---- answers ----
+
     pub fn answer(&self, id: &str, accept: bool) {
-        let key = id.strip_prefix("qr:").unwrap_or(id);
-        let tx = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.decisions.remove(key)
-        };
-        if let Some(tx) = tx {
-            let _ = tx.send(accept);
+        let mut state = self.state.lock().unwrap();
+        let job = state.receiving.as_mut().filter(|j| j.id == id);
+        if let Some((job, decision)) = job.and_then(|j| j.decision.take().map(|d| (j, d))) {
+            job.accepted = accept;
+            let _ = decision.send(accept);
         }
     }
 
     pub fn cancel(&self, id: &str) {
-        let tx = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.active_cancels.remove(id)
-        };
-        if let Some(tx) = tx {
-            let _ = tx.send(());
+        let mut state = self.state.lock().unwrap();
+        let State {
+            receiving, sending, ..
+        } = &mut *state;
+        for job in [receiving, sending].into_iter().flatten() {
+            if job.id == id {
+                job.cancelled = true;
+                match job.decision.take() {
+                    // An open offer is declined, so the phone learns about it.
+                    Some(decision) => drop(decision.send(false)),
+                    None => job.stop.cancel(),
+                }
+            }
         }
     }
 
-    /// Injects a BLE-discovered peer reported by `QuickShareBluetooth.cs`.
-    pub fn on_ble_peer(&self, endpoint_id: &str, name: &str, bt_mac: &str, device_type: u8) {
-        if endpoint_id.is_empty() || bt_mac.is_empty() {
+    // ---- receiving ----
+
+    pub async fn serve_lan(self: Arc<Self>, listener: TcpListener) {
+        loop {
+            match listener.accept().await {
+                Ok((tcp, from)) => {
+                    tokio::spawn(self.clone().lan_connection(tcp, from));
+                }
+                Err(e) => {
+                    eprintln!("Quick Share listener: {e}");
+                    sleep(Duration::from_millis(200)).await;
+                }
+            }
+        }
+    }
+
+    async fn lan_connection(self: Arc<Self>, tcp: TcpStream, from: SocketAddr) {
+        let IpAddr::V4(ip) = from.ip() else { return };
+        let mut stream = Stream::lan(tcp);
+        let first = match first_frame(&mut stream, Duration::from_secs(10)).await {
+            Ok(first) => first,
+            // Windows checks that the port answers before it lists the PC.
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof => return,
+            Err(e) => return eprintln!("Quick Share LAN ({from}): {e}"),
+        };
+        if let Some(upgrade) = first.bandwidth_upgrade {
+            let intro = upgrade.introduction.unwrap_or_default();
+            let introduced = upgrade.event == Some(nearby::CLIENT_INTRODUCTION);
+            if !introduced || !self.lan.deliver(stream, intro) {
+                eprintln!("Quick Share LAN ({from}): no transfer is waiting for this connection");
+            }
             return;
         }
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let key = format!("qs:{endpoint_id}");
-        let entry = st
-            .peers
-            .entry(key)
-            .or_insert_with(|| PeerEntry::new(endpoint_id));
-        entry.update_identity(name, ShareTargetType::from_u8(device_type));
-        entry.bt_mac = bt_mac.to_string();
-        entry.bt_seen = Some(Instant::now());
-        self.publish_peers_locked(&mut st);
+        if !self.lan.permitted(ip) {
+            return eprintln!("Quick Share LAN ({from}): not on this PC's network");
+        }
+        let known = |p: &Peer| p.lan.is_some_and(|l| *l.0.ip() == ip);
+        self.incoming(stream, first, LAN_LIMIT, false, known).await;
     }
 
-    pub fn register_lan_peer(
-        &self,
-        endpoint_id: &str,
-        name: &str,
-        kind: ShareTargetType,
-        host: &str,
-        port: u16,
-    ) -> String {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let key = format!("qs:{endpoint_id}");
-        let entry = st
-            .peers
-            .entry(key.clone())
-            .or_insert_with(|| PeerEntry::new(endpoint_id));
-        entry.update_identity(name, kind);
-        entry.lan_address = host.to_string();
-        entry.lan_port = port;
-        entry.lan_seen = Some(Instant::now());
-        self.publish_peers_locked(&mut st);
-        key
-    }
-
-    fn publish_peers_locked(&self, st: &mut State) {
-        let now = Instant::now();
-        st.peers.retain(|_, p| p.is_alive(now));
-        let mut visible: HashMap<String, PeerEntry> = HashMap::new();
-        if st.looking {
-            for (k, p) in &st.peers {
-                visible.insert(k.clone(), p.clone());
-            }
-        }
-        for (key, p) in &visible {
-            if st.shown.get(key).map(String::as_str) != Some(p.device_name.as_str()) {
-                self.emit(
-                    "peer",
-                    json!({
-                        "id": key,
-                        "name": p.device_name,
-                        "model": p.device_type.model_label(),
-                    }),
-                );
-            }
-        }
-        let gone: Vec<String> = st
-            .shown
-            .keys()
-            .filter(|k| !visible.contains_key(*k))
-            .cloned()
-            .collect();
-        for key in gone {
-            self.emit("peer_gone", json!({ "id": key }));
-        }
-        st.shown = visible
-            .into_iter()
-            .map(|(k, p)| (k, p.device_name))
-            .collect();
-    }
-
-    pub async fn serve(self: Arc<Self>, listener: TcpListener) {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
-            };
-            let me = self.clone();
-            tokio::spawn(async move {
-                me.handle_incoming(stream).await;
-            });
-        }
-    }
-
-    /// Accept the authenticated loopback handoff from QuickShareBluetooth.
     pub async fn serve_bluetooth(self: Arc<Self>, listener: TcpListener) {
-        while let Ok((mut stream, _)) = listener.accept().await {
+        while let Ok((tcp, _)) = listener.accept().await {
             let engine = self.clone();
             tokio::spawn(async move {
-                let token = engine.state.lock().unwrap_or_else(|e| e.into_inner()).config.bt_proxy_token.clone();
-                if let Ok(true) = tokio::time::timeout(
-                    std::time::Duration::from_secs(5),
-                    bt_proxy::accepts(&mut stream, &token),
-                ).await {
-                    engine.handle_incoming(stream).await;
+                if let Err(e) = engine.bluetooth_connection(tcp).await {
+                    eprintln!("Quick Share Bluetooth: {e}");
                 }
             });
         }
     }
 
-    async fn handle_incoming(self: Arc<Self>, mut stream: TcpStream) {
-        let session_id = Uuid::new_v4().simple().to_string();
-        let req_id = format!("qr:{session_id}");
-
-        let Ok(mut chan) = ukey2::server_handshake(&mut stream).await else {
-            return;
-        };
-
-        let Ok(intro_raw) = chan.read_frame(&mut stream).await else {
-            return;
-        };
-        let intro = match QuickShareFrame::decode(&intro_raw) {
-            Ok(QuickShareFrame::Introduction(i)) => i,
-            _ => return,
-        };
-        if intro.files.len() + intro.texts.len() == 0 || intro.files.len() > MAX_FILES {
-            return;
-        }
-        let total_size: u64 = intro
-            .files
-            .iter()
-            .map(|f| f.size)
-            .chain(intro.texts.iter().map(|t| t.size))
-            .fold(0u64, |acc, s| acc.saturating_add(s));
-        if total_size > MAX_TOTAL_BYTES {
-            return;
-        }
-
-        let (dest_folder, take_all) = {
-            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            (st.config.folder.clone(), st.config.take_all)
-        };
-
-        let accepted = if take_all {
-            true
-        } else {
-            let (tx, rx) = oneshot::channel();
-            {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.decisions.insert(session_id.clone(), tx);
-            }
-            let file_list: Vec<Value> = intro
-                .files
-                .iter()
-                .map(|f| json!({ "name": names::safe_name(&f.name, "file"), "size": f.size, "type": f.mime_type }))
-                .chain(intro.texts.iter().map(|t| {
-                    let fname = if t.is_url { "Quick Share link.txt" } else { "Quick Share text.txt" };
-                    json!({ "name": fname, "size": t.size, "type": "text/plain" })
-                }))
-                .collect();
-            self.emit(
-                "asked",
-                json!({
-                    "id": req_id,
-                    "sender": "Quick Share",
-                    "model": "Quick Share",
-                    "pin": chan.auth_pin,
-                    "waits": true,
-                    "total": total_size,
-                    "files": file_list,
-                }),
-            );
-            let res = tokio::time::timeout(APPROVE_TIMEOUT, rx)
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .unwrap_or(false);
-            self.state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .decisions
-                .remove(&session_id);
-            res
-        };
-
-        let resp = QuickShareFrame::ConnectionResponse { accepted }.encode();
-        if chan.write_frame(&mut stream, &resp).await.is_err() {
-            return;
-        }
-        if !accepted {
-            self.emit("lost", json!({ "id": req_id, "reason": "cancelled" }));
-            return;
-        }
-
-        if let Err(e) = std::fs::create_dir_all(&dest_folder) {
-            self.emit("lost", json!({ "id": req_id, "reason": e.to_string() }));
-            return;
-        }
-        if !disk::has_free_space(&dest_folder, total_size, DISK_RESERVE_BYTES).unwrap_or(true) {
-            self.emit("lost", json!({ "id": req_id, "reason": "not enough free disk space" }));
-            return;
-        }
-
-        let (cancel_tx, mut cancel_rx) = oneshot::channel();
-        {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.active_cancels.insert(req_id.clone(), cancel_tx);
-        }
-
-        let mut meta_by_id: HashMap<i64, (String, u64)> = HashMap::new();
-        for f in &intro.files {
-            meta_by_id.insert(f.payload_id, (names::safe_name(&f.name, "file"), f.size));
-        }
-        for t in &intro.texts {
-            let fname = if t.is_url {
-                "Quick Share link.txt".to_string()
-            } else {
-                "Quick Share text.txt".to_string()
-            };
-            meta_by_id.insert(t.payload_id, (fname, t.size.min(MAX_TEXT_BYTES)));
-        }
-
-        let mut open_files: HashMap<i64, (String, AtomicFile)> = HashMap::new();
-        let mut stored_names: Vec<String> = Vec::new();
-        let mut remaining = meta_by_id.len();
-        let mut done_bytes = 0u64;
-        let mut tracker = ProgressTracker::new(total_size);
-        let mut failed_reason: Option<String> = None;
-
-        while remaining > 0 {
-            let raw = tokio::select! {
-                _ = &mut cancel_rx => {
-                    failed_reason = Some("cancelled".into());
-                    break;
-                }
-                r = chan.read_frame(&mut stream) => r,
-            };
-            let bytes = match raw {
-                Ok(b) => b,
-                Err(e) => {
-                    failed_reason = Some(e.to_string());
-                    break;
-                }
-            };
-            let chunk = match PayloadChunk::decode(&bytes) {
-                Ok(c) => c,
-                Err(e) => {
-                    failed_reason = Some(e.to_string());
-                    break;
-                }
-            };
-            let Some((target_name, expected_size)) = meta_by_id.get(&chunk.payload_id).cloned() else {
-                failed_reason = Some("unexpected payload id".into());
-                break;
-            };
-            if let std::collections::hash_map::Entry::Vacant(e) = open_files.entry(chunk.payload_id) {
-                match AtomicFile::new(&dest_folder, expected_size.max(1), false) {
-                    Ok(af) => {
-                        e.insert((target_name.clone(), af));
-                    }
-                    Err(e) => {
-                        failed_reason = Some(e.to_string());
-                        break;
-                    }
-                }
-            }
-            if !chunk.body.is_empty() {
-                if let Some((_, af)) = open_files.get_mut(&chunk.payload_id) {
-                    if let Err(e) = af.write_all(&chunk.body) {
-                        failed_reason = Some(e.to_string());
-                        break;
-                    }
-                }
-                done_bytes = done_bytes.saturating_add(chunk.body.len() as u64);
-                if let Some(snap) = tracker.update(done_bytes) {
-                    self.emit(
-                        "incoming",
-                        json!({ "id": req_id, "done": snap.done, "total": snap.total }),
-                    );
-                }
-            }
-            if chunk.is_last {
-                if let Some((name, af)) = open_files.remove(&chunk.payload_id) {
-                    match af.commit(&name) {
-                        Ok(final_path) => {
-                            store::mark_as_downloaded(&final_path);
-                            if let Some(n) = final_path.file_name().and_then(|s| s.to_str()) {
-                                stored_names.push(n.to_string());
-                            }
-                        }
-                        Err(e) => {
-                            failed_reason = Some(e.to_string());
-                            break;
-                        }
-                    }
-                }
-                remaining = remaining.saturating_sub(1);
-            }
-        }
-
-        self.state
+    async fn bluetooth_connection(self: Arc<Self>, mut tcp: TcpStream) -> io::Result<()> {
+        let token = self
+            .state
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .active_cancels
-            .remove(&req_id);
-
-        if let Some(reason) = failed_reason {
-            self.emit("lost", json!({ "id": req_id, "reason": reason }));
-        } else {
-            self.emit(
-                "stored",
-                json!({
-                    "id": req_id,
-                    "folder": dest_folder.to_string_lossy(),
-                    "names": stored_names,
-                }),
-            );
-        }
+            .unwrap()
+            .proxy
+            .as_ref()
+            .map(|p| p.token.clone());
+        let mac = bt_proxy::accept(&mut tcp, &token.unwrap_or_default()).await?;
+        let mut stream = Stream::bluetooth(tcp);
+        let first = first_frame(&mut stream, BLUETOOTH_LIMIT).await?;
+        let known = |p: &Peer| {
+            let seen = p.bluetooth.as_ref();
+            !mac.is_empty() && seen.is_some_and(|b| b.0 == mac)
+        };
+        self.incoming(stream, first, BLUETOOTH_LIMIT, true, known)
+            .await;
+        Ok(())
     }
 
-    pub fn send_files(
-        self: &Arc<Self>,
-        job_id: &str,
-        peer_key: &str,
-        paths: &[String],
-    ) -> tokio::task::JoinHandle<()> {
-        let me = self.clone();
-        let job_id = job_id.to_string();
-        let peer_key = peer_key.to_string();
-        let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
-        tokio::spawn(async move {
-            me.run_send(job_id, peer_key, paths, Vec::new()).await;
-        })
-    }
-
-    pub fn send_urls(
-        self: &Arc<Self>,
-        job_id: &str,
-        peer_key: &str,
-        urls: &[String],
-    ) -> tokio::task::JoinHandle<()> {
-        let me = self.clone();
-        let job_id = job_id.to_string();
-        let peer_key = peer_key.to_string();
-        let urls = urls.to_vec();
-        tokio::spawn(async move {
-            me.run_send(job_id, peer_key, Vec::new(), urls).await;
-        })
-    }
-
-    async fn run_send(
-        self: Arc<Self>,
-        job_id: String,
-        peer_key: String,
-        paths: Vec<PathBuf>,
-        urls: Vec<String>,
+    async fn incoming(
+        &self,
+        stream: Stream,
+        first: V1Frame,
+        limit: Duration,
+        bluetooth: bool,
+        known: impl Fn(&Peer) -> bool,
     ) {
-        let (peer, bt_port, bt_token) = {
-            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(request) = first.connection_request else {
+            return eprintln!("Quick Share: the first frame is not a ConnectionRequest");
+        };
+        let endpoint_id = request.endpoint_id.clone().unwrap_or_default();
+        let info = request.endpoint_info.as_deref().unwrap_or_default();
+        let own_name = mdns::parse_endpoint_info(info).map(|(_, name)| mdns::peer_name(&name));
+        let (tx, decision) = oneshot::channel();
+        let id = format!("qr:{}", uuid::Uuid::new_v4().simple());
+        let stop = TransferCancellation::new();
+        let (peer, sender) = {
+            let mut state = self.state.lock().unwrap();
+            if state.receiving.is_some() {
+                return eprintln!("Quick Share: busy with another incoming transfer");
+            }
+            state.receiving = Some(Job {
+                id: id.clone(),
+                stop: stop.clone(),
+                decision: Some(tx),
+                accepted: false,
+                cancelled: false,
+            });
+            let key = peer_key(endpoint_id.as_bytes());
+            let seen = state.peers.get_key_value(&key);
+            let seen = seen.or_else(|| state.peers.iter().find(|(_, p)| known(p)));
             (
-                st.peers.get(&peer_key).cloned(),
-                st.config.bt_proxy_port,
-                st.config.bt_proxy_token.clone(),
+                seen.map(|(key, _)| key.clone()),
+                seen.map(|(_, p)| p.name.clone()).or(own_name),
             )
         };
-        let Some(peer) = peer else {
-            self.emit("send", json!({ "id": job_id, "state": "failed", "reason": "peer not found" }));
-            return;
-        };
-        if (paths.is_empty() && urls.is_empty()) || paths.len() > MAX_FILES {
-            self.emit("send", json!({ "id": job_id, "state": "failed", "reason": "invalid payload list" }));
-            return;
-        }
+        let sender = sender.filter(|s| !s.is_empty());
+        let sender = sender.unwrap_or_else(|| "Quick Share".into());
+        self.emit("busy", json!({"id":id,"on":true}));
 
-        let now = Instant::now();
-        let mut stream = if peer.has_fresh_lan(now) {
-            match TcpStream::connect(format!("{}:{}", peer.lan_address, peer.lan_port)).await {
-                Ok(s) => s,
-                Err(e) => {
-                    self.emit("send", json!({ "id": job_id, "state": "failed", "reason": e.to_string() }));
-                    return;
-                }
+        let total = Mutex::new(None::<ProgressTracker>);
+        let started = Instant::now();
+        let work = async {
+            let mut stream = stream;
+            let (keys, pin) = session::accept(&mut stream, limit).await?;
+            let upgrade = bluetooth
+                .then(|| Upgrade::new(&self.config.endpoint_id, &endpoint_id, self.lan.clone()));
+            let mut session = Session::new(stream, keys, limit, upgrade);
+            if request.mediums.contains(&nearby::WIFI_LAN) {
+                session.offer_lan().await?;
             }
-        } else if peer.has_fresh_bt(now) && bt_port > 0 {
-            match bt_proxy::connect_rfcomm(bt_port, &bt_token, &peer.bt_mac).await {
-                Ok(s) => s,
-                Err(e) => {
-                    self.emit("send", json!({ "id": job_id, "state": "failed", "reason": e.to_string() }));
-                    return;
-                }
-            }
-        } else {
-            self.emit("send", json!({ "id": job_id, "state": "failed", "reason": "peer unreachable" }));
-            return;
-        };
-
-        let mut chan = match ukey2::client_handshake(&mut stream).await {
-            Ok(c) => c,
-            Err(e) => {
-                self.emit("send", json!({ "id": job_id, "state": "failed", "reason": e.to_string() }));
-                return;
-            }
-        };
-
-        let mut files_meta = Vec::new();
-        let mut texts_meta = Vec::new();
-        let mut next_pid: i64 = 1;
-        let mut total_size: u64 = 0;
-
-        for p in &paths {
-            let Ok(meta) = std::fs::metadata(p) else {
-                self.emit("send", json!({ "id": job_id, "state": "failed", "reason": "file unreadable" }));
-                return;
+            let asked = |offer: &transfer::Offer| {
+                *total.lock().unwrap() =
+                    Some(ProgressTracker::with_interval(offer.total, PROGRESS));
+                self.emit(
+                    "asked",
+                    json!({"id":id,"sender":sender,"model":"Quick Share","waits":true,"pin":pin,
+                        "files":offer.names,"total":offer.total,"peer":peer}),
+                );
             };
-            let name = p
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("file")
-                .to_string();
-            files_meta.push(FileMetadata {
-                name,
-                size: meta.len(),
-                payload_id: next_pid,
-                mime_type: "application/octet-stream".into(),
-            });
-            total_size = total_size.saturating_add(meta.len());
-            next_pid += 1;
-        }
-        for u in &urls {
-            texts_meta.push(TextMetadata {
-                title: u.clone(),
-                is_url: true,
-                size: u.len() as u64,
-                payload_id: next_pid,
-            });
-            total_size = total_size.saturating_add(u.len() as u64);
-            next_pid += 1;
-        }
-
-        let intro = QuickShareFrame::Introduction(IntroductionFrame {
-            files: files_meta.clone(),
-            texts: texts_meta.clone(),
-        })
-        .encode();
-        self.emit(
-            "send",
-            json!({ "id": job_id, "state": "sending", "done": 0, "total": total_size, "pin": chan.auth_pin }),
-        );
-        if chan.write_frame(&mut stream, &intro).await.is_err() {
-            self.emit("send", json!({ "id": job_id, "state": "failed", "reason": "intro write failed" }));
-            return;
-        }
-        let Ok(resp_raw) = chan.read_frame(&mut stream).await else {
-            self.emit("send", json!({ "id": job_id, "state": "failed", "reason": "response read failed" }));
-            return;
-        };
-        match QuickShareFrame::decode(&resp_raw) {
-            Ok(QuickShareFrame::ConnectionResponse { accepted: true }) => {}
-            Ok(QuickShareFrame::ConnectionResponse { accepted: false }) => {
-                self.emit("send", json!({ "id": job_id, "state": "declined" }));
-                return;
-            }
-            _ => {
-                self.emit("send", json!({ "id": job_id, "state": "failed", "reason": "invalid response" }));
-                return;
-            }
-        }
-
-        let mut done = 0u64;
-        let mut tracker = ProgressTracker::new(total_size);
-        let mut buf = vec![0u8; LAN_CHUNK_SIZE];
-
-        for (path, meta) in paths.iter().zip(files_meta.iter()) {
-            let Ok(mut f) = File::open(path).await else {
-                self.emit("send", json!({ "id": job_id, "state": "failed", "reason": "cannot open file" }));
-                return;
+            let progress = |done| {
+                let mut total = total.lock().unwrap();
+                if let Some(now) = total.as_mut().and_then(|t| t.update(done)) {
+                    let body = json!({"id":id,"done":now.done,"total":now.total,"peer":peer});
+                    self.emit("incoming", body);
+                }
             };
-            let mut offset = 0u64;
-            loop {
-                match f.read(&mut buf).await {
-                    Ok(0) => {
-                        let last = PayloadChunk {
-                            payload_id: meta.payload_id,
-                            is_file: true,
-                            total_size: meta.size,
-                            offset,
-                            is_last: true,
-                            body: Vec::new(),
-                        }
-                        .encode();
-                        if chan.write_frame(&mut stream, &last).await.is_err() {
-                            self.emit("send", json!({ "id": job_id, "state": "failed", "reason": "eof chunk failed" }));
-                            return;
-                        }
-                        break;
-                    }
-                    Ok(n) => {
-                        let is_last = offset + (n as u64) >= meta.size;
-                        let chunk = PayloadChunk {
-                            payload_id: meta.payload_id,
-                            is_file: true,
-                            total_size: meta.size,
-                            offset,
-                            is_last,
-                            body: buf[..n].to_vec(),
-                        }
-                        .encode();
-                        if chan.write_frame(&mut stream, &chunk).await.is_err() {
-                            self.emit("send", json!({ "id": job_id, "state": "failed", "reason": "chunk write failed" }));
-                            return;
-                        }
-                        offset += n as u64;
-                        done = done.saturating_add(n as u64);
-                        if let Some(snap) = tracker.update(done) {
-                            self.emit("send", json!({ "id": job_id, "state": "sending", "done": snap.done, "total": snap.total }));
-                        }
-                        if is_last {
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        self.emit("send", json!({ "id": job_id, "state": "failed", "reason": e.to_string() }));
-                        return;
-                    }
+            let folder = &self.config.folder;
+            let stored = transfer::receive(&mut session, folder, decision, asked, progress).await?;
+            let medium = session.medium();
+            session.finish();
+            io::Result::Ok((stored, medium))
+        };
+        let result = tokio::select! {
+            result = work => result,
+            _ = stop.cancelled() => Err(ErrorKind::ConnectionAborted.into()),
+        };
+
+        let job = self.state.lock().unwrap().receiving.take();
+        let (accepted, cancelled) = job.map_or((false, false), |j| (j.accepted, j.cancelled));
+        let offered = total.lock().unwrap().is_some();
+        match result {
+            Ok((Some(files), medium)) => {
+                eprintln!(
+                    "Quick Share received {} file(s) over {medium} in {:.1} s",
+                    files.len(),
+                    started.elapsed().as_secs_f32()
+                );
+                let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned());
+                let names: Vec<_> = files.iter().filter_map(name).collect();
+                let folder = self.config.folder.to_string_lossy();
+                self.emit("stored", json!({"id":id,"folder":folder,"names":names}));
+            }
+            other => {
+                if let (Err(e), false) = (&other, cancelled) {
+                    eprintln!("Quick Share receive: {e}");
+                }
+                if offered {
+                    let by_user = cancelled || other.is_ok() && !accepted;
+                    let reason = if by_user { "cancelled" } else { "Quick Share" };
+                    self.emit("lost", json!({"id":id,"reason":reason}));
                 }
             }
         }
+        self.emit("busy", json!({"id":id,"on":false}));
+    }
 
-        for (url, meta) in urls.iter().zip(texts_meta.iter()) {
-            let chunk = PayloadChunk {
-                payload_id: meta.payload_id,
-                is_file: false,
-                total_size: meta.size,
-                offset: 0,
-                is_last: true,
-                body: url.as_bytes().to_vec(),
-            }
-            .encode();
-            if chan.write_frame(&mut stream, &chunk).await.is_err() {
-                self.emit("send", json!({ "id": job_id, "state": "failed", "reason": "text write failed" }));
-                return;
+    // ---- sending ----
+
+    pub fn send(self: &Arc<Self>, id: &str, peer: &str, payload: Payload) {
+        let mut state = self.state.lock().unwrap();
+        let count = match &payload {
+            Payload::Files(files) => files.len(),
+            Payload::Urls(urls) => urls.len(),
+        };
+        let target = state
+            .peers
+            .get(peer)
+            .filter(|p| p.alive() && state.sending.is_none() && (1..=MAX_FILES).contains(&count));
+        let Some((lan, mac)) = target.map(|p| (p.lan(), p.mac())) else {
+            let body = json!({"id":id,"state":"failed","reason":"Quick Share"});
+            return self.emit("send", body);
+        };
+        let stop = TransferCancellation::new();
+        state.sending = Some(Job {
+            id: id.into(),
+            stop: stop.clone(),
+            decision: None,
+            accepted: true,
+            cancelled: false,
+        });
+        let bluetooth = state.proxy.clone().zip(mac);
+        drop(state);
+        let (engine, id, peer) = (self.clone(), id.to_owned(), peer.to_owned());
+        tokio::spawn(async move {
+            engine.emit("busy", json!({"id":id,"on":true}));
+            let result = tokio::select! {
+                result = engine.outgoing(&id, &peer, lan, bluetooth, &payload) => result,
+                _ = stop.cancelled() => Ok(Sent::Cancelled),
+            };
+            engine.state.lock().unwrap().sending = None;
+            let (state, reason) = match result {
+                Ok(Sent::Delivered) => ("sent", ""),
+                Ok(Sent::Declined) => ("declined", ""),
+                Ok(Sent::Cancelled) => ("cancelled", ""),
+                Err(e) => {
+                    eprintln!("Quick Share send: {e}");
+                    ("failed", "Quick Share")
+                }
+            };
+            engine.emit("send", json!({"id":id,"state":state,"reason":reason}));
+            engine.emit("busy", json!({"id":id,"on":false}));
+        });
+    }
+
+    async fn outgoing(
+        &self,
+        id: &str,
+        peer: &str,
+        lan: Option<SocketAddrV4>,
+        bluetooth: Option<(Proxy, String)>,
+        payload: &Payload,
+    ) -> io::Result<Sent> {
+        if let Some(address) = lan {
+            let opened = async {
+                let mut stream = self.lan.connect(address, Duration::from_secs(10)).await?;
+                let mediums = vec![nearby::WIFI_LAN];
+                let (keys, pin) = self.introduce(&mut stream, mediums, SEND_LIMIT).await?;
+                io::Result::Ok((Session::new(stream, keys, SEND_LIMIT, None), pin))
+            };
+            match opened.await {
+                Ok((session, pin)) => return self.transmit(id, session, &pin, payload).await,
+                Err(e) if bluetooth.is_none() => return Err(e),
+                Err(e) => eprintln!("Quick Share LAN: {e}; trying Bluetooth"),
             }
         }
+        let (proxy, mac) = bluetooth.ok_or_else(|| bad("the device is out of reach"))?;
+        let mut stream = Stream::bluetooth(bt_proxy::dial(&proxy, &mac).await?);
+        // With the LAN in the list the phone offers to continue there.
+        let files = matches!(payload, Payload::Files(_));
+        let mut mediums = vec![nearby::BLUETOOTH];
+        if files && !self.lan.nets().is_empty() {
+            mediums.insert(0, nearby::WIFI_LAN);
+        }
+        let (keys, pin) = self
+            .introduce(&mut stream, mediums, BLUETOOTH_LIMIT)
+            .await?;
+        let other = hex::decode(&peer[3..]).unwrap_or_default();
+        let other = String::from_utf8_lossy(&other);
+        let upgrade = Upgrade::new(&self.config.endpoint_id, &other, self.lan.clone());
+        let session = Session::new(stream, keys, BLUETOOTH_LIMIT, Some(upgrade));
+        self.transmit(id, session, &pin, payload).await
+    }
 
-        self.emit("send", json!({ "id": job_id, "state": "sent" }));
+    async fn introduce(
+        &self,
+        stream: &mut Stream,
+        mediums: Vec<i32>,
+        limit: Duration,
+    ) -> io::Result<(crate::ukey2::SecureChannel, String)> {
+        let info = mdns::endpoint_info(&self.config.name, mdns::LAPTOP);
+        session::connect(stream, &self.config.endpoint_id, &info, mediums, limit).await
+    }
+
+    async fn transmit(
+        &self,
+        id: &str,
+        mut session: Session,
+        pin: &str,
+        payload: &Payload,
+    ) -> io::Result<Sent> {
+        self.emit("pin", json!({"id":id,"pin":pin}));
+        let mut shown = None::<ProgressTracker>;
+        let progress = |done, total| {
+            let tracker =
+                shown.get_or_insert_with(|| ProgressTracker::with_interval(total, PROGRESS));
+            let due = tracker.update(done);
+            if let Some(now) = due.or_else(|| (done == total).then(|| tracker.snapshot())) {
+                let body = json!({"id":id,"state":"sending","done":now.done,"total":now.total});
+                self.emit("send", body);
+            }
+        };
+        let sent = transfer::send(&mut session, payload, progress).await?;
+        eprintln!("Quick Share send over {}: {sent:?}", session.medium());
+        session.finish();
+        Ok(sent)
     }
 }
 
-pub fn default_save_folder() -> PathBuf {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(".").to_path_buf())
-        .join("Downloads")
-        .join("nekodrop")
+async fn first_frame(stream: &mut Stream, limit: Duration) -> io::Result<V1Frame> {
+    let raw = stream.frame(limit).await?;
+    nearby::parse(&raw).ok_or_else(|| bad("not a Nearby frame"))
 }

@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::process::{Child, ChildStderr, ChildStdin, Command};
 use tokio::sync::{broadcast, mpsc};
 
 /// Async JSON-Lines external worker runner matching `BridgeWorker.cs`.
@@ -20,6 +20,7 @@ pub struct BridgeWorker {
     child: Child,
     stdin: ChildStdin,
     pub events: mpsc::Receiver<Value>,
+    logs: Option<mpsc::Receiver<String>>,
 }
 
 impl BridgeWorker {
@@ -33,7 +34,7 @@ impl BridgeWorker {
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
@@ -56,6 +57,11 @@ impl BridgeWorker {
             .take()
             .ok_or_else(|| io::Error::other("child stdout unavailable"))?;
 
+        let (log_tx, logs) = mpsc::channel(256);
+        if let Some(stderr) = child.stderr.take() {
+            tokio::spawn(read_log(stderr, log_tx));
+        }
+
         let (tx, rx) = mpsc::channel(128);
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
@@ -77,7 +83,13 @@ impl BridgeWorker {
             child,
             stdin,
             events: rx,
+            logs: Some(logs),
         })
+    }
+
+    /// What the process writes to stderr, line by line.
+    pub fn take_logs(&mut self) -> Option<mpsc::Receiver<String>> {
+        self.logs.take()
     }
 
     pub async fn send_json(&mut self, msg: &Value) -> io::Result<()> {
@@ -95,6 +107,21 @@ impl BridgeWorker {
         if !matches!(tokio::time::timeout(std::time::Duration::from_secs(2), graceful).await, Ok(Ok(_))) {
             let _ = self.child.kill().await;
         }
+    }
+}
+
+/// Always drains the pipe: a full one would block the worker. Lines are dropped
+/// while nobody keeps up.
+async fn read_log(stderr: ChildStderr, log: mpsc::Sender<String>) {
+    let mut reader = BufReader::new(stderr);
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
+        let text = String::from_utf8_lossy(&line);
+        let text = text.trim_end();
+        if !text.is_empty() {
+            let _ = log.try_send(text.chars().take(2000).collect());
+        }
+        line.clear();
     }
 }
 

@@ -53,6 +53,7 @@ internal sealed class RustProtocol(RustDesktop desktop, string name, PluginBridg
     {
         if (!Active) return Task.FromResult(true);
         Active = false;
+        _bluetooth?.Configure(false, _deviceName);
         return Request("protocol.stop");
     }
 
@@ -62,7 +63,7 @@ internal sealed class RustProtocol(RustDesktop desktop, string name, PluginBridg
         if (Preview is not null && !settings.XiaomiShareOn) { _ = StopAsync(); return; }
         if (Name == QuickShareEngine.Protocol)
         {
-            _bluetooth ??= new QuickShareBluetooth(PeerFound, () => { }, msg => Log?.Invoke(msg));
+            _bluetooth ??= new QuickShareBluetooth(PeerFound, Nudge, msg => Log?.Invoke(msg));
             _deviceName = settings.DeviceName;
             _bluetooth.Configure(true, _deviceName);
             _bluetooth.SetDiscoverable(settings.Discoverable);
@@ -79,6 +80,12 @@ internal sealed class RustProtocol(RustDesktop desktop, string name, PluginBridg
     {
         if (Active && _bluetooth is { } bt)
             _ = Request("quickshare.proxy", new() { ["port"] = bt.ProxyPort, ["token"] = bt.ProxyToken });
+    }
+
+    // A phone nearby started looking: announce at once instead of at the next interval.
+    void Nudge()
+    {
+        if (Active && !_yield) _ = Request("quickshare.nudge");
     }
 
     void PeerFound(QuickShareBluetooth.BlePeer peer)
@@ -159,11 +166,11 @@ internal sealed class RustProtocol(RustDesktop desktop, string name, PluginBridg
         var kind = (string?)data["event"];
         if (kind == "bt_ready" && _bluetooth is not null)
         {
-            _bluetooth.Configure(true, _deviceName, System.Security.Cryptography.RandomNumberGenerator.GetBytes(4), (int?)data["port"]);
+            // Bluetooth and mDNS must show the same endpoint, or phones list the PC twice.
+            var endpoint = Convert.FromHexString((string?)data["endpoint_id"] ?? "");
+            _bluetooth.Configure(true, _deviceName, endpoint, (int?)data["port"]);
             return;
         }
-        if (kind == "send" && Name == QuickShareEngine.Protocol && data["pin"] is JsonValue pin)
-            Event?.Invoke(new JsonObject { ["event"] = "pin", ["id"] = data["id"]?.DeepClone(), ["pin"] = pin.DeepClone() });
         if (kind is "peer" or "peer_gone" or "asked" or "incoming" or "lost" or "stored" &&
             data["id"] is JsonValue id && id.TryGetValue<string>(out var raw))
             data["id"] = Translate(raw, kind is "peer" or "peer_gone", true);
