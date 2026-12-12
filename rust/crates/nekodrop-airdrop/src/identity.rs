@@ -422,7 +422,9 @@ mod tests {
 
     #[test]
     fn self_signed_round_trip() {
-        let dir = std::env::temp_dir().join(format!("nd-id-{}", std::process::id()));
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("nd-id-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (certs1, _) = self_signed(&dir).unwrap();
         assert_eq!(certs1.len(), 1);

@@ -10,6 +10,9 @@ on:
   pull_request:
     paths:
       - '.github/workflows/build.yml'
+      - 'NekoDrop.sln'
+      - 'app/**'
+      - 'installer/**'
       - 'driver/regproxy/regproxy_ioctl.h'
       - 'radiocommon/**'
       - 'rust/**'
@@ -17,14 +20,7 @@ on:
       - 'mtradio/src/**'
       - 'iwxradio/src/**'
       - 'rtw89radio/**'
-      - 'scripts/build-radio-rtw89.ps1'
-      - 'scripts/build-radio-rtl.ps1'
-      - 'scripts/patch-radio-rtl.py'
-      - 'scripts/patch-radio-usb.py'
-      - 'scripts/package-driver.ps1'
-      - 'scripts/driver-settings.ps1'
-      - 'scripts/fetch-deps.ps1'
-      - 'scripts/toolchain.ps1'
+      - 'scripts/**'
   workflow_call:
     outputs:
       signed:
@@ -34,6 +30,46 @@ permissions:
   contents: read
   actions: read
 jobs:
+  rust-and-dotnet:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Rust stable
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo --version
+      - name: Test Rust workspace
+        run: cargo test --manifest-path rust\Cargo.toml --locked --workspace
+      - name: Build Rust release binaries
+        run: cargo build --manifest-path rust\Cargo.toml --release --locked --workspace
+      - name: Run release self-tests and verify manifests
+        shell: pwsh
+        run: |
+          .\rust\target\release\nekodrop-airdrop.exe --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\rust\target\release\nekodrop-flclash-link.exe --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\rust\target\release\nekodrop-service.exe --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\rust\target\release\nekodrop-cli.exe selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\rust\target\release\nekodrop-cli.exe verify-manifests .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build .NET solution
+        run: dotnet build NekoDrop.sln -c Release
+      - name: Test AirDrop loopback
+        run: python scripts/test-airdrop-loopback.py
   rtw89:
     if: github.event_name == 'pull_request'
     runs-on: windows-2025

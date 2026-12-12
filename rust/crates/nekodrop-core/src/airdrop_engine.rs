@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! AirDrop child-process supervisor managing `airdrop/engine.py`, mirroring
+//! AirDrop child-process supervisor managing `nekodrop-airdrop.exe`, mirroring
 //! `app/NekoDrop.Core/Protocols/Engine.cs`.
 //!
 //! Communicates via newline-delimited JSON on stdin (`{"do": ...}`) and stdout
@@ -9,7 +9,6 @@
 use crate::settings::Settings;
 use base64::Engine as _;
 use serde_json::{json, Map, Value};
-use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,7 +24,7 @@ use tokio::task::JoinHandle;
 use tracing::debug;
 use uuid::Uuid;
 
-/// Default graceful shutdown wait before force-killing `engine.py`.
+/// Default graceful shutdown wait before force-killing `nekodrop-airdrop.exe`.
 pub const DEFAULT_STOP_GRACE: Duration = Duration::from_secs(3);
 /// Maximum time to drain buffered stdout/stderr lines after process exit.
 pub const DEFAULT_DRAIN_GRACE: Duration = Duration::from_secs(1);
@@ -37,17 +36,15 @@ static NEXT_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Error)]
 pub enum AirdropError {
-    #[error("Python not found")]
-    PythonNotFound,
-    #[error("airdrop\\engine.py not found")]
-    ScriptNotFound,
+    #[error("nekodrop-airdrop.exe not found")]
+    BinaryNotFound,
     #[error("failed to prepare save folder or spawn engine: {0}")]
     Io(#[from] io::Error),
     #[error("the previous engine did not exit")]
     StopTimeout,
 }
 
-/// Snapshot of user settings captured before launching `airdrop/engine.py`.
+/// Snapshot of user settings captured before launching `nekodrop-airdrop.exe`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AirdropOptions {
     pub device_name: String,
@@ -85,7 +82,7 @@ impl AirdropOptions {
     }
 }
 
-/// Fully resolved child-process launch specification for `airdrop/engine.py`.
+/// Fully resolved child-process launch specification for `nekodrop-airdrop.exe`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AirdropLaunchSpec {
     pub program: PathBuf,
@@ -120,78 +117,24 @@ pub fn has_apple_identity(identity_dir: &Path) -> bool {
         && identity_dir.join("validation_record.cms").is_file()
 }
 
-/// Locates the bundled Python (`{app_root}/python/python.exe`) or the first non-WindowsApps
-/// Python executable on `PATH`.
-pub fn find_python(app_root: &Path) -> Option<PathBuf> {
-    let path_env = std::env::var_os("PATH");
-    find_python_with_path(app_root, path_env.as_deref())
+/// Checks the installed binary, then release and debug builds relative to
+/// the repository root or the five-level client output directory in Engine.cs.
+pub fn find_engine_binary(app_root: &Path) -> Option<PathBuf> {
+    let checkout = app_root.join("../../../../../rust/target");
+    [
+        app_root.join("nekodrop-airdrop.exe"),
+        app_root.join("rust/target/release/nekodrop-airdrop.exe"),
+        app_root.join("rust/target/debug/nekodrop-airdrop.exe"),
+        checkout.join("release/nekodrop-airdrop.exe"),
+        checkout.join("debug/nekodrop-airdrop.exe"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
 }
 
-/// Testable variant of [`find_python`] accepting an explicit `PATH` value.
-pub fn find_python_with_path(app_root: &Path, path_env: Option<&OsStr>) -> Option<PathBuf> {
-    let bundled = app_root.join("python").join("python.exe");
-    if bundled.is_file() {
-        return Some(bundled);
-    }
-
-    let raw = path_env?;
-    let exe_names: &[&str] = if cfg!(windows) {
-        &["python.exe"]
-    } else {
-        &["python3", "python", "python.exe"]
-    };
-
-    for dir in std::env::split_paths(raw) {
-        let dir_str = dir.to_string_lossy();
-        let trimmed = dir_str.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let dir_path = Path::new(trimmed);
-        for exe in exe_names {
-            let candidate = dir_path.join(exe);
-            let candidate_str = candidate.to_string_lossy();
-            if candidate.is_file()
-                && !candidate_str
-                    .to_ascii_lowercase()
-                    .contains("windowsapps")
-            {
-                return Some(candidate);
-            }
-        }
-    }
-    None
-}
-
-/// Locates `airdrop/engine.py` relative to `app_root` (bundled first, then dev checkout).
-pub fn find_engine_script(app_root: &Path) -> Option<PathBuf> {
-    let candidates = [
-        app_root.join("airdrop").join("engine.py"),
-        app_root
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("third_party")
-            .join("winawdl")
-            .join("airdrop")
-            .join("engine.py"),
-    ];
-    candidates.into_iter().find(|p| p.is_file())
-}
-
-/// Constructs CLI arguments and environment variables matching `Engine.Launch`.
-pub fn build_launch_spec(
-    app_root: &Path,
-    python: PathBuf,
-    script: PathBuf,
-    options: &AirdropOptions,
-    base_path_env: Option<&str>,
-) -> AirdropLaunchSpec {
+/// Constructs CLI arguments and environment variables matching Engine.Launch.
+pub fn build_launch_spec(binary: PathBuf, options: &AirdropOptions) -> AirdropLaunchSpec {
     let mut args = vec![
-        "-u".to_string(),
-        script.to_string_lossy().into_owned(),
         "--name".to_string(),
         options.device_name.clone(),
         "--outdir".to_string(),
@@ -202,20 +145,10 @@ pub fn build_launch_spec(
     }
 
     let mut env = Vec::new();
-    let openssl = app_root.join("openssl");
-    if openssl.is_dir() {
-        let existing = base_path_env.unwrap_or("");
-        let sep = if cfg!(windows) { ";" } else { ":" };
-        let combined = if existing.is_empty() {
-            openssl.to_string_lossy().into_owned()
-        } else {
-            format!("{}{sep}{existing}", openssl.to_string_lossy())
-        };
-        env.push(("PATH".to_string(), combined));
-    }
-
-    env.push(("PYTHONIOENCODING".to_string(), "utf-8".to_string()));
-    env.push(("NEKODROP_SERVICE_ID".to_string(), options.service_id.clone()));
+    env.push((
+        "NEKODROP_SERVICE_ID".to_string(),
+        options.service_id.clone(),
+    ));
     env.push((
         "NEKODROP_PRESERVE_TIMESTAMPS".to_string(),
         if options.preserve_timestamps {
@@ -246,13 +179,14 @@ pub fn build_launch_spec(
         }
     }
 
-    let working_dir = script
+    let working_dir = binary
         .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| app_root.to_path_buf());
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
 
     AirdropLaunchSpec {
-        program: python,
+        program: binary,
         args,
         working_dir,
         env,
@@ -260,7 +194,7 @@ pub fn build_launch_spec(
     }
 }
 
-/// Commands serialized as JSON lines to `airdrop/engine.py`'s stdin.
+/// Commands serialized as JSON lines to `nekodrop-airdrop.exe`'s stdin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AirdropCommand {
     Quit,
@@ -308,7 +242,7 @@ impl AirdropCommand {
         }
     }
 
-    /// Serializes this command into the exact JSON object wire format expected by `engine.py`.
+    /// Serializes this command into the exact JSON object wire format expected by `nekodrop-airdrop.exe`.
     pub fn to_json(&self) -> Value {
         match self {
             Self::Quit => json!({ "do": "quit" }),
@@ -358,14 +292,14 @@ impl AirdropCommand {
     }
 }
 
-/// One JSON object event emitted by `airdrop/engine.py` on stdout.
+/// One JSON object event emitted by `nekodrop-airdrop.exe` on stdout.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AirdropEvent {
     pub instance_id: u64,
     pub payload: Map<String, Value>,
 }
 
-/// Async child-process supervisor for `airdrop/engine.py`.
+/// Async child-process supervisor for `nekodrop-airdrop.exe`.
 pub struct AirdropEngine {
     instance_id: u64,
     child: Option<Child>,
@@ -381,13 +315,10 @@ pub struct AirdropEngine {
 }
 
 impl AirdropEngine {
-    /// Discovers Python + `airdrop/engine.py` under `app_root` and spawns the engine.
+    /// Finds and launches the native AirDrop engine for this application root.
     pub fn start(app_root: &Path, options: &AirdropOptions) -> Result<Self, AirdropError> {
-        let python = find_python(app_root).ok_or(AirdropError::PythonNotFound)?;
-        let script = find_engine_script(app_root).ok_or(AirdropError::ScriptNotFound)?;
-        let base_path = std::env::var("PATH").ok();
-        let spec = build_launch_spec(app_root, python, script, options, base_path.as_deref());
-        Self::start_with_spec(&spec)
+        let binary = find_engine_binary(app_root).ok_or(AirdropError::BinaryNotFound)?;
+        Self::start_with_spec(&build_launch_spec(binary, options))
     }
 
     /// Spawns the engine from an explicit [`AirdropLaunchSpec`].
@@ -692,7 +623,6 @@ impl AirdropEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsString;
 
     fn test_dir(name: &str) -> PathBuf {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -708,7 +638,9 @@ mod tests {
         let mut id = String::new();
         assert!(ensure_service_id(&mut id));
         assert_eq!(id.len(), 12);
-        assert!(id.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(id
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
 
         let existing = id.clone();
         assert!(!ensure_service_id(&mut id));
@@ -720,56 +652,50 @@ mod tests {
     }
 
     #[test]
-    fn python_and_script_discovery_respects_bundled_and_skips_windowsapps() {
-        let root = test_dir("discovery");
-        let fake_apps = root.join("Microsoft").join("WindowsApps");
-        let fake_py_dir = root.join("py312");
-        fs::create_dir_all(&fake_apps).unwrap();
-        fs::create_dir_all(&fake_py_dir).unwrap();
-        fs::write(fake_apps.join("python.exe"), b"").unwrap();
-        fs::write(fake_py_dir.join("python.exe"), b"").unwrap();
+    fn find_engine_binary_respects_precedence() {
+        let repo = test_dir("discovery");
+        let root = repo.join("app/client/bin/Release/net8.0-windows");
+        fs::create_dir_all(&root).unwrap();
+        assert_eq!(find_engine_binary(&root), None);
 
-        let path_val = std::env::join_paths([&fake_apps, &fake_py_dir]).unwrap();
-        let found = find_python_with_path(&root, Some(&path_val)).expect("python on PATH");
-        assert_eq!(found, fake_py_dir.join("python.exe"));
+        // Add candidates from lowest to highest priority.
+        for candidate in [
+            repo.join("rust/target/debug/nekodrop-airdrop.exe"),
+            repo.join("rust/target/release/nekodrop-airdrop.exe"),
+            root.join("rust/target/debug/nekodrop-airdrop.exe"),
+            root.join("rust/target/release/nekodrop-airdrop.exe"),
+            root.join("nekodrop-airdrop.exe"),
+        ] {
+            fs::create_dir_all(candidate.parent().unwrap()).unwrap();
+            fs::write(&candidate, b"").unwrap();
+            assert_eq!(
+                find_engine_binary(&root).unwrap().canonicalize().unwrap(),
+                candidate.canonicalize().unwrap()
+            );
+        }
+    }
 
-        // Bundled python takes precedence over PATH.
-        let bundled_dir = root.join("python");
-        fs::create_dir_all(&bundled_dir).unwrap();
-        let bundled_py = bundled_dir.join("python.exe");
-        fs::write(&bundled_py, b"").unwrap();
-        assert_eq!(
-            find_python_with_path(&root, Some(&path_val)),
-            Some(bundled_py)
-        );
-
-        // WindowsApps-only PATH yields None when bundled python is absent.
-        let empty_root = test_dir("discovery-none");
-        let only_apps = OsString::from(fake_apps.as_os_str());
-        assert_eq!(find_python_with_path(&empty_root, Some(&only_apps)), None);
-
-        // Engine script discovery.
-        assert_eq!(find_engine_script(&root), None);
-        let airdrop_dir = root.join("airdrop");
-        fs::create_dir_all(&airdrop_dir).unwrap();
-        let script = airdrop_dir.join("engine.py");
-        fs::write(&script, b"").unwrap();
-        assert_eq!(find_engine_script(&root), Some(script));
+    #[test]
+    fn start_reports_missing_binary() {
+        let root = test_dir("missing");
+        let opts = AirdropOptions::from_settings(&mut Settings::default(), false, None);
+        assert!(matches!(
+            AirdropEngine::start(&root, &opts),
+            Err(AirdropError::BinaryNotFound)
+        ));
     }
 
     #[test]
     fn build_launch_spec_matches_engine_cs_cli_and_env() {
         let root = test_dir("launch-spec");
-        let openssl_dir = root.join("openssl");
         let id_dir = root.join("identity");
-        fs::create_dir_all(&openssl_dir).unwrap();
         fs::create_dir_all(&id_dir).unwrap();
         fs::write(id_dir.join("certificate.der"), b"cert").unwrap();
         fs::write(id_dir.join("key.pk8.der"), b"key").unwrap();
         fs::write(id_dir.join("validation_record.cms"), b"cms").unwrap();
 
-        let script = root.join("airdrop").join("engine.py");
-        let opts = AirdropOptions {
+        let binary = root.join("nekodrop-airdrop.exe");
+        let mut opts = AirdropOptions {
             device_name: "Studio PC".into(),
             save_folder: root.join("Downloads"),
             ask: false,
@@ -781,67 +707,51 @@ mod tests {
             identity_dir: Some(id_dir.clone()),
         };
 
-        let spec = build_launch_spec(
-            &root,
-            root.join("python").join("python.exe"),
-            script.clone(),
-            &opts,
-            Some(r"C:\Windows\System32"),
+        let spec = build_launch_spec(binary.clone(), &opts);
+        assert_eq!(spec.program, binary);
+        assert_eq!(spec.working_dir, root);
+        assert_eq!(
+            spec.args,
+            [
+                "--name",
+                "Studio PC",
+                "--outdir",
+                opts.save_folder.to_str().unwrap(),
+                "--take-all",
+            ]
+        );
+        let env: std::collections::HashMap<_, _> = spec.env.into_iter().collect();
+        assert_eq!(env.len(), 5);
+        assert_eq!(env["NEKODROP_SERVICE_ID"], "0123456789ab");
+        assert_eq!(env["NEKODROP_PRESERVE_TIMESTAMPS"], "1");
+        assert_eq!(env["NEKODROP_MEDIA_MODE"], "original");
+        assert_eq!(env["NEKODROP_IDENTITY"], id_dir.to_string_lossy());
+        assert_eq!(env["NEKODROP_RECEIVE"], "contacts");
+
+        opts.receive = "unknown".into();
+        let spec = build_launch_spec(binary.clone(), &opts);
+        assert!(spec
+            .env
+            .contains(&("NEKODROP_RECEIVE".into(), "everyone".into())));
+
+        opts.ask = true;
+        opts.media_format = "compatible".into();
+        opts.apple_id_on = false;
+        opts.preserve_timestamps = false;
+        let minimal = build_launch_spec("nekodrop-airdrop.exe".into(), &opts);
+        assert_eq!(minimal.working_dir, Path::new("."));
+        assert_eq!(minimal.args, spec.args[..4]);
+        assert_eq!(
+            minimal.env,
+            [
+                ("NEKODROP_SERVICE_ID".into(), "0123456789ab".into()),
+                ("NEKODROP_PRESERVE_TIMESTAMPS".into(), "0".into()),
+            ]
         );
 
-        assert_eq!(spec.args[0], "-u");
-        assert_eq!(spec.args[1], script.to_string_lossy());
-        assert_eq!(spec.args[2], "--name");
-        assert_eq!(spec.args[3], "Studio PC");
-        assert_eq!(spec.args[4], "--outdir");
-        assert_eq!(spec.args[5], opts.save_folder.to_string_lossy());
-        assert_eq!(spec.args[6], "--take-all");
-        assert_eq!(spec.working_dir, root.join("airdrop"));
-
-        let env_map: std::collections::HashMap<_, _> = spec.env.into_iter().collect();
-        assert_eq!(env_map.get("PYTHONIOENCODING").map(String::as_str), Some("utf-8"));
-        assert_eq!(
-            env_map.get("NEKODROP_SERVICE_ID").map(String::as_str),
-            Some("0123456789ab")
-        );
-        assert_eq!(
-            env_map.get("NEKODROP_PRESERVE_TIMESTAMPS").map(String::as_str),
-            Some("1")
-        );
-        assert_eq!(
-            env_map.get("NEKODROP_MEDIA_MODE").map(String::as_str),
-            Some("original")
-        );
-        assert_eq!(
-            env_map.get("NEKODROP_IDENTITY").map(String::as_str),
-            Some(id_dir.to_string_lossy().as_ref())
-        );
-        assert_eq!(
-            env_map.get("NEKODROP_RECEIVE").map(String::as_str),
-            Some("contacts")
-        );
-        assert!(env_map
-            .get("PATH")
-            .unwrap()
-            .starts_with(openssl_dir.to_string_lossy().as_ref()));
-
-        // With ask=true, compatible media, apple_id_on=false: no --take-all, no media/identity env.
-        let opts2 = AirdropOptions {
-            ask: true,
-            media_format: "compatible".into(),
-            apple_id_on: false,
-            preserve_timestamps: false,
-            ..opts
-        };
-        let spec2 = build_launch_spec(&root, PathBuf::from("python.exe"), script, &opts2, None);
-        assert!(!spec2.args.contains(&"--take-all".to_string()));
-        let env2: std::collections::HashMap<_, _> = spec2.env.into_iter().collect();
-        assert_eq!(
-            env2.get("NEKODROP_PRESERVE_TIMESTAMPS").map(String::as_str),
-            Some("0")
-        );
-        assert!(!env2.contains_key("NEKODROP_MEDIA_MODE"));
-        assert!(!env2.contains_key("NEKODROP_IDENTITY"));
+        opts.apple_id_on = true;
+        fs::remove_file(id_dir.join("validation_record.cms")).unwrap();
+        assert_eq!(build_launch_spec(binary, &opts).env, minimal.env);
     }
 
     #[test]
@@ -903,7 +813,11 @@ mod tests {
         .to_json();
         assert_eq!(
             with_icon.get("icon").and_then(Value::as_str),
-            Some(base64::engine::general_purpose::STANDARD.encode(&valid_icon).as_str())
+            Some(
+                base64::engine::general_purpose::STANDARD
+                    .encode(&valid_icon)
+                    .as_str()
+            )
         );
 
         let too_big = AirdropCommand::SendFiles {
@@ -922,7 +836,11 @@ mod tests {
         fs::write(&script, body).expect("write mock cmd script");
         AirdropLaunchSpec {
             program: PathBuf::from(r"C:\Windows\System32\cmd.exe"),
-            args: vec!["/d".into(), "/c".into(), script.to_string_lossy().into_owned()],
+            args: vec![
+                "/d".into(),
+                "/c".into(),
+                script.to_string_lossy().into_owned(),
+            ],
             working_dir: dir.to_path_buf(),
             env: Vec::new(),
             save_folder: None,
@@ -960,8 +878,9 @@ mod tests {
             ")\r\n",
             "goto :loop\r\n",
         );
-        let mut engine = AirdropEngine::start_with_spec(&cmd_script_spec(&dir, "mock_engine.cmd", bat))
-            .expect("spawn mock engine");
+        let mut engine =
+            AirdropEngine::start_with_spec(&cmd_script_spec(&dir, "mock_engine.cmd", bat))
+                .expect("spawn mock engine");
         let id = engine.instance_id();
         assert!(engine.is_current(id));
         assert!(!engine.is_retiring(id));
@@ -972,7 +891,10 @@ mod tests {
             .expect("ready timeout")
             .expect("ready event");
         assert_eq!(ev1.instance_id, id);
-        assert_eq!(ev1.payload.get("event").and_then(Value::as_str), Some("ready"));
+        assert_eq!(
+            ev1.payload.get("event").and_then(Value::as_str),
+            Some("ready")
+        );
 
         assert!(engine.look(true).await);
         let ev2 = tokio::time::timeout(Duration::from_secs(5), engine.recv_event())
@@ -986,7 +908,10 @@ mod tests {
             .await
             .expect("answer ack timeout")
             .expect("answer ack event");
-        assert_eq!(ev3.payload.get("do").and_then(Value::as_str), Some("answer"));
+        assert_eq!(
+            ev3.payload.get("do").and_then(Value::as_str),
+            Some("answer")
+        );
 
         // Graceful quit should exit cleanly and drain the final {"event":"bye"} event.
         assert!(engine.stop().await.expect("graceful stop"));
@@ -1024,7 +949,10 @@ mod tests {
             .await
             .expect("stuck event timeout")
             .expect("stuck event");
-        assert_eq!(ev.payload.get("event").and_then(Value::as_str), Some("stuck"));
+        assert_eq!(
+            ev.payload.get("event").and_then(Value::as_str),
+            Some("stuck")
+        );
 
         let started = std::time::Instant::now();
         assert!(engine.stop().await.expect("kill fallback should succeed"));
