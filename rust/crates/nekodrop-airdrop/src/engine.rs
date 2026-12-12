@@ -36,7 +36,7 @@ impl Events {
         }
         let mut line = serde_json::to_vec(&Value::Object(m)).unwrap_or_default();
         line.push(b'\n');
-        let mut out = self.out.lock().unwrap();
+        let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
         if out.write_all(&line).and_then(|_| out.flush()).is_err() {
             self.closed.store(true, Ordering::Relaxed);
         }
@@ -92,7 +92,7 @@ impl Accepted {
         })
     }
     fn addr(&self) -> Value {
-        self.address.lock().unwrap().clone().map(Value::String).unwrap_or(Value::Null)
+        self.address.lock().unwrap_or_else(|e| e.into_inner()).clone().map(Value::String).unwrap_or(Value::Null)
     }
 }
 
@@ -142,7 +142,7 @@ impl Incoming {
         let key = format!("r{}", self.next.fetch_add(1, Ordering::Relaxed));
         let rx = waits.then(|| {
             let (tx, rx) = oneshot::channel();
-            self.waiting.lock().unwrap().insert(key.clone(), tx);
+            self.waiting.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), tx);
             rx
         });
         let sizes: Vec<Option<u64>> = files.iter().map(|f| f.size).collect();
@@ -157,7 +157,7 @@ impl Incoming {
     }
 
     pub fn forget(&self, key: &str) {
-        self.waiting.lock().unwrap().remove(key);
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
     }
 
     pub fn answered(&self, acc: &Accepted, how: &str) {
@@ -165,7 +165,7 @@ impl Incoming {
     }
 
     pub fn answer(&self, key: &str, accept: bool) -> bool {
-        match self.waiting.lock().unwrap().remove(key) {
+        match self.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(key) {
             Some(tx) => {
                 let _ = tx.send(accept);
                 true
@@ -198,7 +198,7 @@ impl Incoming {
         let acc = match accepted {
             None => {
                 // Asking first means nothing comes in that was not asked about.
-                if self.settings.lock().unwrap().ask {
+                if self.settings.lock().unwrap_or_else(|e| e.into_inner()).ask {
                     return None;
                 }
                 let (a, _) = self.open(Value::Null, Value::Null, &[], &[], false, false, String::new(), address.clone());
@@ -213,27 +213,27 @@ impl Incoming {
             }
         };
         {
-            let mut active = self.active.lock().unwrap();
+            let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
             if acc.cancelled.load(Ordering::Acquire) {
                 return None;
             }
             acc.uploading.store(true, Ordering::Release);
             if active.is_empty() {
-                *self.receiving_since.lock().unwrap() = Some(Instant::now());
+                *self.receiving_since.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
             }
             active.insert(acc.key.clone(), acc.clone());
         }
         if total.is_some() {
-            *acc.total.lock().unwrap() = total;
+            *acc.total.lock().unwrap_or_else(|e| e.into_inner()) = total;
         }
-        *acc.folder.lock().unwrap() = Some(self.settings.lock().unwrap().dest.clone());
+        *acc.folder.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.settings.lock().unwrap_or_else(|e| e.into_inner()).dest.clone());
         {
-            let mut a = acc.address.lock().unwrap();
+            let mut a = acc.address.lock().unwrap_or_else(|e| e.into_inner());
             if a.is_none() {
                 *a = address;
             }
         }
-        let t = *acc.total.lock().unwrap();
+        let t = *acc.total.lock().unwrap_or_else(|e| e.into_inner());
         self.events.say("incoming", json!({"id": acc.key, "done": 0, "total": t, "peer": acc.addr(), "address": acc.addr()}));
         Some(acc)
     }
@@ -241,30 +241,30 @@ impl Incoming {
     pub fn progress(&self, acc: &Accepted, done: u64) {
         let now = Instant::now();
         {
-            let mut said = acc.said.lock().unwrap();
+            let mut said = acc.said.lock().unwrap_or_else(|e| e.into_inner());
             if said.is_some_and(|t| now.duration_since(t) < PROGRESS_GAP) {
                 return;
             }
             *said = Some(now);
         }
-        let total = *acc.total.lock().unwrap();
+        let total = *acc.total.lock().unwrap_or_else(|e| e.into_inner());
         // The archive is a little longer than the files in it.
         let shown = total.map_or(done, |t| done.min(t));
         self.events.say("incoming", json!({"id": acc.key, "done": shown, "total": total, "peer": acc.addr(), "address": acc.addr()}));
     }
 
     pub fn receiving_for(&self) -> Option<Duration> {
-        if self.active.lock().unwrap().is_empty() {
+        if self.active.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
             return None;
         }
-        self.receiving_since.lock().unwrap().map(|t| t.elapsed())
+        self.receiving_since.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed())
     }
 
     pub fn cancel(&self, key: &str) -> bool {
         if self.answer(key, false) {
             return true;
         }
-        let acc = self.active.lock().unwrap().get(key).cloned();
+        let acc = self.active.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned();
         match acc {
             Some(a) => {
                 a.cancelled.store(true, Ordering::Release);
@@ -276,8 +276,8 @@ impl Incoming {
     }
 
     pub fn stored(&self, acc: &Accepted, names: &[Stored]) {
-        self.active.lock().unwrap().remove(&acc.key);
-        let preserve = self.settings.lock().unwrap().preserve_timestamps;
+        self.active.lock().unwrap_or_else(|e| e.into_inner()).remove(&acc.key);
+        let preserve = self.settings.lock().unwrap_or_else(|e| e.into_inner()).preserve_timestamps;
         let mut times = Map::new();
         if preserve {
             for s in names {
@@ -290,7 +290,7 @@ impl Incoming {
                 }
             }
         }
-        let folder = acc.folder.lock().unwrap().clone().unwrap_or_else(|| self.settings.lock().unwrap().dest.clone());
+        let folder = acc.folder.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| self.settings.lock().unwrap_or_else(|e| e.into_inner()).dest.clone());
         let list: Vec<&str> = names.iter().map(|s| s.name.as_str()).collect();
         let mut fields = json!({"id": acc.key, "folder": folder.to_string_lossy(), "names": list, "live": live_photos(names),
                                 "peer": acc.addr(), "address": acc.addr()});
@@ -301,7 +301,7 @@ impl Incoming {
     }
 
     pub fn failed(&self, acc: &Accepted, reason: &str) {
-        self.active.lock().unwrap().remove(&acc.key);
+        self.active.lock().unwrap_or_else(|e| e.into_inner()).remove(&acc.key);
         self.events.say("lost", json!({"id": acc.key, "reason": reason, "peer": acc.addr(), "address": acc.addr()}));
     }
 }
@@ -313,7 +313,7 @@ mod tests {
     struct Shared(Arc<Mutex<Vec<u8>>>);
     impl Write for Shared {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(b);
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(b);
             Ok(b.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
@@ -340,7 +340,7 @@ mod tests {
     }
 
     fn lost_reasons(buf: &Arc<Mutex<Vec<u8>>>) -> Vec<String> {
-        String::from_utf8_lossy(&buf.lock().unwrap())
+        String::from_utf8_lossy(&buf.lock().unwrap_or_else(|e| e.into_inner()))
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .filter(|v| v["event"] == "lost")

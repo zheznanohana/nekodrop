@@ -135,19 +135,19 @@ impl Looking {
     }
 
     pub fn peer(&self, key: &str) -> Option<(Ipv6Addr, u16)> {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.peers.get(key).filter(|p| p.name.is_some()).map(|p| (p.address, p.port))
     }
 
     pub fn went_away(&self, key: &str) -> bool {
-        self.inner.lock().unwrap().gone_names.contains_key(key)
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).gone_names.contains_key(key)
     }
 
     pub async fn find(&self, key: &str, wait: Duration) -> Option<(Ipv6Addr, u16)> {
         let deadline = Instant::now() + wait;
         loop {
             {
-                let g = self.inner.lock().unwrap();
+                let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(p) = g.peers.get(key).filter(|p| p.name.is_some()) {
                     return Some((p.address, p.port));
                 }
@@ -169,7 +169,7 @@ impl Looking {
             return;
         }
         let deadline = Instant::now() + dur;
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let entry = g.hold_until.entry(key.to_string()).or_insert(deadline);
         if deadline > *entry {
             *entry = deadline;
@@ -180,7 +180,7 @@ impl Looking {
     /// filters the new one out, probes cut short by it start over, and the
     /// unnamed peers are asked again at once.
     pub fn local_address_changed(&self, address: Ipv6Addr) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.own == Some(address) {
             return;
         }
@@ -196,17 +196,17 @@ impl Looking {
     }
 
     pub fn addr_gen(&self) -> u64 {
-        self.inner.lock().unwrap().addr_gen
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).addr_gen
     }
 
     pub fn release_hold(&self, key: &str) {
-        self.inner.lock().unwrap().hold_until.remove(key);
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).hold_until.remove(key);
     }
 
     pub fn repulse_beacon(&self, reason: Option<&str>) -> bool {
         let now = Instant::now();
         let (beacon, label) = {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let Some(b) = g.beacon.clone().filter(|b| b.on) else {
                 return false;
             };
@@ -288,7 +288,7 @@ impl Looking {
                 let _ = tokio::time::timeout(Duration::from_secs(3), t).await;
             }
             let named: Vec<String> = {
-                let mut g = self.inner.lock().unwrap();
+                let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let list: Vec<String> = g
                     .peers
                     .iter()
@@ -310,7 +310,7 @@ impl Looking {
 
 fn say_shy(events: &Events, inner: &Arc<Mutex<Inner>>, shy: usize) {
     let changed = {
-        let mut g = inner.lock().unwrap();
+        let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
         if shy != g.shy_said {
             g.shy_said = shy;
             true
@@ -327,7 +327,7 @@ fn yield_beacon(inner: &Arc<Mutex<Inner>>, incoming: &Incoming) {
     let now = Instant::now();
     let since = incoming.receiving_for();
     let (beacon, want) = {
-        let mut g = inner.lock().unwrap();
+        let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
         let sending = g.hold_until.values().any(|&t| now < t);
         if since.is_some() {
             g.last_receiving = now;
@@ -347,7 +347,7 @@ fn yield_beacon(inner: &Arc<Mutex<Inner>>, incoming: &Incoming) {
         (b, want)
     };
     if beacon.hold(want) {
-        inner.lock().unwrap().beacon_held = want;
+        inner.lock().unwrap_or_else(|e| e.into_inner()).beacon_held = want;
         log::info!(
             "Bluetooth beacon {}",
             if want { "paused while receiving" } else { "resumed" }
@@ -358,7 +358,7 @@ fn yield_beacon(inner: &Arc<Mutex<Inner>>, incoming: &Incoming) {
 fn repulse_pending(inner: &Arc<Mutex<Inner>>) {
     let now = Instant::now();
     let beacon = {
-        let mut g = inner.lock().unwrap();
+        let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(b) = g.beacon.clone().filter(|b| b.on) else { return };
         let Some(at) = g.post_send_repulse_at else { return };
         if now < at
@@ -400,7 +400,7 @@ async fn run_looking(
     }
 
     let own = netif::link_local_address(scope);
-    inner.lock().unwrap().own = own;
+    inner.lock().unwrap_or_else(|e| e.into_inner()).own = own;
     let mut browser = match Browser::new(SERVICE_TYPE, scope, own) {
         Ok(b) => b,
         Err(e) => {
@@ -413,14 +413,14 @@ async fn run_looking(
     let beacon = tokio::task::block_in_place(|| Arc::new(Beacon::acquire(true)));
     let beacon_on = beacon.on;
     let beacon_said = beacon.said.clone();
-    inner.lock().unwrap().beacon = Some(beacon.clone());
+    inner.lock().unwrap_or_else(|e| e.into_inner()).beacon = Some(beacon.clone());
     events.say(
         "looking",
         serde_json::json!({"on": true, "beacon": beacon_on, "why": beacon_said}),
     );
 
     loop {
-        let own_now = inner.lock().unwrap().own;
+        let own_now = inner.lock().unwrap_or_else(|e| e.into_inner()).own;
         if let Some(a) = own_now.filter(|a| Some(*a) != browser.own()) {
             let old = browser.own();
             browser.set_own(a, old);
@@ -449,12 +449,12 @@ async fn run_looking(
         repulse_pending(&inner);
     }
 
-    let was_held = inner.lock().unwrap().beacon_held;
+    let was_held = inner.lock().unwrap_or_else(|e| e.into_inner()).beacon_held;
     if was_held {
         beacon.hold(false);
     }
     let b = {
-        let mut g = inner.lock().unwrap();
+        let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
         g.beacon_held = false;
         g.post_send_repulse_at = None;
         g.beacon.take()
@@ -473,14 +473,14 @@ fn reconcile(
 ) {
     let now = Instant::now();
     let (gone, probes, shy) = {
-        let mut g = inner.lock().unwrap();
+        let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
         g.hold_until.retain(|_, &mut t| now < t);
         let held_keys: Vec<String> = g.hold_until.keys().cloned().collect();
         let mut effective = located.clone();
         for k in held_keys {
-            if !effective.contains_key(&k) {
-                if let Some(p) = g.peers.get(&k) {
-                    effective.insert(k, (p.address, p.port));
+            if let std::collections::hash_map::Entry::Vacant(e) = effective.entry(k) {
+                if let Some(p) = g.peers.get(e.key()) {
+                    e.insert((p.address, p.port));
                 }
             }
         }
@@ -566,13 +566,14 @@ fn probe_pause(p: &mut Peer, found: bool, shy: bool, pulsed: bool) -> Duration {
 
 /// A fresh Bluetooth pulse wakes every receiver: probe unnamed peers soon again.
 fn forget_failures(inner: &Arc<Mutex<Inner>>) {
-    for p in inner.lock().unwrap().peers.values_mut() {
+    for p in inner.lock().unwrap_or_else(|e| e.into_inner()).peers.values_mut() {
         if p.name.is_none() {
             p.fail_count = 0;
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn probe_peer(
     key: String,
     address: Ipv6Addr,
@@ -586,7 +587,7 @@ async fn probe_peer(
     // iOS sharingd often drops the first /Discover right after a BLE wake and
     // answers a second TLS connection within ~100 ms (patch-engine.py: fast
     // /Discover warmup retry).
-    let gen_of = |inner: &Arc<Mutex<Inner>>| inner.lock().unwrap().addr_gen;
+    let gen_of = |inner: &Arc<Mutex<Inner>>| inner.lock().unwrap_or_else(|e| e.into_inner()).addr_gen;
     let mut addr_gen = gen_of(&inner);
     let mut res = sender::receiver_identity(address, port, scope, tls.clone()).await;
     if let Err(ProbeError::Unreachable { phase, detail, .. }) = &res {
@@ -627,10 +628,10 @@ async fn probe_peer(
         }
     };
     if should_repulse {
-        let b = inner.lock().unwrap().beacon.clone();
+        let b = inner.lock().unwrap_or_else(|e| e.into_inner()).beacon.clone();
         if let Some(b) = b.filter(|b| b.on) {
             let allow = {
-                let mut g = inner.lock().unwrap();
+                let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
                 let now = Instant::now();
                 if !g.beacon_held && g.last_repulse.is_none_or(|t| now.duration_since(t) >= BEACON_REPULSE_COOLDOWN) {
                     g.last_repulse = Some(now);
@@ -647,7 +648,7 @@ async fn probe_peer(
         }
     }
     let emit = {
-        let mut g = inner.lock().unwrap();
+        let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
         let stopped = *stop_rx.borrow();
         let g_addr_gen = g.addr_gen;
         if let Some(p) = g.peers.get_mut(&key) {
@@ -768,7 +769,7 @@ impl Sending {
                 }
             }),
         );
-        self.watches.lock().unwrap().insert(key.clone(), watch.clone());
+        self.watches.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), watch.clone());
 
         let looking = self.looking.clone();
         let settings = self.settings.clone();
@@ -781,7 +782,7 @@ impl Sending {
     }
 
     pub fn cancel(&self, key: &str) {
-        if let Some(w) = self.watches.lock().unwrap().get(key).cloned() {
+        if let Some(w) = self.watches.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned() {
             w.cancel();
         }
     }
@@ -827,7 +828,7 @@ async fn run_send(
         }
     };
 
-    let sender_name = settings.lock().unwrap().name.clone();
+    let sender_name = settings.lock().unwrap_or_else(|e| e.into_inner()).name.clone();
     let retry_deadline = Instant::now() + PRE_ASK_RETRY_WINDOW;
     let mut ask_drops = 0u32;
     let mut followed_once = false;
@@ -1002,7 +1003,7 @@ async fn wait_for_peer(
     let deadline = Instant::now() + wait;
     loop {
         {
-            let g = inner.lock().unwrap();
+            let g = inner.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(p) = g.peers.get(key).filter(|p| p.name.is_some()) {
                 return Some((p.address, p.port));
             }
@@ -1034,7 +1035,7 @@ async fn finish_send(
             l.release_hold(peer_key);
         }
     }
-    watches.lock().unwrap().remove(key);
+    watches.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
 }
 
 #[cfg(test)]
@@ -1077,11 +1078,11 @@ mod tests {
         unnamed.next_probe = Instant::now() + Duration::from_secs(60);
         let mut named = unnamed.clone();
         named.name = Some("iPhone".into());
-        inner.lock().unwrap().peers.insert("a".into(), unnamed);
-        inner.lock().unwrap().peers.insert("b".into(), named);
+        inner.lock().unwrap_or_else(|e| e.into_inner()).peers.insert("a".into(), unnamed);
+        inner.lock().unwrap_or_else(|e| e.into_inner()).peers.insert("b".into(), named);
         forget_failures(&inner);
-        assert_eq!(inner.lock().unwrap().peers["a"].fail_count, 0);
-        assert_eq!(inner.lock().unwrap().peers["b"].fail_count, 3);
+        assert_eq!(inner.lock().unwrap_or_else(|e| e.into_inner()).peers["a"].fail_count, 0);
+        assert_eq!(inner.lock().unwrap_or_else(|e| e.into_inner()).peers["b"].fail_count, 3);
     }
 
     #[test]

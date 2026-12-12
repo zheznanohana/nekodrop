@@ -62,7 +62,7 @@ impl Engine {
             return None;
         }
         let key = fp.to_ascii_lowercase();
-        let mut table = self.peers.lock().unwrap();
+        let mut table = self.peers.lock().unwrap_or_else(|e| e.into_inner());
         let old = table.get(&key);
         let https = if info["protocol"].is_null() {
             old.is_none_or(|p| p.endpoint.https)

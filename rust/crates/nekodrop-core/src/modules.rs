@@ -1015,10 +1015,12 @@ mod tests {
         assert!(!loaded.listed(Modules::CLASH));
 
         // apply_to_settings disables uninstalled modules.
-        let mut settings = Settings::default();
-        settings.quick_share_on = true;
-        settings.huawei_share_on = true;
-        settings.finder_look = true;
+        let mut settings = Settings {
+            quick_share_on: true,
+            huawei_share_on: true,
+            finder_look: true,
+            ..Settings::default()
+        };
         loaded.apply_to_settings(&mut settings);
         assert!(settings.quick_share_on);
         assert!(!settings.huawei_share_on);

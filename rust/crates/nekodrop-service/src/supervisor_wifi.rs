@@ -72,8 +72,7 @@ impl SupervisorInner {
             return "the network name or password contains invalid characters";
         }
         if let Some(p) = pw {
-            if !(8..=63).contains(&p.encode_utf16().count())
-                && !(p.len() == 64 && p.bytes().all(|v| v.is_ascii_hexdigit()))
+            if !((8..=63).contains(&p.encode_utf16().count()) || (p.len() == 64 && p.bytes().all(|v| v.is_ascii_hexdigit())))
             {
                 return "the password must be 8 to 63 characters";
             }
@@ -241,10 +240,9 @@ impl SupervisorInner {
             || self.mode_changing
             || self.effective_mode() != NetMode::Concurrent
             || wired
-            || !self
+            || self
                 .rt
-                .down
-                .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(20))
+                .down.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(20))
             || self.traits().slow_scan
                 && now.saturating_duration_since(self.last_use) <= Duration::from_secs(10)
         {

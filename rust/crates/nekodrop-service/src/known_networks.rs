@@ -224,6 +224,7 @@ impl KnownNetworks {
             });
         &mut self.entries[i]
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn remember(
         &mut self,
         s: &str,

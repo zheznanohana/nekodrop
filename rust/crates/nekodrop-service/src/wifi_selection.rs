@@ -147,7 +147,7 @@ pub fn for_name<'a>(
     }
 
     let mut seen: Vec<&'a WifiAp> = options.iter().collect();
-    seen.sort_by(|a, b| b.dbm.cmp(&a.dbm));
+    seen.sort_by_key(|ap| std::cmp::Reverse(ap.dbm));
 
     let joinable: Vec<&'a WifiAp> = seen
         .iter()
@@ -366,7 +366,7 @@ mod tests {
 
         // Only cooling BSSID does not loop.
         assert_eq!(
-            automatic(&[home.clone()], |ssid| profiles.get(ssid).copied(), |_| true),
+            automatic(std::slice::from_ref(&home), |ssid| profiles.get(ssid).copied(), |_| true),
             None
         );
 
@@ -398,7 +398,7 @@ mod tests {
         // Respect auto-connect disabled.
         profiles.get_mut(&wide.ssid).unwrap().auto_connect = false;
         assert_eq!(pick(&[home.clone(), wide.clone()], &profiles), Some(home.clone()));
-        assert_eq!(pick(&[wide.clone()], &profiles), None);
+        assert_eq!(pick(std::slice::from_ref(&wide), &profiles), None);
 
         // A saved protected profile must not auto-join an open lookalike.
         let open_twin = WifiAp::new(home.ssid.clone(), "cc", 44, -40, "open");
@@ -406,7 +406,7 @@ mod tests {
             pick(&[open_twin.clone(), same24.clone()], &profiles),
             Some(same24.clone())
         );
-        assert_eq!(pick(&[open_twin.clone()], &profiles), None);
+        assert_eq!(pick(std::slice::from_ref(&open_twin), &profiles), None);
 
         // Explicit choice by name uses the same safe band preference.
         assert_eq!(
@@ -418,7 +418,7 @@ mod tests {
             Some(&same24)
         );
         // Explicit protected profile avoids an open lookalike.
-        assert_eq!(for_name(&[open_twin.clone()], Some(&saved), None), None);
+        assert_eq!(for_name(std::slice::from_ref(&open_twin), Some(&saved), None), None);
 
         // Raw PSK is not a WPA3-SAE passphrase.
         let mut sae = home.clone();

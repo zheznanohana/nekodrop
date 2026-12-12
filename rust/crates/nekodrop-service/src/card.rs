@@ -210,10 +210,12 @@ pub struct CardBindings {
     pending: Mutex<HashMap<String, PendingBind>>,
 }
 
+type BindState = Arc<(Mutex<Option<Result<(), CardError>>>, Condvar)>;
+
 #[derive(Debug, Clone)]
 struct PendingBind {
     inf: String,
-    state: Arc<(Mutex<Option<Result<(), CardError>>>, Condvar)>,
+    state: BindState,
 }
 
 impl CardBindings {
@@ -305,7 +307,7 @@ impl CardBindings {
         key: String,
         inf: &str,
         bind_fn: F,
-    ) -> Arc<(Mutex<Option<Result<(), CardError>>>, Condvar)>
+    ) -> BindState
     where
         F: FnOnce() -> Result<(), CardError> + Send + 'static,
     {
@@ -1124,7 +1126,7 @@ mod tests {
             move || {
                 started_worker.store(true, Ordering::SeqCst);
                 let (lock, cvar) = &*release_worker;
-                let mut g = lock.lock().unwrap();
+                let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
                 while !*g {
                     g = cvar.wait(g).unwrap();
                 }
@@ -1148,7 +1150,7 @@ mod tests {
         // Release the worker and verify a subsequent wait completes cleanly.
         {
             let (lock, cvar) = &*release;
-            *lock.lock().unwrap() = true;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
             cvar.notify_all();
         }
         bindings

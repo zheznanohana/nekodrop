@@ -150,7 +150,7 @@ impl Supervisor {
         if self.lock().rt.epoch != epoch {
             return Ok(());
         }
-        if !self.lock().rt.proxy_ready && !(c.started && card::taken_by_our_proxy(&c)) {
+        if !(self.lock().rt.proxy_ready || (c.started && card::taken_by_our_proxy(&c))) {
             if let Err(e) = self.hw.bind_proxy(&c) {
                 let mut s = self.lock();
                 if s.rt.epoch == epoch {

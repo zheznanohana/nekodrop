@@ -37,6 +37,7 @@
     { "bus": "pcie", "vendorId": "8086", "deviceId": "54F0", "vendorName": "Intel", "familyName": "AX210 / AX211 / AX411", "vendorProviderPatterns": ["Intel", "Killer", "Rivet Networks"], "minBarBytes": "0x2000" },
     { "bus": "pcie", "vendorId": "8086", "deviceId": "7F70", "vendorName": "Intel", "familyName": "AX210 / AX211 / AX411", "vendorProviderPatterns": ["Intel", "Killer", "Rivet Networks"], "minBarBytes": "0x2000" },
     { "bus": "pcie", "vendorId": "8086", "deviceId": "7740", "vendorName": "Intel", "familyName": "AX203 (Bz)", "vendorProviderPatterns": ["Intel", "Killer", "Rivet Networks"], "minBarBytes": "0x2000" },
+    { "bus": "pcie", "vendorId": "8086", "deviceId": "E440", "vendorName": "Intel", "familyName": "AX211 (Panther Lake GF, experimental)", "vendorProviderPatterns": ["Intel", "Killer", "Rivet Networks"], "minBarBytes": "0x2000" },
     { "bus": "pcie", "vendorId": "8086", "deviceId": "A840", "vendorName": "Intel", "familyName": "BE201 (experimental)", "vendorProviderPatterns": ["Intel", "Killer", "Rivet Networks"], "minBarBytes": "0x2000" },
     { "bus": "pcie", "vendorId": "8086", "deviceId": "7E40", "vendorName": "Intel", "familyName": "AX211 (Ma, experimental)", "vendorProviderPatterns": ["Intel", "Killer", "Rivet Networks"], "minBarBytes": "0x2000" },
     { "bus": "pcie", "vendorId": "8086", "deviceId": "272B", "vendorName": "Intel", "familyName": "BE200 (experimental)", "vendorProviderPatterns": ["Intel", "Killer", "Rivet Networks"], "minBarBytes": "0x2000", "radioFamily": "be200" }

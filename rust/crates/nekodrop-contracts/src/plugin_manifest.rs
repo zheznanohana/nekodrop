@@ -453,8 +453,8 @@ fn setting_value(
         },
         "number" => stored.parse::<f64>().ok().and_then(|value| {
             if !value.is_finite()
-                || min.map_or(false, |min| value < min)
-                || max.map_or(false, |max| value > max)
+                || min.is_some_and(|min| value < min)
+                || max.is_some_and(|max| value > max)
             {
                 None
             } else {
@@ -885,7 +885,7 @@ impl PluginManifest {
         let lang = lang.trim();
         if !lang.is_empty() {
             wanted.push(lang);
-            if let Some(base) = lang.split(|c| c == '-' || c == '_').next() {
+            if let Some(base) = lang.split(['-', '_']).next() {
                 if !base.is_empty() && base != lang {
                     wanted.push(base);
                 }

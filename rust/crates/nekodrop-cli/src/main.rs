@@ -2,9 +2,10 @@
 //! Headless Rust CLI runner for NekoDrop backend diagnostics, manifest validation, and live service queries.
 
 use nekodrop_contracts::plugin_manifest::PluginManifest;
-use nekodrop_contracts::radio_manifest::RadioPluginManifest;
+use nekodrop_contracts::radio_manifest::{RadioBus, RadioPluginManifest};
 use nekodrop_contracts::service_protocol;
 use nekodrop_core::plugin_host::PluginHost;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -61,6 +62,7 @@ async fn cmd_status() -> std::process::ExitCode {
 fn cmd_verify_manifests(root: &Path) -> std::process::ExitCode {
     let mut errors = 0usize;
     let mut radio_ok = 0usize;
+    let mut manifest_pci_ids: BTreeSet<(String, String)> = BTreeSet::new();
     for dir in ["iwxradio", "mtradio", "mtkradio", "rtw89radio"] {
         let p = root.join(dir).join("radio.json");
         match std::fs::read_to_string(&p)
@@ -69,6 +71,14 @@ fn cmd_verify_manifests(root: &Path) -> std::process::ExitCode {
         {
             Ok(m) => {
                 radio_ok += 1;
+                for hw in &m.hardware {
+                    if hw.bus == RadioBus::Pci {
+                        manifest_pci_ids.insert((
+                            hw.vid.trim().to_ascii_uppercase(),
+                            hw.pid.trim().to_ascii_uppercase(),
+                        ));
+                    }
+                }
                 println!("OK radio  : {} ({} hw entries)", m.id, m.hardware.len());
             }
             Err(e) => {
@@ -77,6 +87,8 @@ fn cmd_verify_manifests(root: &Path) -> std::process::ExitCode {
             }
         }
     }
+
+    errors += verify_pci_catalog_consistency(root, &manifest_pci_ids);
 
     let mut module_ok = 0usize;
     let mod_root = root.join("app").join("client").join("modules");
@@ -110,6 +122,89 @@ fn cmd_verify_manifests(root: &Path) -> std::process::ExitCode {
     } else {
         std::process::ExitCode::FAILURE
     }
+}
+
+/// External winawdl rtlradio PCIe IDs that live in regproxy INF but have no in-tree radio.json.
+fn is_external_rtlradio_pci(vid: &str, pid: &str) -> bool {
+    vid == "10EC" && matches!(pid, "B852" | "B85B" | "C852")
+}
+
+/// Extracts uppercase `(VID, PID)` pairs from `PCI\VEN_XXXX&DEV_YYYY` tokens in an INF file.
+fn extract_inf_pci_ids(content: &str) -> BTreeSet<(String, String)> {
+    let mut ids = BTreeSet::new();
+    let upper = content.to_ascii_uppercase();
+    let bytes = upper.as_bytes();
+    let needle = b"PCI\\VEN_";
+    let mut pos = 0usize;
+    while let Some(found) = upper[pos..].find("PCI\\VEN_") {
+        let start = pos + found + needle.len();
+        if start + 13 <= bytes.len() && &bytes[start + 4..start + 9] == b"&DEV_" {
+            let vid = &upper[start..start + 4];
+            let pid = &upper[start + 9..start + 13];
+            if vid.bytes().all(|b| b.is_ascii_hexdigit())
+                && pid.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                ids.insert((vid.to_string(), pid.to_string()));
+            }
+        }
+        pos = start;
+    }
+    ids
+}
+
+fn verify_pci_catalog_consistency(
+    root: &Path,
+    manifest_pci_ids: &BTreeSet<(String, String)>,
+) -> usize {
+    let mut errors = 0usize;
+    let inf_path = root.join("driver").join("regproxy").join("winawdl_regproxy.inf");
+    if let Ok(inf_text) = std::fs::read_to_string(&inf_path) {
+        let inf_ids = extract_inf_pci_ids(&inf_text);
+        for (vid, pid) in manifest_pci_ids {
+            if !inf_ids.contains(&(vid.clone(), pid.clone())) {
+                errors += 1;
+                eprintln!(
+                    "FAIL drift: PCI {vid}:{pid} in radio.json is missing from {}",
+                    inf_path.display()
+                );
+            }
+        }
+        for (vid, pid) in &inf_ids {
+            if !is_external_rtlradio_pci(vid, pid)
+                && !manifest_pci_ids.contains(&(vid.clone(), pid.clone()))
+            {
+                errors += 1;
+                eprintln!(
+                    "FAIL drift: PCI {vid}:{pid} in {} is missing from in-tree radio.json manifests",
+                    inf_path.display()
+                );
+            }
+        }
+        println!(
+            "OK pci-inf: {} in-tree radio.json PCI IDs cross-checked against {} INF entries",
+            manifest_pci_ids.len(),
+            inf_ids.len()
+        );
+    }
+
+    for (label, rel) in [
+        ("C# CardCatalog.cs", "app/service/CardCatalog.cs"),
+        ("Rust card_catalog.rs", "rust/crates/nekodrop-service/src/card_catalog.rs"),
+    ] {
+        let path = root.join(rel);
+        if let Ok(src) = std::fs::read_to_string(&path) {
+            let upper = src.to_ascii_uppercase();
+            for (vid, pid) in manifest_pci_ids {
+                let quoted_pid = format!("\"{pid}\"");
+                if !upper.contains(&quoted_pid) {
+                    errors += 1;
+                    eprintln!("FAIL drift: PCI {vid}:{pid} in radio.json is missing from {label}");
+                }
+            }
+        }
+    }
+
+    errors
 }
 
 fn cmd_plugins(root: &Path) -> std::process::ExitCode {
@@ -151,4 +246,23 @@ fn cmd_selftest() -> std::process::ExitCode {
         "nekodrop-cli (rust) selftest: ok ({mod_count} core modules, identity/net/engine checks ok)"
     );
     std::process::ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_inf_pci_ids_parses_mixed_case_and_subsys() {
+        let sample = r#"
+%DeviceDesc% = RegProxy, PCI\VEN_8086&DEV_E440&SUBSYS_00948086
+%DeviceDesc% = RegProxy, pci\ven_14c3&dev_7925
+%DeviceDesc% = RegProxy, PCI\VEN_10EC&DEV_8922
+"#;
+        let ids = extract_inf_pci_ids(sample);
+        assert!(ids.contains(&("8086".into(), "E440".into())));
+        assert!(ids.contains(&("14C3".into(), "7925".into())));
+        assert!(ids.contains(&("10EC".into(), "8922".into())));
+        assert_eq!(ids.len(), 3);
+    }
 }
