@@ -4,7 +4,7 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Threading;
+using System.Threading.Channels;
 
 namespace NekoDrop;
 
@@ -56,8 +56,10 @@ public static class RustCoreBridge
         cts.CancelAfter(timeout);
         try
         {
+            var drain = proc.StandardError.BaseStream.CopyToAsync(Stream.Null, cts.Token);
             var output = await proc.StandardOutput.ReadToEndAsync(cts.Token).ConfigureAwait(false);
             await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+            await drain.ConfigureAwait(false);
             if (proc.ExitCode != 0 || string.IsNullOrWhiteSpace(output)) return null;
             return JsonNode.Parse(output);
         }
@@ -86,16 +88,35 @@ public static class RustCoreBridge
     /// </summary>
     public sealed class DaemonSession : IDisposable
     {
-        readonly Process _proc;
-        readonly SemaphoreSlim _gate = new(1, 1);
+        readonly object _sync = new();
+        readonly Func<Process?> _launch;
+        readonly TimeSpan _timeout;
+        // Notifications invalidate cached state. A slow UI must never block reply routing.
+        readonly Channel<JsonObject> _events = Channel.CreateBounded<JsonObject>(
+            new BoundedChannelOptions(128) { FullMode = BoundedChannelFullMode.DropOldest });
+        Connection? _active;
+        bool _disposed;
         long _nextId;
 
-        DaemonSession(Process proc) => _proc = proc;
+        public ChannelReader<JsonObject> Events => _events.Reader;
 
-        public static DaemonSession? Start()
+        internal DaemonSession(Func<Process?> launch, TimeSpan timeout)
         {
-            var exe = Binary();
+            _launch = launch;
+            _timeout = timeout;
+        }
+
+        public static DaemonSession? Start() => Start(Binary());
+
+        internal static DaemonSession? Start(string? exe)
+        {
             if (exe is null) return null;
+            var session = new DaemonSession(() => Launch(exe), TimeSpan.FromSeconds(30));
+            return session.Connect() is null ? null : session;
+        }
+
+        static Process? Launch(string exe)
+        {
             var start = new ProcessStartInfo(exe)
             {
                 UseShellExecute = false,
@@ -108,52 +129,164 @@ public static class RustCoreBridge
                 StandardErrorEncoding = Encoding.UTF8,
             };
             start.ArgumentList.Add("daemon");
-            var proc = Process.Start(start);
-            return proc is null ? null : new DaemonSession(proc);
+            start.ArgumentList.Add("--events");
+            return Process.Start(start);
         }
 
-        public async Task<JsonNode?> CallAsync(string method, JsonObject? parameters = null, CancellationToken ct = default)
+        Connection? Connect()
         {
-            await _gate.WaitAsync(ct).ConfigureAwait(false);
+            lock (_sync)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_active is not null && !_active.Process.HasExited) return _active;
+                try
+                {
+                    var process = _launch();
+                    if (process is null) return null;
+                    var connection = new Connection(process);
+                    _active = connection;
+                    _ = Task.Run(() => ReadAsync(connection));
+                    return connection;
+                }
+                catch (System.ComponentModel.Win32Exception) { return null; }
+            }
+        }
+
+        sealed class Connection(Process process)
+        {
+            public readonly Process Process = process;
+            public readonly StreamWriter Input = process.StandardInput;
+            public readonly SemaphoreSlim Writer = new(1, 1);
+            public readonly Dictionary<long, TaskCompletionSource<JsonNode?>> Pending = new();
+        }
+
+        async Task ReadAsync(Connection connection)
+        {
+            var process = connection.Process;
+            var drain = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
             try
             {
-                if (_proc.HasExited) return null;
-                var id = Interlocked.Increment(ref _nextId);
-                var req = new JsonObject
+                while (await process.StandardOutput.ReadLineAsync().ConfigureAwait(false) is { } line)
                 {
-                    ["id"] = id,
-                    ["method"] = method,
-                    ["params"] = parameters ?? new JsonObject(),
-                };
-                await _proc.StandardInput.WriteLineAsync(req.ToJsonString().AsMemory(), ct).ConfigureAwait(false);
-                await _proc.StandardInput.FlushAsync(ct).ConfigureAwait(false);
-                var line = await _proc.StandardOutput.ReadLineAsync(ct).ConfigureAwait(false);
-                return string.IsNullOrWhiteSpace(line) ? null : JsonNode.Parse(line);
+                    if (JsonNode.Parse(line) is not JsonObject frame) break;
+                    lock (_sync)
+                    {
+                        if (_active != connection) continue;
+                        if (frame["event"] is JsonValue name && name.TryGetValue<string>(out _))
+                            _events.Writer.TryWrite(frame);
+                        else if (frame["id"] is JsonValue key && key.TryGetValue<long>(out var id)
+                            && frame["ok"] is JsonValue ok && ok.TryGetValue<bool>(out _))
+                        {
+                            // A late response for a cancelled call has no waiter.
+                            if (connection.Pending.Remove(id, out var waiter)) waiter.TrySetResult(frame);
+                        }
+                        else break;
+                    }
+                }
             }
-            catch (Exception e) when (e is IOException or JsonException or OperationCanceledException)
-            {
-                return null;
-            }
+            catch (Exception e) when (e is IOException or JsonException or InvalidOperationException) { }
             finally
             {
-                _gate.Release();
+                Disconnect(connection);
+                try { await drain.ConfigureAwait(false); } catch (IOException) { }
+                process.Dispose();
             }
+        }
+
+        void Disconnect(Connection connection)
+        {
+            lock (_sync)
+            {
+                if (_active == connection)
+                {
+                    _active = null;
+                    _events.Writer.TryWrite(new JsonObject { ["event"] = "daemon.disconnected" });
+                }
+                foreach (var waiter in connection.Pending.Values) waiter.TrySetResult(null);
+                connection.Pending.Clear();
+            }
+            try { connection.Process.Kill(entireProcessTree: true); }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        }
+
+        // Own the writer until a whole frame is flushed, even if the caller stops waiting.
+        // A failed or timed-out write makes the stream unusable for subsequent frames.
+        async Task WriteAsync(Connection connection, string line)
+        {
+            try
+            {
+                using var timeout = new CancellationTokenSource(_timeout);
+                await connection.Input.WriteLineAsync(line).WaitAsync(timeout.Token).ConfigureAwait(false);
+                await connection.Input.FlushAsync().WaitAsync(timeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is IOException or InvalidOperationException or OperationCanceledException)
+            {
+                Disconnect(connection);
+            }
+            finally { connection.Writer.Release(); }
+        }
+
+        /// <summary>Returns the complete response envelope or null on transport failure.
+        /// Cancellation stops waiting. An already submitted operation may still complete.</summary>
+        public async Task<JsonNode?> CallAsync(string method, JsonObject? parameters = null, CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            var id = Interlocked.Increment(ref _nextId);
+            var line = JsonSerializer.Serialize(new { id, method, @params = parameters ?? new JsonObject() });
+            var connection = Connect();
+            if (connection is null) return null;
+            var reply = new TaskCompletionSource<JsonNode?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(_timeout);
+            var token = deadline.Token;
+            try
+            {
+                await connection.Writer.WaitAsync(token).ConfigureAwait(false);
+                lock (_sync)
+                {
+                    if (_active != connection || token.IsCancellationRequested)
+                    {
+                        connection.Writer.Release();
+                        ct.ThrowIfCancellationRequested();
+                        return null;
+                    }
+                    connection.Pending.Add(id, reply);
+                }
+                _ = WriteAsync(connection, line);
+                return await reply.Task.WaitAsync(token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                Disconnect(connection);
+                return null;
+            }
+            finally { lock (_sync) connection.Pending.Remove(id); }
         }
 
         public void Dispose()
         {
+            Connection? connection;
+            lock (_sync)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                connection = _active;
+                _active = null;
+                _events.Writer.TryComplete();
+            }
+            if (connection is null) return;
+            // EOF lets the daemon finish accepted work without blocking on a quit write.
             try
             {
-                if (!_proc.HasExited)
+                if (connection.Writer.Wait(0))
                 {
-                    _proc.StandardInput.WriteLine("{\"id\":0,\"method\":\"quit\"}");
-                    _proc.StandardInput.Flush();
-                    if (!_proc.WaitForExit(1500)) _proc.Kill(entireProcessTree: true);
+                    try { connection.Input.Close(); }
+                    finally { connection.Writer.Release(); }
+                    connection.Process.WaitForExit(1500);
                 }
             }
-            catch (Exception) { }
-            _proc.Dispose();
-            _gate.Dispose();
+            catch (Exception e) when (e is IOException or InvalidOperationException) { }
+            Disconnect(connection);
         }
     }
 }

@@ -150,6 +150,10 @@ if ($conflicts.Count -gt 0) {
 Copy-Item "$pubSvc\*" $stage -Recurse -Force
 Copy-Item "$pubCli\*" $stage -Recurse -Force
 
+dotnet publish "$repo\app\NekoDrop.PluginHost\NekoDrop.PluginHost.csproj" -c Release -o "$repo\build\publish-plugin-host" --nologo -v q @publishArgs
+if ($LASTEXITCODE -ne 0) { throw 'Sandbox relay publish failed' }
+Copy-Item "$repo\build\publish-plugin-host\nekodrop-plugin-host.*" $stage -Force
+
 'rust backend (nekodrop-airdrop, nekodrop-flclash-link, nekodrop-cli, nekodrop-service-rs)'
 $cargo = (Get-Command cargo -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
 if (-not $cargo -and (Test-Path "$env:USERPROFILE\.cargo\bin\cargo.exe")) { $cargo = "$env:USERPROFILE\.cargo\bin\cargo.exe" }
@@ -163,6 +167,9 @@ Copy-Item "$repo\rust\target\release\nekodrop-airdrop.exe" "$stage\nekodrop-aird
 Copy-Item "$repo\rust\target\release\nekodrop-flclash-link.exe" "$stage\nekodrop-flclash-link.exe" -Force
 Copy-Item "$repo\rust\target\release\nekodrop-cli.exe" "$stage\nekodrop-cli.exe" -Force
 Copy-Item "$repo\rust\target\release\nekodrop-service.exe" "$stage\nekodrop-service-rs.exe" -Force
+foreach ($protocol in 'localsend', 'mta', 'quickshare', 'huaweishare', 'xiaomi') {
+  Copy-Item "$repo\rust\target\release\nekodrop-$protocol.exe" $stage -Force
+}
 # The AirDrop engine's identity (Windows CNG) and TLS handshake, offline.
 & "$stage\nekodrop-airdrop.exe" --selftest
 if ($LASTEXITCODE -ne 0) { throw 'Rust nekodrop-airdrop self-test failed' }

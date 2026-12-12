@@ -5,37 +5,44 @@
 //! over a single long-lived `stdin`/`stdout` JSON-Lines session without FFI
 //! lifetime hazards.
 
-use crate::history::TransferHistory;
-use crate::plugin_host::PluginHost;
+use crate::persistence::AppPaths;
 use crate::plugin_runtime;
+use crate::runtime::CoreRuntime;
 use crate::sandbox;
-use crate::settings::Settings;
 use crate::store;
 use crate::system::{self, QuickMode};
 use crate::updater::{self, NumericVersion};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::Path;
 
 pub struct DaemonState {
-    pub settings: Settings,
-    pub history_path: PathBuf,
-    pub plugins_dir: PathBuf,
-}
-
-impl Default for DaemonState {
-    fn default() -> Self {
-        Self {
-            settings: Settings::default(),
-            history_path: PathBuf::from("history.json"),
-            plugins_dir: PathBuf::from("plugins"),
-        }
-    }
+    runtime: CoreRuntime,
 }
 
 impl DaemonState {
+    pub fn open() -> std::io::Result<Self> {
+        Ok(Self {
+            runtime: CoreRuntime::open()?,
+        })
+    }
+
+    pub fn new(paths: AppPaths) -> Self {
+        Self {
+            runtime: CoreRuntime::new(paths, Vec::new()),
+        }
+    }
+
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Value> {
+        self.runtime.subscribe()
+    }
+
+    pub async fn shutdown(self) {
+        self.runtime.shutdown().await;
+    }
+
     /// Handles one JSON-Lines RPC request `{"id": ..., "method": "...", "params": {...}}`
     /// and returns a JSON response `{"id": ..., "ok": true/false, "result": ... | "error": ...}`.
-    pub fn handle_request(&mut self, req: &Value) -> Value {
+    pub fn handle_request(&self, req: &Value) -> Value {
         let id = req.get("id").cloned().unwrap_or(Value::Null);
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
         let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -46,18 +53,26 @@ impl DaemonState {
         }
     }
 
-    fn dispatch(&mut self, method: &str, params: &Value) -> Result<Value, String> {
+    fn dispatch(&self, method: &str, params: &Value) -> Result<Value, String> {
         match method {
             "ping" => Ok(json!({ "pong": true, "version": env!("CARGO_PKG_VERSION") })),
-            "settings.get" => serde_json::to_value(&self.settings).map_err(|e| e.to_string()),
+            "plugin.reply" | "protocol.start" | "protocol.stop" | "protocol.look"
+            | "transfer.send" | "transfer.answer" | "transfer.cancel" => {
+                self.runtime.protocol(method, params)
+            }
+            "runtime.status" => Ok(self.runtime.status()),
+            "settings.get" => {
+                serde_json::to_value(self.runtime.settings().map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())
+            }
             "settings.set" => {
-                let next: Settings =
-                    serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
-                self.settings = next;
+                self.runtime
+                    .update_settings(params)
+                    .map_err(|e| e.to_string())?;
                 Ok(json!({ "saved": true }))
             }
             "history.list" => {
-                let items = TransferHistory::load(&self.history_path);
+                let items = self.runtime.history();
                 serde_json::to_value(items).map_err(|e| e.to_string())
             }
             "sandbox.info" => {
@@ -74,27 +89,10 @@ impl DaemonState {
                     "firewallRule": fw,
                 }))
             }
-            "plugins.list" => {
-                let dir = params
-                    .get("dir")
-                    .and_then(Value::as_str)
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| self.plugins_dir.clone());
-                let host = PluginHost::load(&dir);
-                let items: Vec<Value> = host
-                    .engines
-                    .iter()
-                    .map(|e| {
-                        json!({
-                            "id": e.manifest.id,
-                            "version": e.manifest.version,
-                            "api": e.manifest.api,
-                            "kind": e.manifest.kind,
-                        })
-                    })
-                    .collect();
-                Ok(json!({ "plugins": items, "broken": host.broken }))
-            }
+            "plugins.list" => Ok(self
+                .runtime
+                .plugins(params.get("dir").and_then(Value::as_str).map(Path::new))),
+            "plugins.reload" => Ok(self.runtime.reload_plugins()),
             "updater.parse" => {
                 let current_raw = params
                     .get("currentVersion")
@@ -124,15 +122,15 @@ impl DaemonState {
                     .unwrap_or("");
                 let verified = store::verify_index_signature(index_json.as_bytes(), sig, None);
                 let mut problems = Vec::new();
-                let plugins = store::parse_index(
+                let plugins =
+                    store::parse_index(index_json, store::OFFICIAL_SOURCE, verified, &mut problems)
+                        .unwrap_or_default();
+                let themes = store::parse_themes(
                     index_json,
                     store::OFFICIAL_SOURCE,
                     verified,
                     &mut problems,
-                )
-                .unwrap_or_default();
-                let themes =
-                    store::parse_themes(index_json, store::OFFICIAL_SOURCE, verified, &mut problems);
+                );
                 Ok(json!({
                     "verified": verified,
                     "pluginCount": plugins.len(),
@@ -172,7 +170,8 @@ mod tests {
 
     #[test]
     fn daemon_rpc_ping_sandbox_and_mode() {
-        let mut d = DaemonState::default();
+        let dir = tempfile::tempdir().unwrap();
+        let d = DaemonState::new(AppPaths::new(dir.path(), dir.path()));
         let pong = d.handle_request(&json!({"id": 1, "method": "ping"}));
         assert_eq!(pong["ok"], true);
         assert_eq!(pong["result"]["pong"], true);
@@ -183,7 +182,10 @@ mod tests {
             "params": { "moduleId": "org.example.demo" }
         }));
         assert_eq!(sb["ok"], true);
-        assert_eq!(sb["result"]["containerName"], "nekodrop.module.org.example.demo");
+        assert_eq!(
+            sb["result"]["containerName"],
+            "nekodrop.module.org.example.demo"
+        );
 
         let mode = d.handle_request(&json!({
             "id": 3,
@@ -191,5 +193,52 @@ mod tests {
             "params": { "requested": "concurrent", "supportsConcurrent": false }
         }));
         assert_eq!(mode["result"]["mode"], "ondemand");
+    }
+
+    #[test]
+    fn settings_survive_restart_and_preserve_other_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let make = || DaemonState::new(AppPaths::new(&data, dir.path()));
+        let d = make();
+        let set = |params: Value| json!({"method":"settings.set","params":params});
+        let get = json!({"method":"settings.get"});
+        assert_eq!(d.handle_request(&set(json!({"Language":"zh"})))["ok"], true);
+        let path = data.join("settings.json");
+        std::fs::write(&path,json!({"Ask":false,"Language":"zh","CustomSaveFolder":"D:/Drop","PluginSettings":{"demo":{"key":"value"}}}).to_string()).unwrap();
+        assert_eq!(
+            d.handle_request(&get)["result"]["AutoAcceptMode"],
+            "everyone"
+        );
+        assert_eq!(
+            d.handle_request(&set(json!({"DeviceName":"猫","AutoAcceptMode":"off"})))["ok"],
+            true
+        );
+        let loaded = make().handle_request(&get);
+        assert_eq!(loaded["result"]["DeviceName"], "猫");
+        assert_eq!(loaded["result"]["Language"], "zh");
+        assert_eq!(loaded["result"]["SaveFolder"], "D:/Drop");
+        assert_eq!(loaded["result"]["Ask"], true);
+        let doc: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(doc["PluginSettings"]["demo"]["key"], "value");
+    }
+
+    #[test]
+    fn invalid_settings_and_io_errors_never_report_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::new(dir.path(), dir.path());
+        let path = paths.settings.clone();
+        let d = DaemonState::new(paths);
+        let set = json!({"method":"settings.set","params":{"Language":"en"}});
+        assert_eq!(
+            d.handle_request(&json!({"method":"settings.set","params":{"Language":42}}))["ok"],
+            false
+        );
+        assert!(!path.exists());
+        std::fs::write(&path, "broken").unwrap();
+        assert_eq!(d.handle_request(&set)["ok"], false);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "broken");
+        let blocked = DaemonState::new(AppPaths::new(&path, dir.path()));
+        assert_eq!(blocked.handle_request(&set)["ok"], false);
     }
 }

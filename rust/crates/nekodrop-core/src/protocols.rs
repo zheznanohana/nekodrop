@@ -32,6 +32,11 @@ pub trait ShareProtocol: Send + Sync {
     fn look(&self, on: bool);
     fn answer(&self, id: &str, accept: bool);
     fn cancel(&self, id: &str);
+    fn stop(&self) {}
+    fn submit(&self, _command: &Value) -> Result<(), String> {
+        Err("protocol does not support RPC commands".into())
+    }
+    fn online(&self) -> bool { true }
     fn send_files(&self, id: &str, peer: &str, files: &[String]);
     fn send_urls(&self, _id: &str, _peer: &str, _urls: &[String]) {}
     fn set_radio_yield(&self, _on: bool) {}
@@ -77,6 +82,15 @@ impl ProtocolHost {
         }
         self.specs.push(spec);
         Ok(())
+    }
+
+    pub fn contains(&self,name:&str)->bool {self.specs.iter().any(|s|s.name==name)}
+    pub fn supports_urls(&self,name:&str)->bool {self.specs.iter().any(|s|s.name==name && s.sends_urls)}
+    pub fn remove(&mut self, name: &str) {
+        if let Some(engine) = self.live.remove(name) { engine.stop(); }
+        self.specs.retain(|spec| spec.name != name);
+        self.readiness.remove(name);
+        self.radio_yield.remove(name);
     }
 
     pub fn spec_for_peer(&self, id: &str) -> Option<&ProtocolSpec> {
@@ -129,6 +143,7 @@ impl ProtocolHost {
                 engine.apply(settings);
                 if !want {
                     self.live.remove(&spec.name);
+                    engine.stop();
                 }
                 continue;
             }
@@ -150,6 +165,15 @@ impl ProtocolHost {
             }
             self.live.insert(spec.name.clone(), engine);
         }
+    }
+
+    pub fn shutdown(&mut self) {
+        for (_, engine) in self.live.drain() {
+            engine.stop();
+        }
+        self.looking = false;
+        self.last_service_state = None;
+        self.radio_yield.clear();
     }
 
     pub fn look(&mut self, on: bool) {

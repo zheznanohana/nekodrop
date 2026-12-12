@@ -1,0 +1,539 @@
+// SPDX-License-Identifier: GPL-2.0-only
+//! Supervised protocol processes. Only fixed application binaries are launched here.
+use crate::{
+    airdrop_engine::{AirdropEngine, AirdropOptions},
+    identity,
+    networking::LanAddress,
+    plugin_host::{IncomingDecision, PluginBridgeEngine, WorkerSink},
+    plugin_runtime::BridgeWorker,
+    protocols::{ProtocolSpec, Readiness, ShareProtocol},
+    settings::Settings,
+};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+use tokio::{
+    sync::{broadcast, mpsc, watch},
+    task::JoinHandle,
+    time::{sleep, timeout},
+};
+
+type Network = (String, u8);
+type Bus = broadcast::Sender<Value>;
+pub type Tasks = Arc<Mutex<Vec<JoinHandle<()>>>>;
+
+#[derive(Clone)]
+pub struct Launch {
+    pub name: String,
+    pub app: PathBuf,
+    pub plugin: Option<Arc<PluginBridgeEngine>>,
+    pub events: Bus,
+    pub tasks: Tasks,
+}
+
+impl Launch {
+    pub fn enabled(&self, s: &Settings) -> bool {
+        match self.name.as_str() {
+            "airdrop" => s.discoverable,
+            "localsend" => s.local_send_on,
+            "quickshare" => s.quick_share_on,
+            "mta" => s.mta_on,
+            "xiaomi" => s.xiaomi_share_on,
+            "huaweishare" => s.huawei_share_on,
+            _ => self
+                .plugin
+                .as_ref()
+                .is_some_and(|p| !s.plugins_off.contains(&p.manifest.id)),
+        }
+    }
+
+    pub fn program(&self) -> PathBuf {
+        let stem = if self.plugin.is_some() {
+            "plugin-host"
+        } else {
+            &self.name
+        };
+        self.app.join(format!("nekodrop-{stem}.exe"))
+    }
+
+    pub fn spec(self) -> ProtocolSpec {
+        let enabled = self.clone();
+        let peer = self.plugin.clone();
+        let request = peer.clone();
+        let (peer_prefix, request_prefix) = match self.name.as_str() {
+            "localsend" => ("ls:", "lsr:"),
+            "mta" => ("mta:", "mr:"),
+            "xiaomi" => ("mi:", "xr:"),
+            "quickshare" => ("qs:", "qr:"),
+            "huaweishare" => ("hw:", "hr:"),
+            _ => ("", ""),
+        };
+        ProtocolSpec {
+            name: self.name.clone(),
+            enabled: Box::new(move |s| enabled.enabled(s)),
+            owns_peer: Box::new(move |id| {
+                (!peer_prefix.is_empty() && id.starts_with(peer_prefix))
+                    || peer.as_ref().is_some_and(|p| p.is_peer(id))
+            }),
+            owns_request: Box::new(move |id| {
+                (!request_prefix.is_empty() && id.starts_with(request_prefix))
+                    || request.as_ref().is_some_and(|p| p.is_request(id))
+            }),
+            detect: Box::new(Readiness::yes),
+            sends_urls: self.plugin.as_ref().map_or_else(
+                || matches!(self.name.as_str(), "airdrop" | "localsend" | "quickshare"),
+                |p| p.sends_urls(),
+            ),
+            untrusted_names: self.name != "airdrop",
+            resident: false,
+            create: Box::new(move || Adapter::start(self.clone())),
+        }
+    }
+
+    fn emit(&self, event: &str, data: Value) {
+        let _ = self
+            .events
+            .send(json!({"event":event,"protocol":self.name,"data":data}));
+    }
+
+    async fn spawn(&self, mut settings: Settings, net: &Network) -> Result<Child, String> {
+        let binary = self.program();
+        if !binary.is_file() {
+            return Err("protocol executable unavailable".into());
+        }
+        if self.name == "airdrop" {
+            let preserve = settings.preserve_timestamps;
+            let opts =
+                AirdropOptions::from_settings(&mut settings, preserve, Some(identity::keys_dir()));
+            let mut engine = AirdropEngine::start_with_spec(
+                &crate::airdrop_engine::build_launch_spec(binary, &opts),
+            )
+            .map_err(|e| e.to_string())?;
+            // No UI log consumer yet. Dropping the receiver keeps stderr draining.
+            drop(engine.take_logs());
+            return Ok(Child::Air(Box::new(engine)));
+        }
+        let args = if let Some(p) = &self.plugin {
+            vec![p.manifest.id.clone(), net.0.clone(), net.1.to_string()]
+        } else {
+            vec![
+                "--name".into(),
+                settings.device_name,
+                "--folder".into(),
+                settings.save_folder,
+                "--address".into(),
+                net.0.clone(),
+                "--prefix".into(),
+                net.1.to_string(),
+            ]
+        };
+        let mut worker =
+            BridgeWorker::spawn(&binary, &args, Some(&self.app), &[]).map_err(|e| e.to_string())?;
+        if let Some(p) = &self.plugin {
+            let ack = timeout(Duration::from_secs(5), worker.events.recv())
+                .await
+                .ok()
+                .flatten();
+            let Some(denied) = ack
+                .as_ref()
+                .filter(|v| v["ready"] == true)
+                .and_then(|v| v["denied"].as_array())
+            else {
+                worker.stop().await;
+                return Err("AppContainer launch failed".into());
+            };
+            for permission in &p.manifest.permissions {
+                p.set_permission_denied(permission, denied.iter().any(|v| v == permission));
+            }
+        } else {
+            worker
+                .send_json(&json!({"do":"config","values":{
+                    "preserveTimestamps":settings.preserve_timestamps,
+                    "discoverable":settings.discoverable,
+                    "takeAll":false
+                }}))
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(Child::Bridge(Box::new(worker)))
+    }
+}
+
+enum Child {
+    Air(Box<AirdropEngine>),
+    Bridge(Box<BridgeWorker>),
+}
+impl Child {
+    async fn recv(&mut self) -> Option<Value> {
+        match self {
+            Self::Air(a) => a.recv_event().await.map(|e| Value::Object(e.payload)),
+            Self::Bridge(w) => w.events.recv().await,
+        }
+    }
+    async fn send(&mut self, msg: &Value) -> bool {
+        timeout(Duration::from_secs(3), async {
+            match self {
+                Self::Air(a) => a.send_raw(msg).await,
+                Self::Bridge(w) => w.send_json(msg).await.is_ok(),
+            }
+        })
+        .await
+        .unwrap_or(false)
+    }
+    async fn stop(&mut self) {
+        match self {
+            Self::Air(a) => {
+                let _ = a.stop().await;
+            }
+            Self::Bridge(w) => w.stop().await,
+        }
+    }
+}
+
+struct Sink(mpsc::Sender<Value>);
+impl WorkerSink for Sink {
+    fn write_line(&self, line: &str) -> bool {
+        serde_json::from_str(line).is_ok_and(|v| self.0.try_send(v).is_ok())
+    }
+    fn is_alive(&self) -> bool {
+        !self.0.is_closed()
+    }
+    fn stop(&self) {
+        let _ = self.0.try_send(json!({"do":"quit"}));
+    }
+}
+
+#[derive(Default)]
+struct Session {
+    input: Mutex<Option<mpsc::Sender<Value>>>,
+    looking: AtomicBool,
+    sends: Mutex<HashSet<String>>,
+    calls: Mutex<HashMap<String, (i64, Instant)>>,
+}
+struct Adapter {
+    plugin: Option<Arc<PluginBridgeEngine>>,
+    session: Arc<Session>,
+    config: watch::Sender<Option<Settings>>,
+}
+
+impl Adapter {
+    fn start(launch: Launch) -> Arc<Self> {
+        let (config, rx) = watch::channel(None);
+        let session = Arc::new(Session::default());
+        let adapter = Arc::new(Self {
+            plugin: launch.plugin.clone(),
+            session: session.clone(),
+            config,
+        });
+        let tasks = launch.tasks.clone();
+        let mut handles = tasks.lock().unwrap();
+        handles.retain(|t| !t.is_finished());
+        handles.push(tokio::spawn(supervise(launch, session, rx)));
+        adapter
+    }
+}
+
+impl ShareProtocol for Adapter {
+    fn apply(&self, s: &Settings) {
+        self.config.send_if_modified(|current| {
+            if current.as_ref().is_some_and(|old| {
+                old.device_name == s.device_name
+                    && old.save_folder == s.save_folder
+                    && old.preserve_timestamps == s.preserve_timestamps
+                    && old.discoverable == s.discoverable
+                    && old.ask == s.ask
+                    && old.service_id == s.service_id
+                    && old.apple_id_on == s.apple_id_on
+                    && old.media_format == s.media_format
+                    && old.receive == s.receive
+            }) {
+                return false;
+            }
+            *current = Some(s.clone());
+            true
+        });
+    }
+    fn stop(&self) {
+        self.config.send_replace(None);
+    }
+    fn online(&self) -> bool {
+        self.session.input.lock().unwrap().is_some()
+    }
+    fn look(&self, on: bool) {
+        self.session.looking.store(on, Ordering::Release);
+        let _ = self.submit(&json!({"do":"look","on":on}));
+    }
+    fn answer(&self, id: &str, accept: bool) {
+        let _ = self.submit(&json!({"do":"answer","id":id,"accept":accept}));
+    }
+    fn cancel(&self, id: &str) {
+        let _ = self.submit(&json!({"do":"cancel","id":id}));
+    }
+    fn send_files(&self, id: &str, peer: &str, files: &[String]) {
+        let _ = self.submit(&json!({"do":"send","id":id,"peer":peer,"files":files}));
+    }
+    fn send_urls(&self, id: &str, peer: &str, urls: &[String]) {
+        let _ = self.submit(&json!({"do":"send_urls","id":id,"peer":peer,"urls":urls}));
+    }
+    fn set_radio_yield(&self, on: bool) {
+        if let Some(p) = &self.plugin {
+            p.set_radio_yield(on)
+        }
+    }
+    fn submit(&self, cmd: &Value) -> Result<(), String> {
+        if cmd["do"] == "reply" {
+            let plugin = self.plugin.as_ref().ok_or("not a plugin")?;
+            let mut calls = self.session.calls.lock().unwrap();
+            let key = cmd["id"].as_str().ok_or("missing call ID")?;
+            let (seq, _) = calls.get(key).ok_or("expired plugin call")?;
+            let reply = json!({"do":"reply","seq":seq,"ok":cmd["ok"],"error":cmd["error"],"text":cmd["text"],"button":cmd["button"]});
+            if !plugin.post_command(&reply) {
+                return Err("plugin offline or busy".into());
+            }
+            calls.remove(key);
+            return Ok(());
+        }
+        if matches!(cmd["do"].as_str(), Some("send" | "send_urls")) {
+            let id = cmd["id"].as_str().ok_or("missing send ID")?;
+            if id.starts_with("plugin:") || id.starts_with("pluginreq:") {
+                return Err("reserved send ID".into());
+            }
+            let mut sends = self.session.sends.lock().unwrap();
+            if sends.contains(id) {
+                return Err("duplicate send ID".into());
+            }
+            self.queue(cmd)?;
+            sends.insert(id.to_owned());
+            return Ok(());
+        }
+        self.queue(cmd)
+    }
+}
+
+impl Adapter {
+    fn queue(&self, cmd: &Value) -> Result<(), String> {
+        if let Some(p) = &self.plugin {
+            use nekodrop_contracts::plugin_manifest::permissions;
+            let id = cmd["id"].as_str().unwrap_or("");
+            match cmd["do"].as_str() {
+                Some("send" | "send_urls") => {
+                    if !p.is_peer(cmd["peer"].as_str().unwrap_or("")) {
+                        return Err("wrong plugin peer".into());
+                    }
+                    if (cmd["do"] == "send" && !p.allows(permissions::SEND_FILES))
+                        || (cmd["do"] == "send_urls" && !p.sends_urls())
+                    {
+                        return Err("send permission denied".into());
+                    }
+                }
+                Some("answer") if !p.is_request(id) || !p.allows(permissions::RECEIVE_FILES) => {
+                    return Err("wrong plugin request".into())
+                }
+                Some("cancel") if id.starts_with("pluginreq:") && !p.is_request(id) => {
+                    return Err("wrong plugin request".into())
+                }
+                _ => {}
+            }
+            if p.post_command(cmd) {
+                return Ok(());
+            }
+        } else if let Some(tx) = self.session.input.lock().unwrap().as_ref() {
+            if tx.try_send(cmd.clone()).is_ok() {
+                return Ok(());
+            }
+        }
+        Err("worker is offline or busy".into())
+    }
+}
+
+fn network() -> Network {
+    LanAddress::pick_ipv4_with_prefix(None)
+        .map(|(ip, prefix)| (ip.to_string(), prefix))
+        .unwrap_or_default()
+}
+
+// A lost LAN must stop LAN-only workers even if they support address updates.
+fn keep_worker(plugin: Option<&PluginBridgeEngine>, current: &Network, next: &Network) -> bool {
+    current == next
+        || plugin.is_some_and(|p| {
+            (!next.0.is_empty() || p.runs_without_lan()) && p.update_network(&next.0, next.1)
+        })
+}
+
+fn expire_calls(session: &Session, plugin: &PluginBridgeEngine) {
+    session.calls.lock().unwrap().retain(|_, (seq, when)| {
+        if when.elapsed() < Duration::from_secs(60) {
+            return true;
+        }
+        plugin.post_command(&json!({"do":"reply","seq":seq,"ok":false,"error":"host timeout"}));
+        false
+    });
+}
+
+async fn supervise(
+    launch: Launch,
+    session: Arc<Session>,
+    mut config: watch::Receiver<Option<Settings>>,
+) {
+    if config.changed().await.is_err() {
+        return;
+    }
+    let mut retry = 1;
+    loop {
+        let Some(settings) = config.borrow_and_update().clone() else {
+            break;
+        };
+        let mut net = network();
+        if net.0.is_empty()
+            && launch.name != "airdrop"
+            && !launch.plugin.as_ref().is_some_and(|p| p.runs_without_lan())
+        {
+            launch.emit("protocol.waiting", json!({"reason":"no LAN"}));
+        } else {
+            match launch.spawn(settings, &net).await {
+                Ok(mut child) => {
+                    if config.borrow().is_none() || config.has_changed().is_err() {
+                        child.stop().await;
+                        break;
+                    }
+                    let (tx, mut rx) = mpsc::channel(64);
+                    if let Some(p) = &launch.plugin {
+                        p.attach_worker(Arc::new(Sink(tx.clone())), &net.0, net.1);
+                    }
+                    *session.input.lock().unwrap() = Some(tx);
+                    if session.looking.load(Ordering::Acquire) {
+                        child.send(&json!({"do":"look","on":true})).await;
+                    }
+                    launch.emit("protocol.started", json!({}));
+                    let mut tick = tokio::time::interval(Duration::from_secs(3));
+                    tick.tick().await;
+                    let since = Instant::now();
+                    loop {
+                        tokio::select! {
+                            _ = config.changed() => break,
+                            _ = tick.tick(), if launch.name != "airdrop" => {
+                                let plugin = launch.plugin.as_deref();
+                                if let Some(p) = plugin { expire_calls(&session, p); }
+                                let next = network();
+                                if !keep_worker(plugin, &net, &next) { break; }
+                                net = next;
+                            }
+                            msg = rx.recv() => {
+                                let Some(msg) = msg else { break };
+                                if msg["do"] == "quit" || !child.send(&msg).await { break; }
+                            }
+                            event = child.recv() => {
+                                let Some(event) = event else { break };
+                                forward(&launch, &session, event);
+                            }
+                        }
+                    }
+                    session.input.lock().unwrap().take();
+                    drop(rx);
+                    if let Some(p) = &launch.plugin {
+                        p.detach_worker();
+                    }
+                    session.calls.lock().unwrap().clear();
+                    for id in session.sends.lock().unwrap().drain() {
+                        launch.emit("protocol.event",json!({"event":"send","id":id,"state":"failed","reason":"worker stopped"}));
+                    }
+                    child.stop().await;
+                    launch.emit("protocol.stopped", json!({}));
+                    if since.elapsed().as_secs() > 10 {
+                        retry = 1;
+                    }
+                }
+                Err(reason) => launch.emit("protocol.failed", json!({"reason":reason})),
+            }
+        }
+        if config.borrow().is_none() || config.has_changed().is_err() {
+            break;
+        }
+        tokio::select! {_=sleep(Duration::from_secs(retry))=>{},_=config.changed()=>{}}
+        retry = (retry * 2).min(15);
+    }
+}
+
+fn forward(launch: &Launch, session: &Session, event: Value) {
+    let msg = if let Some(p) = &launch.plugin {
+        match p.process_incoming(&event, Instant::now()) {
+            IncomingDecision::ForwardEvent(v) => v,
+            IncomingDecision::Drop => return,
+            IncomingDecision::ReplyError { seq, error } => {
+                p.post_command(&json!({"do":"reply","seq":seq,"ok":false,"error":error}));
+                return;
+            }
+            IncomingDecision::AuthorizedCall { seq, name, args } => {
+                let mut calls = session.calls.lock().unwrap();
+                if calls.len() >= 32 {
+                    p.post_command(&json!({"do":"reply","seq":seq,"ok":false,"error":"host busy"}));
+                } else {
+                    let id = uuid::Uuid::new_v4().to_string();
+                    calls.insert(id.clone(), (seq, Instant::now()));
+                    launch.emit("plugin.call", json!({"id":id,"name":name,"args":args}));
+                }
+                return;
+            }
+        }
+    } else {
+        event
+    };
+    if msg["event"] == "send" {
+        let Some(id) = msg["id"].as_str() else { return };
+        let mut sends = session.sends.lock().unwrap();
+        if !sends.contains(id) {
+            return;
+        }
+        if matches!(
+            msg["state"].as_str(),
+            Some("sent" | "done" | "declined" | "cancelled" | "failed")
+        ) {
+            sends.remove(id);
+        }
+    }
+    if msg["event"].is_string() {
+        launch.emit("protocol.event", msg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nekodrop_contracts::plugin_manifest::PluginManifest;
+
+    #[test]
+    fn network_changes_restart_static_workers_and_update_dynamic_workers() {
+        let old = ("192.168.10.2".into(), 24);
+        let next = ("10.2.3.4".into(), 16);
+        assert!(keep_worker(None, &old, &old));
+        assert!(!keep_worker(None, &old, &next));
+        let manifest = PluginManifest::parse(
+            r#"{
+            "id":"org.example.transport","api":3,"name":"test","version":"1.0.0",
+            "kind":"transport","entry":{"type":"exe","program":"test.exe"},
+            "permissions":["lan","send-files","network-events"]
+        }"#,
+            false,
+        )
+        .unwrap();
+        let plugin = PluginBridgeEngine::new(manifest, PathBuf::new());
+        let (tx, mut rx) = mpsc::channel(2);
+        plugin.attach_worker(Arc::new(Sink(tx)), &old.0, old.1);
+        assert!(keep_worker(Some(&plugin), &old, &next));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            json!({"do":"network","address":next.0,"prefix":16})
+        );
+        assert!(!keep_worker(Some(&plugin), &next, &Network::default()));
+        plugin.set_permission_denied("network-events", true);
+        assert!(!keep_worker(Some(&plugin), &next, &old));
+        assert!(rx.try_recv().is_err());
+    }
+}

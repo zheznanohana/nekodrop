@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -145,16 +145,7 @@ impl TransferHistory {
     /// records.
     pub fn save(path: &Path, items: &[TransferRecord]) -> io::Result<()> {
         let kept = &items[..items.len().min(Self::MAX_ENTRIES)];
-        let json = serde_json::to_string_pretty(kept)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
-        }
-        let tmp = with_tmp_suffix(path);
-        fs::write(&tmp, json)?;
-        atomic_replace(&tmp, path)
+        crate::persistence::save_json(path, kept)
     }
 }
 
@@ -213,9 +204,7 @@ fn parse_web_url(url: &str) -> Option<WebUrl<'_>> {
         return None;
     }
 
-    let authority_end = rest
-        .find(['/', '?', '#'])
-        .unwrap_or(rest.len());
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     let after_authority = &rest[authority_end..];
 
@@ -275,31 +264,10 @@ fn host_is_valid(host: &str) -> bool {
         })
 }
 
-fn with_tmp_suffix(path: &Path) -> PathBuf {
-    let mut raw = path.as_os_str().to_os_string();
-    raw.push(".tmp");
-    PathBuf::from(raw)
-}
-
-fn atomic_replace(tmp: &Path, destination: &Path) -> io::Result<()> {
-    if fs::rename(tmp, destination).is_ok() {
-        return Ok(());
-    }
-    if destination.exists() {
-        fs::remove_file(destination)?;
-    }
-    match fs::rename(tmp, destination) {
-        Ok(()) => Ok(()),
-        Err(err) => {
-            let _ = fs::remove_file(tmp);
-            Err(err)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn test_dir(name: &str) -> PathBuf {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -373,10 +341,7 @@ mod tests {
             TransferHistory::short_url_label("https://example.com:8443/file"),
             "example.com/file"
         );
-        assert_eq!(
-            TransferHistory::short_url_label("not a url"),
-            "not a url"
-        );
+        assert_eq!(TransferHistory::short_url_label("not a url"), "not a url");
 
         let long = format!("https://example.com/{}", "a".repeat(40));
         assert_eq!(
@@ -422,7 +387,7 @@ mod tests {
             })
             .collect();
         TransferHistory::save(&path, &items).unwrap();
-        assert!(!with_tmp_suffix(&path).exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
 
         let loaded = TransferHistory::load(&path);
         assert_eq!(loaded.len(), TransferHistory::MAX_ENTRIES);

@@ -406,7 +406,7 @@ public sealed record PluginManifest(
 }
 
 /// <summary>A third-party share protocol: the plugin's worker on the bridge protocol.</summary>
-public sealed class PluginBridgeEngine : BridgeEngine
+public sealed partial class PluginBridgeEngine : BridgeEngine
 {
     /// <summary>Ids from plugin workers get these prefixes in nekodrop, so they never pass for AirDrop's (or each other's).</summary>
     public const string PeerPrefix = "plugin:";

@@ -12,6 +12,7 @@ pub struct ServiceLink {
     state_rx: watch::Receiver<Option<Value>>,
     connected_rx: watch::Receiver<bool>,
     stop_tx: watch::Sender<bool>,
+    task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl ServiceLink {
@@ -20,14 +21,22 @@ impl ServiceLink {
     }
 
     pub fn connect(pipe_path: impl Into<String>) -> Self {
-        let pipe_path = pipe_path.into();
+        Self::start(pipe_path.into(), true)
+    }
+
+    /// Observe snapshots without resuming a service paused by the desktop user.
+    pub fn observe_default() -> Self {
+        Self::start(service_protocol::CONTROL_PIPE_PATH.to_owned(), false)
+    }
+
+    fn start(pipe_path: String, announce: bool) -> Self {
         let (cmd_tx, mut cmd_rx) = mpsc::channel::<Value>(64);
         let (state_tx, state_rx) = watch::channel::<Option<Value>>(None);
         let (conn_tx, connected_rx) = watch::channel::<bool>(false);
         let (stop_tx, mut stop_rx) = watch::channel::<bool>(false);
 
         #[cfg(windows)]
-        tokio::spawn(async move {
+        let task = Some(tokio::spawn(async move {
             use std::os::windows::io::AsRawHandle;
             use tokio::net::windows::named_pipe::ClientOptions;
 
@@ -45,22 +54,21 @@ impl ServiceLink {
 
                         let _ = conn_tx.send(true);
                         let (rd, mut wr) = tokio::io::split(pipe);
-                        let _ = wr
-                            .write_all(
-                                format!("{}\n", json!({"do": service_protocol::commands::CLIENT_OPEN}))
-                                    .as_bytes(),
-                            )
-                            .await;
+                        if announce {
+                            let cmd = json!({"do": service_protocol::commands::CLIENT_OPEN});
+                            if wr.write_all(format!("{cmd}\n").as_bytes()).await.is_err() {
+                                let _ = conn_tx.send(false);
+                                continue;
+                            }
+                        }
 
-                        let mut reader = BufReader::new(rd);
-                        let mut line = String::new();
+                        let mut lines = BufReader::new(rd).lines();
                         loop {
-                            line.clear();
                             tokio::select! {
-                                res = reader.read_line(&mut line) => {
+                                res = lines.next_line() => {
                                     match res {
-                                        Ok(0) | Err(_) => break,
-                                        Ok(_) => {
+                                        Ok(None) | Err(_) => break,
+                                        Ok(Some(line)) => {
                                             if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
                                                 if v.get("event").and_then(|e| e.as_str()) == Some(service_protocol::events::STATE) {
                                                     let _ = state_tx.send(Some(v));
@@ -78,6 +86,7 @@ impl ServiceLink {
                                 _ = stop_rx.changed() => return,
                             }
                         }
+                        let _ = state_tx.send(None);
                         let _ = conn_tx.send(false);
                     }
                     Err(_) => {
@@ -89,16 +98,20 @@ impl ServiceLink {
                     _ = stop_rx.changed() => break,
                 }
             }
-        });
+        }));
 
         #[cfg(not(windows))]
-        let _ = (pipe_path, cmd_rx, state_tx, conn_tx, stop_rx);
+        let task = {
+            let _ = (pipe_path, cmd_rx, state_tx, conn_tx, stop_rx, announce);
+            None
+        };
 
         Self {
             cmd_tx,
             state_rx,
             connected_rx,
             stop_tx,
+            task,
         }
     }
 
@@ -128,8 +141,24 @@ impl ServiceLink {
             .await
     }
 
+    pub async fn shutdown(&mut self) {
+        self.stop();
+        if let Some(task) = self.task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+
     pub fn stop(&self) {
         let _ = self.stop_tx.send(true);
+    }
+}
+
+impl Drop for ServiceLink {
+    fn drop(&mut self) {
+        if let Some(task) = &self.task {
+            task.abort();
+        }
     }
 }
 
