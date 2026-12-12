@@ -449,14 +449,13 @@ fn adapt_start(start: &RadioStart) -> RadioStart {
     let mut s = start.clone();
     s.width = start.effective_width();
     match s.profile.chip {
-        ChipKind::Iwx => {
+        ChipKind::Iwx
             // AX201 SoF/HR2 (docs/AX201-SOF.md): channel 149 at 20 MHz, without HE80.
-            if s.ax201_sof_narrow_149 && is_ax201_sof_hr(&s.profile) && s.channel == 149 {
+            if s.ax201_sof_narrow_149 && is_ax201_sof_hr(&s.profile) && s.channel == 149 => {
                 s.width = 20;
                 s.high_throughput = false;
                 s.awdl_he80_off = true;
             }
-        }
         ChipKind::Mt7925 | ChipKind::Mt7927 => {
             s.channel = chip_channel_for(s.profile.chip, s.channel, Some(&s.country));
             s.width = 80;

@@ -30,7 +30,7 @@ impl StationTapAdapter {
 /// True when `addr` is a non-unspecified, non-loopback, non-link-local IPv4 address.
 pub fn is_routable_ipv4(addr: Ipv4Addr) -> bool {
     let o = addr.octets();
-    !addr.is_unspecified() && !addr.is_loopback() && !(o[0] == 169 && o[1] == 254)
+    !(addr.is_unspecified() || addr.is_loopback() || (o[0] == 169 && o[1] == 254))
 }
 
 pub fn is_routable_ip(addr: IpAddr) -> bool {

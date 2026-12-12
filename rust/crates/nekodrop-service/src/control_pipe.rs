@@ -33,7 +33,7 @@ impl ClientQueue {
     }
 
     fn push(&self, line: String) {
-        let mut q = self.items.lock().unwrap();
+        let mut q = self.items.lock().unwrap_or_else(|e| e.into_inner());
         if q.len() >= self.cap {
             q.pop_front();
         }
@@ -44,7 +44,7 @@ impl ClientQueue {
 
     async fn pop(&self) -> String {
         loop {
-            if let Some(item) = self.items.lock().unwrap().pop_front() {
+            if let Some(item) = self.items.lock().unwrap_or_else(|e| e.into_inner()).pop_front() {
                 return item;
             }
             self.notify.notified().await;

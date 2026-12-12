@@ -268,8 +268,10 @@ mod tests {
             resident: false,
         }]);
 
-        let mut settings = Settings::default();
-        settings.local_send_on = false;
+        let mut settings = Settings {
+            local_send_on: false,
+            ..Settings::default()
+        };
         host.look(true);
         host.set_radio_yield("a", true);
         host.notify_service_state(json!({"radio": "on"}));

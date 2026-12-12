@@ -57,7 +57,7 @@ impl StationMonitor {
     }
 
     fn update(&self, id: Option<Uuid>) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.known && st.connected_tap == id {
             return;
         }
@@ -69,7 +69,7 @@ impl StationMonitor {
 
     pub fn read(&self) -> TapReading {
         let (known, id) = {
-            let st = self.state.lock().unwrap();
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             (st.known, st.connected_tap)
         };
         if let Some(guid) = id {
@@ -98,36 +98,33 @@ impl StationMonitor {
         use tokio::net::windows::named_pipe::ClientOptions;
 
         while !*stop.borrow() {
-            match ClientOptions::new().read(true).write(false).open(&self.pipe_path) {
-                Ok(pipe) => {
-                    if !pipe_trust::is_trusted_pipe_server_handle(pipe.as_raw_handle()) {
-                        self.update(None);
-                        tokio::select! {
-                            _ = tokio::time::sleep(Duration::from_millis(800)) => {},
-                            _ = stop.changed() => break,
-                        }
-                        continue;
+            if let Ok(pipe) = ClientOptions::new().read(true).write(false).open(&self.pipe_path) {
+                if !pipe_trust::is_trusted_pipe_server_handle(pipe.as_raw_handle()) {
+                    self.update(None);
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_millis(800)) => {},
+                        _ = stop.changed() => break,
                     }
-                    let mut reader = BufReader::new(pipe);
-                    let mut line = String::new();
-                    loop {
-                        line.clear();
-                        tokio::select! {
-                            res = reader.read_line(&mut line) => {
-                                match res {
-                                    Ok(0) | Err(_) => break,
-                                    Ok(_) => {
-                                        if let Some(tap) = Self::parse_state_line(&line) {
-                                            self.update(tap);
-                                        }
+                    continue;
+                }
+                let mut reader = BufReader::new(pipe);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    tokio::select! {
+                        res = reader.read_line(&mut line) => {
+                            match res {
+                                Ok(0) | Err(_) => break,
+                                Ok(_) => {
+                                    if let Some(tap) = Self::parse_state_line(&line) {
+                                        self.update(tap);
                                     }
                                 }
                             }
-                            _ = stop.changed() => return,
                         }
+                        _ = stop.changed() => return,
                     }
                 }
-                Err(_) => {}
             }
             self.update(None);
             tokio::select! {

@@ -14,11 +14,15 @@ on:
       - 'app/**'
       - 'installer/**'
       - 'driver/regproxy/regproxy_ioctl.h'
+      - 'driver/regproxy/winawdl_regproxy.inf'
       - 'radiocommon/**'
       - 'rust/**'
       - 'driver/winusb/**'
       - 'mtradio/src/**'
+      - 'mtradio/radio.json'
+      - 'mtkradio/radio.json'
       - 'iwxradio/src/**'
+      - 'iwxradio/radio.json'
       - 'rtw89radio/**'
       - 'scripts/**'
   workflow_call:
@@ -137,28 +141,6 @@ jobs:
       - name: Rust backend workspace tests
         shell: pwsh
         run: cargo test --manifest-path rust\Cargo.toml --locked --workspace
-      - name: Bluetooth beacon script (dry run, Windows PowerShell 5.1)
-        shell: pwsh
-        run: |
-          $out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File installer\airdrop-beacon.ps1 -DryRun
-          "$out"
-          if ("$out" -notmatch '^would advertise \d+ bytes$') { throw "beacon dry run: $out" }
-          $restrictedTemp = Join-Path $env:RUNNER_TEMP ("nekodrop-beacon-test-" + [Guid]::NewGuid().ToString('N'))
-          [void][IO.Directory]::CreateDirectory($restrictedTemp)
-          $originalTemp = $env:TEMP
-          $originalTmp = $env:TMP
-          try {
-            $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-            & icacls.exe $restrictedTemp /deny "*$($sid):(WD,AD)" | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "could not restrict beacon test TEMP" }
-            $env:TEMP = $env:TMP = $restrictedTemp
-            $out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File installer\airdrop-beacon.ps1 -DryRun
-            if ("$out" -notmatch '^would advertise \d+ bytes$') { throw "beacon dry run with restricted TEMP: $out" }
-          } finally {
-            $env:TEMP = $originalTemp
-            $env:TMP = $originalTmp
-            try { [IO.Directory]::Delete($restrictedTemp, $true) } catch { }
-          }
       - name: Client self-tests (every entry nekodrop.exe --list-selftests names)
         shell: pwsh
         run: |

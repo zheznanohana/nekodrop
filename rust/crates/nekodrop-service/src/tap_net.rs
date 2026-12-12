@@ -74,7 +74,7 @@ pub fn adapters() -> Vec<Adapter> {
         let mut len = 16384;
         let mut result = vec![];
         for _ in 0..3 {
-            let mut buf = vec![0u64; (len as usize + 7) / 8];
+            let mut buf = vec![0u64; (len as usize).div_ceil(8)];
             let mut p = buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
             match GetAdaptersAddresses(0, GAA_FLAG_INCLUDE_GATEWAYS, null_mut(), p, &mut len) {
                 111 => continue,

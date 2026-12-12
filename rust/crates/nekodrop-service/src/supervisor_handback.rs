@@ -94,7 +94,7 @@ impl Supervisor {
             let hw = self.hw.clone();
             let inner = self.inner.clone();
             let task = self.hw.background(Box::new(move || {
-                let cancel = || inner.lock().unwrap().rt.epoch != epoch;
+                let cancel = || inner.lock().unwrap_or_else(|e| e.into_inner()).rt.epoch != epoch;
                 if !cancel()
                     && !hw.restore(&c, &preferred, before, reconnect && ours, &cancel)
                     && ours
@@ -108,7 +108,7 @@ impl Supervisor {
                     hw.sync_wake(&c, &cancel)
                 }
             }));
-            *self.reconnect.lock().unwrap() = task;
+            *self.reconnect.lock().unwrap_or_else(|e| e.into_inner()) = task;
         }
         let mut s = self.lock();
         s.rt.proxy_ready = false;

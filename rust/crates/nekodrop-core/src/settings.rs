@@ -316,10 +316,12 @@ mod tests {
         let dir = test_dir("round-trip");
         let path = dir.join("settings.json");
 
-        let mut original = Settings::default();
-        original.device_name = "Round Trip".to_string();
-        original.language = "en".to_string();
-        original.always_accept = vec!["peer|model".to_string()];
+        let mut original = Settings {
+            device_name: "Round Trip".to_string(),
+            language: "en".to_string(),
+            always_accept: vec!["peer|model".to_string()],
+            ..Settings::default()
+        };
         original.relay_rules = vec![RelayRuleData {
             from: "a".to_string(),
             to: "b".to_string(),

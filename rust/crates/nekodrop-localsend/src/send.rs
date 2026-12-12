@@ -130,7 +130,7 @@ impl Engine {
             .get(&key)
             .map(|p| p.endpoint.clone());
         let cancel = self.stop.child();
-        let mut sends = self.sends.lock().unwrap();
+        let mut sends = self.sends.lock().unwrap_or_else(|e| e.into_inner());
         if sends.contains_key(id) {
             return tokio::spawn(async {});
         }
@@ -152,7 +152,7 @@ impl Engine {
             });
             event["id"] = json!(id);
             event["event"] = json!("send");
-            this.sends.lock().unwrap().remove(&id);
+            this.sends.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
             this.emit(event);
         })
     }
@@ -165,7 +165,7 @@ impl Engine {
         cancel: &TransferCancellation,
     ) -> Result<Value> {
         let requested = paths.len();
-        let preserve = self.config.lock().unwrap().preserve_timestamps;
+        let preserve = self.config.lock().unwrap_or_else(|e| e.into_inner()).preserve_timestamps;
         let mut items = vec![];
         let mut files = json!({});
         for (i, path) in paths.into_iter().enumerate() {

@@ -109,7 +109,7 @@ impl Parser {
     }
 
     pub fn complete(&self) -> bool {
-        self.trailer_seen && self.consumed % RECORD_BYTES == 0
+        self.trailer_seen && self.consumed.is_multiple_of(RECORD_BYTES)
     }
 
     pub fn trailer_seen(&self) -> bool {
@@ -376,7 +376,7 @@ mod tests {
         let mut a = hdr("x", 0o100644, 2);
         a.extend_from_slice(b"ab\0\0");
         a.extend(hdr(TRAILER, 0, 0));
-        while a.len() % 512 != 0 { a.push(0); }
+        while !a.len().is_multiple_of(512) { a.push(0); }
         let mut p = Parser::new();
         let mut c = Collect::default();
         p.feed(&a, &mut c).unwrap();

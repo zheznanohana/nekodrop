@@ -88,7 +88,7 @@ fn legacy_discovery_and_downgrade() {
             LOCAL
         )
         .is_none());
-    assert_eq!(e.peers.lock().unwrap()["test"].endpoint.addr.port(), 8000);
+    assert_eq!(e.peers.lock().unwrap_or_else(|e| e.into_inner())["test"].endpoint.addr.port(), 8000);
     assert_eq!(
         http::get_receiver_base_url("[fe80::1%5]:53317".parse().unwrap(), true),
         "https://[fe80::1%5]:53317"
