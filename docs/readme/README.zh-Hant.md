@@ -56,12 +56,16 @@
 
 - **雙向 53 MB/s 極速直連**：Intel AX201 實測 846 MB 檔案約 16 秒傳完、0 遺失封包，連傳穩定不斷線，且不干擾亮螢幕 iPhone 的正常 Wi-Fi（[實測數據](#速度)）。
 - **單卡同時上網 + AirDrop**：Intel 與 MediaTek（MT7902 / MT7925 / MT7922）支援**並發模式**，一張網卡同時連 Wi-Fi 上網與收發 AirDrop；預設沿用原網卡 MAC 位址（路由器 DHCP 固定 IP、MAC 過濾照常生效），遇到 WPA/TKIP 混合加密等舊路由器時自動說明原因並安全交還 Windows Wi-Fi。
-- **純使用者態、零核心驅動門檻**：基於 UMDF 暫存器代理驅動與 4 套獨立使用者態無線電後端（Intel / MediaTek / Realtek），**無需關閉 Secure Boot、無需開啟 Windows 測試模式**，出問題一鍵回退到 Windows 原廠 Wi-Fi。
+- **純使用者態、零核心驅動門檻**：基於 UMDF 暫存器代理驅動與 5 套獨立使用者態無線電後端（Intel / MediaTek / Realtek），**無需關閉 Secure Boot、無需開啟 Windows 測試模式**，出問題一鍵回退到 Windows 原廠 Wi-Fi。
 - **像原生系統一樣順手**：AirDrop 風格雷達檢視、檔案總管一級右鍵 **用 nekodrop 傳送**、拖曳檔案、網頁連結或網頁圖片到螢幕邊緣懸浮視窗傳給一台或多台裝置、Ctrl+V 貼上檔案 / 截圖 / 文字傳送、預設傳送裝置、Windows 分享面板、系統通知預覽與一鍵複製剪貼簿、不可傳送檔案類型/資料夾清晰引導卡片（[支援的檔案類型](../FILE-TYPES.zh-CN.md)）、一鍵清空待傳送清單。
 - **實驗性高階效能開關（預設關閉）**：Intel 並發模式可選開啟 **Wi-Fi 6 (HE) 上網** 與 **資料面加速**（64 槽位 STA RX Block Ack 重排 + 雙執行緒非同步 TAP 寫入器，多執行緒下行實測 156–200 Mbps）。
 - **裝上就不用管**：單一安裝檔、內建自動更新（穩定版 / 預覽版通道可選，GitHub 下載過慢時可走鏡像，安裝前驗證 SHA-256）、服務異常自動恢復，高風險實驗特性全部預設關閉。
 
-> 想了解用戶端、模組與外掛商店、六種協定引擎、跨生態中繼、虛擬網卡與 5 個使用者態無線電程式的協作方式，請見 **[全景架構圖](../ARCHITECTURE.zh-CN.md)** 與 [運作原理](../HOW-IT-WORKS.zh-CN.md)。
+## 目標架構
+
+[![nekodrop · 目標架構 · C# / Rust / C++](../architecture.zh-CN.svg)](../ARCHITECTURE.zh-CN.md)
+
+圖中展示的是遷移至 Rust 後的目標架構，部分協定仍在整合中。 [全景架構與遷移進度](../ARCHITECTURE.zh-CN.md) · [運作原理](../HOW-IT-WORKS.zh-CN.md)
 
 ## 速度
 
@@ -164,7 +168,7 @@ Intel AX211（`v2.4.1+`，AX210 家族 A-MPDU 聚合修復後）電腦 → iPhon
 | [常見問題](../SUPPORT.zh-CN.md) | 常見故障排解、一鍵回退、產生去識別化診斷報告 |
 | [網卡相容性](../COMPATIBILITY.zh-CN.md) · [網卡狀態](../CARDS.zh-CN.md) | 完整 PCI ID、韌體、單卡說明與適配新網卡指南 |
 | [可傳送檔案類型](../FILE-TYPES.zh-CN.md) | 檔案/資料夾傳送規則與限制說明 |
-| [全景架構](../ARCHITECTURE.zh-CN.md) · [運作原理](../HOW-IT-WORKS.zh-CN.md) | 四層全景架構圖、底層原理、開發進度與從原始碼建置 |
+| [全景架構](../ARCHITECTURE.zh-CN.md) · [運作原理](../HOW-IT-WORKS.zh-CN.md) | Rust 目標架構圖、底層原理、開發進度與從原始碼建置 |
 | [致謝與程式碼來源](../CREDITS.zh-CN.md) | 貢獻者名單、上游開源程式碼來源與授權條款 |
 | [硬體適配補貼計畫與收支紀錄](../SPONSOR.zh-CN.md) | 社群網卡適配補貼規則、申請流程與收支明細 |
 | [模組製作指南](../MODULE-GUIDE.md) · [模組規範](../PLUGINS.md) | 自製模組、權限與設定、上架外掛商店 |

@@ -56,12 +56,16 @@
 
 - **53 MB/s en ambos sentidos:** 846 MB transferidos en ~16 s con 0 pérdidas en Intel AX201, envíos consecutivos estables y sin interferencia BLE que desconecte el Wi-Fi de un iPhone desbloqueado ([pruebas](#velocidad)).
 - **Mantén el Wi-Fi conectado durante AirDrop:** Intel y MediaTek (MT7902 / MT7925 / MT7922) admiten **modo simultáneo** (Wi-Fi + AirDrop en una sola tarjeta); conserva tu MAC original de Windows (reservas DHCP y filtros MAC intactos) y devuelve limpiamente la tarjeta a Windows ante cifrados no compatibles (como WPA/TKIP mixto).
-- **100 % modo usuario, cero controladores de kernel:** Impulsado por un proxy de registros UMDF y 4 backends de radio en espacio de usuario (Intel / MediaTek / Realtek). **Sin desactivar Secure Boot ni modo de firma de pruebas**, con restauración en un clic al Wi-Fi original de Windows.
+- **100 % modo usuario, cero controladores de kernel:** Impulsado por un proxy de registros UMDF y 5 backends de radio en espacio de usuario (Intel / MediaTek / Realtek). **Sin desactivar Secure Boot ni modo de firma de pruebas**, con restauración en un clic al Wi-Fi original de Windows.
 - **Experiencia nativa en Windows:** Vista radar estilo AirDrop, menú contextual de primer nivel en Windows 11 (**Enviar con nekodrop**), ventana flotante en el borde de la pantalla (arrastra archivos, enlaces o imágenes web a uno o varios dispositivos), Ctrl+V para pegar archivos / capturas / texto, dispositivos predeterminados, panel Compartir de Windows, vista previa en notificaciones con copia en un clic, avisos claros para archivos no compatibles ([tipos compatibles](../FILE-TYPES.md)) y limpieza en un clic.
 - **Interruptores experimentales de alto rendimiento (desactivados por defecto):** El modo simultáneo Intel ofrece **Wi-Fi 6 (HE)** y **aceleración de plano de datos** (reordenación STA RX Block Ack de 64 ranuras + doble escritura TAP asíncrona, 156–200 Mbps en descargas multiconexión).
 - **Instalar y olvidar:** Instalador único, actualizador automático integrado (canales Stable / Preview, espejos de GitHub opcionales y verificación SHA-256), recuperación automática del servicio y funciones experimentales desactivadas por defecto.
 
-> Consulta la **[Arquitectura](../ARCHITECTURE.md)** y **[Cómo funciona](../HOW-IT-WORKS.md)** para ver cómo colaboran el cliente, los módulos y la tienda de plugins, los seis motores de protocolo, el puente por reglas, las interfaces virtuales y los cinco programas de radio en modo usuario.
+## Arquitectura prevista
+
+[![nekodrop · Arquitectura prevista · C# / Rust / C++](../architecture.svg)](../ARCHITECTURE.md)
+
+El diagrama muestra el objetivo de la migración a Rust. La integración de algunos protocolos sigue en curso. [Arquitectura y progreso de la migración](../ARCHITECTURE.md) · [Cómo funciona](../HOW-IT-WORKS.md)
 
 ## Velocidad
 
@@ -164,7 +168,7 @@ Más capturas y guía completa: [Cómo usar nekodrop](../USAGE.md).
 | [Solución de problemas](../SUPPORT.md) | Errores frecuentes, restauración en un clic y generación de informe de diagnóstico anonimizado |
 | [Compatibilidad de tarjetas](../COMPATIBILITY.md) · [Estado](../CARDS.md) | PCI IDs completos, firmwares, notas por tarjeta y guía de portado |
 | [Tipos de archivo admitidos](../FILE-TYPES.md) | Reglas y límites al enviar archivos y carpetas |
-| [Arquitectura](../ARCHITECTURE.md) · [Cómo funciona](../HOW-IT-WORKS.md) | Diagrama en 4 capas, detalles internos, estado y compilación desde fuente |
+| [Arquitectura](../ARCHITECTURE.md) · [Cómo funciona](../HOW-IT-WORKS.md) | Arquitectura prevista en Rust, detalles internos, estado y compilación desde fuente |
 | [Créditos](../CREDITS.md) | Colaboradores, código fuente de terceros y licencias |
 | [Programa de ayuda de hardware y registro](../SPONSOR.md) | Reglas de subvención de tarjetas Wi-Fi, flujo de solicitud y registro público |
 | [Guía de módulos](../MODULE-GUIDE.md) · [Referencia de módulos](../PLUGINS.md) | Cómo crear un módulo, permisos y ajustes, publicación en la tienda |
