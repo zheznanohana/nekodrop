@@ -69,6 +69,8 @@ jobs:
       - name: Build .NET solution
         run: dotnet build NekoDrop.sln -c Release
       - name: Test AirDrop loopback
+        env:
+          PYTHONUTF8: '1'
         run: python scripts/test-airdrop-loopback.py
   rtw89:
     if: github.event_name == 'pull_request'
