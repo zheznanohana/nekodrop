@@ -84,7 +84,7 @@ function Get-ProtectedProcessIds {
 function Stop-FromTarget {
   $root = [IO.Path]::GetFullPath($Target).TrimEnd('\') + '\'
   # Never by path under a drive root or a folder that is not nekodrop's.
-  $byPath = $root.Length -gt 4 -and ((Test-Path (Join-Path $root 'NekoDropService.exe')) -or (Test-Path (Join-Path $root 'python\python.exe')))
+  $byPath = $root.Length -gt 4 -and ((Test-Path (Join-Path $root 'nekodrop-service-rs.exe')) -or (Test-Path (Join-Path $root 'NekoDropService.exe')) -or (Test-Path (Join-Path $root 'python\python.exe')))
   $keep = @(Get-ProtectedProcessIds)
   # Everything running from the install folder, the AirDrop engine's python.exe
   # too (#22). The uninstaller and this PowerShell process are not ours to kill.
@@ -247,8 +247,8 @@ Try-Step 'Giving the Wi-Fi card back' {
     while ((Get-Service $Service).Status -ne 'Stopped' -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
   }
   Stop-FromTarget | Out-Null
-  $svc = Join-Path $Target 'NekoDropService.exe'
-  if (Test-Path $svc) { & $svc --give-back }
+  $svc = @((Join-Path $Target 'nekodrop-service-rs.exe'), (Join-Path $Target 'NekoDropService.exe')) | Where-Object { Test-Path $_ } | Select-Object -First 1
+  if ($svc) { & $svc --give-back }
   else {
     # A failed update can leave the folder without the service: restore.ps1
     # gives the card back on its own, from the same folder or this script's.

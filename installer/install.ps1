@@ -24,7 +24,7 @@
 # only AirDrop (with the radar view) for a new install. Every module's files are
 # always installed; modules.json only says which are on, so the plugin store
 # turns modules on and off without downloading anything.
-param([switch]$DryRun, [string]$Target = "$env:ProgramFiles\nekodrop", [switch]$SelfTest, [string]$Modules = '*', [switch]$UseRustService)
+param([switch]$DryRun, [string]$Target = "$env:ProgramFiles\nekodrop", [switch]$SelfTest, [string]$Modules = '*', [switch]$UseRustService, [switch]$UseCSharpService)
 $ErrorActionPreference = 'Stop'
 
 # Started from PowerShell 7, Windows PowerShell inherits PS7's PSModulePath:
@@ -308,7 +308,7 @@ function Test-NekoDropFirewallProgram([string]$program, [string]$installDir) {
   $expanded = [Environment]::ExpandEnvironmentVariables($program.Trim().Trim('"')).Replace('/', '\')
   $root = [Environment]::ExpandEnvironmentVariables($installDir.Trim().Trim('"')).Replace('/', '\').TrimEnd('\')
   if ($root.Length -le 3) { return $false }
-  foreach ($rel in 'nekodrop-airdrop.exe', 'python\python.exe', 'NekoDrop.exe', 'awdld.exe', 'NekoDropService.exe') {
+  foreach ($rel in 'nekodrop-airdrop.exe', 'python\python.exe', 'NekoDrop.exe', 'awdld.exe', 'nekodrop-service-rs.exe', 'NekoDropService.exe') {
     if ($expanded.Equals("$root\$rel", [StringComparison]::OrdinalIgnoreCase)) { return $true }
   }
   return $false
@@ -807,8 +807,8 @@ if (-not ($pnpAll | Where-Object { Test-SupportedWifiCard $_ })) {
 function Stop-FromTarget {
   $root = [IO.Path]::GetFullPath($Target).TrimEnd('\') + '\'
   # Never by path under a drive root or a folder that is not nekodrop's.
-  $byPath = $root.Length -gt 4 -and ((Test-Path (Join-Path $root 'NekoDropService.exe')) -or (Test-Path (Join-Path $root 'python\python.exe')))
-  $ours = @(Get-Process nekodrop, nekodrop-airdrop, nekodrop-radio, nekodrop-radio-rtl, nekodrop-radio-rtw89, nekodrop-radio-mt, nekodrop-radio-mtk, awdld, NekoDropService -ErrorAction SilentlyContinue) +
+  $byPath = $root.Length -gt 4 -and ((Test-Path (Join-Path $root 'nekodrop-service-rs.exe')) -or (Test-Path (Join-Path $root 'NekoDropService.exe')) -or (Test-Path (Join-Path $root 'python\python.exe')))
+  $ours = @(Get-Process nekodrop, nekodrop-airdrop, nekodrop-radio, nekodrop-radio-rtl, nekodrop-radio-rtw89, nekodrop-radio-mt, nekodrop-radio-mtk, awdld, nekodrop-service-rs, NekoDropService -ErrorAction SilentlyContinue) +
           @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
               try { $byPath -and $_.Path -and $_.Path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) } catch { $false } })
   # Processes started from elsewhere that name the folder on their command
@@ -1113,10 +1113,15 @@ Step 'firewall: AirDrop (link-local), Android Share, LocalSend, Quick Share, Hua
 
 'Service'
 Step 'install NekoDropService (LocalSystem) and start it if enabled' {
-  $useRust = $UseRustService -or ($env:NEKODROP_USE_RUST_SERVICE -eq '1')
-  $exe = Join-Path $Target $(if ($useRust) { 'nekodrop-service-rs.exe' } else { 'NekoDropService.exe' })
-  if ($useRust -and -not (Test-Path -LiteralPath $exe)) {
-    throw "Rust service requested (-UseRustService) but $exe is missing"
+  $useCSharp = $UseCSharpService -or ($env:NEKODROP_USE_CSHARP_SERVICE -eq '1')
+  $rsExe = Join-Path $Target 'nekodrop-service-rs.exe'
+  $csExe = Join-Path $Target 'NekoDropService.exe'
+  if (-not $useCSharp -and (Test-Path -LiteralPath $rsExe)) {
+    $exe = $rsExe
+  } elseif (-not $useCSharp -and $UseRustService) {
+    throw "Rust service requested (-UseRustService) but $rsExe is missing"
+  } else {
+    $exe = $csExe
   }
   if (-not (Get-Service $Service -ErrorAction SilentlyContinue)) {
     New-Service -Name $Service -BinaryPathName "`"$exe`"" -DisplayName 'nekodrop AirDrop' `

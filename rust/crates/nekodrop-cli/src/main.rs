@@ -22,9 +22,24 @@ async fn main() -> std::process::ExitCode {
             let root = args.get(1).map(String::as_str).unwrap_or(".");
             cmd_plugins(Path::new(root))
         }
+        Some("sandbox-info") => {
+            let module_id = args.get(1).map(String::as_str).unwrap_or("");
+            cmd_sandbox_info(module_id)
+        }
+        Some("store-verify") => {
+            let index = args.get(1).map(String::as_str).unwrap_or("");
+            let sig = args.get(2).map(String::as_str).unwrap_or("");
+            cmd_store_verify(Path::new(index), Path::new(sig))
+        }
+        Some("update-parse") => {
+            let file = args.get(1).map(String::as_str).unwrap_or("");
+            let cur = args.get(2).map(String::as_str).unwrap_or("0.0.0");
+            let preview = args.iter().any(|a| a == "--preview");
+            cmd_update_parse(Path::new(file), cur, preview)
+        }
         Some("selftest") => cmd_selftest(),
         _ => {
-            println!("Usage: nekodrop-cli <status | verify-manifests [repo-root] | plugins <dir> | selftest>");
+            println!("Usage: nekodrop-cli <status | verify-manifests [repo-root] | plugins <dir> | sandbox-info <module-id> | store-verify <index.json> <index.json.sig> | update-parse <releases.json> <current-ver> [--preview] | selftest>");
             std::process::ExitCode::SUCCESS
         }
     }
@@ -227,6 +242,86 @@ fn cmd_plugins(root: &Path) -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
+fn cmd_sandbox_info(module_id: &str) -> std::process::ExitCode {
+    if module_id.trim().is_empty() {
+        eprintln!("Usage: nekodrop-cli sandbox-info <module-id>");
+        return std::process::ExitCode::FAILURE;
+    }
+    let cname = nekodrop_core::sandbox::container_name(module_id);
+    let sid = nekodrop_core::sandbox::derive_container_sid(module_id).ok();
+    println!(
+        "{}",
+        serde_json::json!({
+            "moduleId": module_id,
+            "containerName": cname,
+            "containerSid": sid,
+        })
+    );
+    std::process::ExitCode::SUCCESS
+}
+
+fn cmd_store_verify(index_path: &Path, sig_path: &Path) -> std::process::ExitCode {
+    let Ok(index_bytes) = std::fs::read(index_path) else {
+        eprintln!("cannot read {}", index_path.display());
+        return std::process::ExitCode::FAILURE;
+    };
+    let Ok(sig_text) = std::fs::read_to_string(sig_path) else {
+        eprintln!("cannot read {}", sig_path.display());
+        return std::process::ExitCode::FAILURE;
+    };
+    let verified = nekodrop_core::store::verify_index_signature(&index_bytes, &sig_text, None);
+    let mut problems = Vec::new();
+    let index_text = String::from_utf8_lossy(&index_bytes);
+    let plugins = nekodrop_core::store::parse_index(
+        &index_text,
+        nekodrop_core::store::OFFICIAL_SOURCE,
+        verified,
+        &mut problems,
+    )
+    .unwrap_or_default();
+    let themes = nekodrop_core::store::parse_themes(
+        &index_text,
+        nekodrop_core::store::OFFICIAL_SOURCE,
+        verified,
+        &mut problems,
+    );
+    println!(
+        "{}",
+        serde_json::json!({
+            "verified": verified,
+            "pluginCount": plugins.len(),
+            "themeCount": themes.len(),
+            "problems": problems,
+        })
+    );
+    if verified {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
+    }
+}
+
+fn cmd_update_parse(releases_path: &Path, current: &str, preview: bool) -> std::process::ExitCode {
+    let Some(cur) = nekodrop_core::updater::NumericVersion::parse(current) else {
+        eprintln!("invalid current version: {current}");
+        return std::process::ExitCode::FAILURE;
+    };
+    let Ok(json) = std::fs::read_to_string(releases_path) else {
+        eprintln!("cannot read {}", releases_path.display());
+        return std::process::ExitCode::FAILURE;
+    };
+    match nekodrop_core::updater::parse_releases(&json, cur, preview) {
+        Ok(rel) => {
+            println!("{}", serde_json::json!({ "release": rel }));
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
 fn cmd_selftest() -> std::process::ExitCode {
     if nekodrop_core::identity::normalize_email(" Test@Example.COM ") != "test@example.com" {
         eprintln!("nekodrop-cli selftest failed: identity::normalize_email");
@@ -241,9 +336,28 @@ fn cmd_selftest() -> std::process::ExitCode {
         eprintln!("nekodrop-cli selftest failed: airdrop_engine::generate_service_id");
         return std::process::ExitCode::FAILURE;
     }
+    if nekodrop_core::updater::NumericVersion::parse("v3.0.2-alpha").is_some()
+        || nekodrop_core::updater::NumericVersion::parse("v3.0.2").is_none()
+    {
+        eprintln!("nekodrop-cli selftest failed: updater::NumericVersion");
+        return std::process::ExitCode::FAILURE;
+    }
+    if nekodrop_core::store::normalize_repo("https://github.com/zheznanohana/nekodrop-store.git")
+        .as_deref()
+        != Some("zheznanohana/nekodrop-store")
+    {
+        eprintln!("nekodrop-cli selftest failed: store::normalize_repo");
+        return std::process::ExitCode::FAILURE;
+    }
+    if nekodrop_core::sandbox::container_name("org.example.demo")
+        != "nekodrop.module.org.example.demo"
+    {
+        eprintln!("nekodrop-cli selftest failed: sandbox::container_name");
+        return std::process::ExitCode::FAILURE;
+    }
     let mod_count = nekodrop_core::modules::Modules::ALL.len();
     println!(
-        "nekodrop-cli (rust) selftest: ok ({mod_count} core modules, identity/net/engine checks ok)"
+        "nekodrop-cli (rust) selftest: ok ({mod_count} core modules, identity/net/engine/updater/store/sandbox checks ok)"
     );
     std::process::ExitCode::SUCCESS
 }
