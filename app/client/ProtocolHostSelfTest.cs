@@ -115,6 +115,37 @@ static class ProtocolHostSelfTest
             Check(App.ProtocolDisplayName(name) is { Length: > 0 } shown && shown != "Quick Share" && shown != "AirDrop" && shown != name,
                   $"{name} requests get their own name");
         Check(L.F("ask.via", "Pixel", "LocalSend").Contains("LocalSend"), "ask.via shows the protocol");
+
+        // Disabled resident RustProtocol engines (especially xiaomi-lyra, #484) must stay inactive
+        // and never forward Look() / startup calls; failed starts must clear Active too.
+        var calls = new List<string>();
+        bool allowStart = false;
+        var lyra = new RustProtocol((method, args) =>
+        {
+            calls.Add($"{method}:{(string?)args["protocol"]}");
+            return Task.FromResult(allowStart || method != "protocol.start");
+        }, XiaomiLyraShareEngine.ProtocolName);
+        var disabledHost = new ProtocolHost([
+            new ProtocolSpec(
+                XiaomiLyraShareEngine.ProtocolName,
+                st => st.XiaomiShareOn,
+                XiaomiLyraShareEngine.IsPeer,
+                XiaomiLyraShareEngine.IsRequest,
+                () => Readiness.Yes,
+                () => lyra,
+                Resident: true),
+        ]);
+        var disabledSettings = new Settings { XiaomiShareOn = false };
+        disabledHost.Apply(disabledSettings);
+        disabledHost.Look(true);
+        Check(!lyra.Active && calls.Count == 0, "disabled resident xiaomi-lyra must not start or look");
+        disabledSettings.XiaomiShareOn = true;
+        lyra.StartAsync(disabledSettings).GetAwaiter().GetResult();
+        Check(!lyra.Active, "failed protocol.start must reset Active so subsequent Look() stays silent");
+        calls.Clear();
+        disabledHost.Look(true);
+        Check(!calls.Contains("protocol.look:xiaomi-lyra"), "inactive protocol after failed start must not send protocol.look");
+
         if (failures == 0) Console.WriteLine("protocol host self-test: ok");
         return failures == 0 ? 0 : 1;
     }

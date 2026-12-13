@@ -394,6 +394,11 @@ pub fn is_ax201_sof_hr(profile: &AdapterProfile) -> bool {
     *profile == ax201_sof_hr_profile() || *profile == ax201_sof_hr_7a70_profile()
 }
 
+/// Whether `profile` is specifically the `8086:7A70&SUBSYS_00748086` SoF/HR2 variant.
+pub fn is_ax201_sof_hr_7a70(profile: &AdapterProfile) -> bool {
+    *profile == ax201_sof_hr_7a70_profile()
+}
+
 /// All 36 built-in active hardware profiles matching `CardCatalog.AllProfiles` in C# (v2.9.8).
 pub fn builtin_profiles() -> Vec<AdapterProfile> {
     vec![

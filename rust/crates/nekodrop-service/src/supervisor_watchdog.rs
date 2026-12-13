@@ -464,22 +464,38 @@ impl Supervisor {
                             && s.rt.wanted
                             && s.tx_stall.observe(*sub, *done, tx_failed.unwrap_or(0), now)
                         {
-                            let again = s.rt.stall.is_some_and(|t| {
-                                age(now, t) < AwdlChannelPolicy::TX_STALL_COOLDOWN
-                            });
-                            let next = AwdlChannelPolicy::tx_stall_channel(
-                                ch,
-                                s.config.start_channel,
-                                s.config.pin_channel,
-                                again,
-                            );
-                            if next > 0 {
+                            if ch > 14
+                                && s.config.ax201_sof_narrow_149.is_none()
+                                && s.rt.card.as_ref().is_some_and(|c| {
+                                    crate::card_catalog::is_ax201_sof_hr_7a70(&c.profile)
+                                })
+                            {
+                                s.config.ax201_sof_narrow_149 = Some(true);
+                                save = true;
                                 s.rt.stall = Some(now);
                                 s.note(format!(
-                                    "the radio stopped sending; restarting it on channel {next}"
+                                    "AX201 (SoF/HR2 7A70) stopped sending at 80 MHz; switching channel {ch} to 20 MHz"
                                 ));
-                                s.queue(Work::Launch(next));
-                                changed = true
+                                s.queue(Work::Launch(ch));
+                                changed = true;
+                            } else {
+                                let again = s.rt.stall.is_some_and(|t| {
+                                    age(now, t) < AwdlChannelPolicy::TX_STALL_COOLDOWN
+                                });
+                                let next = AwdlChannelPolicy::tx_stall_channel(
+                                    ch,
+                                    s.config.start_channel,
+                                    s.config.pin_channel,
+                                    again,
+                                );
+                                if next > 0 {
+                                    s.rt.stall = Some(now);
+                                    s.note(format!(
+                                        "the radio stopped sending; restarting it on channel {next}"
+                                    ));
+                                    s.queue(Work::Launch(next));
+                                    changed = true
+                                }
                             }
                             s.tx_stall.reset()
                         }

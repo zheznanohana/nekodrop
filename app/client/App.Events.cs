@@ -295,10 +295,11 @@ public sealed partial class App
                 else
                 {
                     if (Settings.FinderLook) ShowFinder();
-                    Shell.AskToast(
-                        id, sender, what, preview,
-                        allowAlways: !untrustedName,
-                        protocol: RequestProtocolName(id));
+                    if (!HasForegroundTransferWindow)
+                        Shell.AskToast(
+                            id, sender, what, preview,
+                            allowAlways: !untrustedName,
+                            protocol: RequestProtocolName(id));
                 }
                 break;
             }
@@ -406,7 +407,8 @@ public sealed partial class App
                         Status = cancelled ? "cancelled" : "failed",
                         Error = cancelled ? "" : reason,
                     });
-                    if (!cancelled) Shell.DoneToast(id, L.F("done.lost", lost.Sender), reason, null);
+                    if (!cancelled && !HasForegroundTransferWindow)
+                        Shell.DoneToast(id, L.F("done.lost", lost.Sender), reason, null);
                     if (_sendInfo.Count == 0 && _requests.Count == 0) Service.TransferDone();
                 }
                 break;
@@ -501,24 +503,29 @@ public sealed partial class App
                                     catch (Exception) { }
                                 }
                             }
-                            Shell.DoneToast(
-                                id,
-                                partial ? L.T("send.partialTitle") : L.F("mta.relay.doneTitle", relay.FromName, targetName),
-                                keepLocal ? L.F("mta.relay.doneKept", summary) : L.F("mta.relay.doneClean", summary),
-                                keepLocal ? Settings.SaveFolder : null);
+                            if (!HasForegroundTransferWindow)
+                                Shell.DoneToast(
+                                    id,
+                                    partial ? L.T("send.partialTitle") : L.F("mta.relay.doneTitle", relay.FromName, targetName),
+                                    keepLocal ? L.F("mta.relay.doneKept", summary) : L.F("mta.relay.doneClean", summary),
+                                    keepLocal ? Settings.SaveFolder : null);
                         }
                         else
                         {
                             var why = failureDetail.Length > 0 ? failureDetail : L.T(state == "declined" ? "send.declined" : "send.failed");
-                            Shell.DoneToast(
-                                id,
-                                L.F("mta.relay.failedTitle", relay.FromName),
-                                L.F("mta.relay.keptLocal", why),
-                                Settings.SaveFolder);
+                            if (!HasForegroundTransferWindow)
+                                Shell.DoneToast(
+                                    id,
+                                    L.F("mta.relay.failedTitle", relay.FromName),
+                                    L.F("mta.relay.keptLocal", why),
+                                    Settings.SaveFolder);
                         }
                     }
                     else if (sent)
-                        Shell.DoneToast(id, partial ? L.T("send.partialTitle") : L.F("done.sent", targetName), summary, null);
+                    {
+                        if (!HasForegroundTransferWindow)
+                            Shell.DoneToast(id, partial ? L.T("send.partialTitle") : L.F("done.sent", targetName), summary, null);
+                    }
                     else if (state == "failed")
                     {
                         // A path can become a folder, or vanish, after the
@@ -526,7 +533,7 @@ public sealed partial class App
                         // package being opened): explain it the same way.
                         if (SendRules.FromEngine(reason, info.Files) is { } problem)
                             ShowSendError(problem);
-                        else
+                        else if (!HasForegroundTransferWindow)
                             Shell.DoneToast(id, L.T("send.failedTitle"), failureDetail, null);
                     }
                 }

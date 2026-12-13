@@ -6,6 +6,13 @@
 
 ---
 
+## v3.1.4 (Preview / 预览版)
+
+- **AX201（`8086:7A70`，子系统 `00748086`）默认恢复 80 MHz，遇卡顿再自动切 20 MHz**（[#478](https://github.com/zheznanohana/nekodrop/issues/478)，感谢 @yamabuki-saaya 的对照日志）：这款网卡在不同机型上表现不一致，之前统一锁定 20 MHz 后，原本 80 MHz 正常的机器反而收不到 iPhone 的宽频数据帧、握手超时。现在 `7A70:00748086` 默认使用 80 MHz，仅在实际检测到 5 GHz 发送停滞时自动切换并记住 20 MHz；`7AF0:00748086` 保持 20 MHz 不变。 / **Intel AX201 (`8086:7A70`, subsystem `00748086`) starts at 80 MHz again and drops to 20 MHz only if TX stalls** (#478, thanks @yamabuki-saaya for the side-by-side logs). Machines with this ID do not all behave the same: forcing 20 MHz broke ones that worked at 80 MHz by preventing reception of wide-channel iPhone frames during TLS handshake. `7A70:00748086` now starts at 80 MHz and switches to 20 MHz automatically (and remembers it) only if a 5 GHz TX stall occurs; `7AF0:00748086` stays at 20 MHz.
+- **未开启小米妙享时不再在启动时报错或刷屏日志**（[#484](https://github.com/zheznanohana/nekodrop/issues/484)，感谢 @diao123886 的日志）：此前只开启 AirDrop 时，客户端仍会尝试启动未启用的 `xiaomi-lyra` 并留下 `xiaomi-lyra startup failed` 与 `Rust protocol.look: protocol is not active`。现在未开启的协议不会尝试启动，也不会再刷屏。 / **Disabled Xiaomi Lyra no longer fails at startup or spams engine logs** (#484, thanks @diao123886 for the logs). On AirDrop-only setups, the client still tried to start the disabled `xiaomi-lyra` protocol, logging `xiaomi-lyra startup failed` and repeated `Rust protocol.look: protocol is not active` entries. Disabled protocols are now skipped cleanly.
+- **并发模式读取当前 Wi-Fi 密钥更可靠，无法读取时正确回落到按需模式**（[#484](https://github.com/zheznanohana/nekodrop/issues/484)）：放宽了 Rust 服务读取 Windows 当前 Wi-Fi 配置文件时的解析限制；即便密钥无法明文读取，也不再误判为未连接 Wi-Fi 而空占网卡断网，同时补充了 Wi-Fi 继承与回落的诊断日志。 / **Concurrent Wi-Fi inheritance reads the current Windows profile more reliably and falls back cleanly instead of stranding the card offline** (#484). Relaxed profile XML key extraction in the Rust service, kept unreadable-key networks visible to the on-demand fallback path instead of treating Wi-Fi as disconnected, and added `Wi-Fi:` diagnostic log lines.
+- **主界面、发送窗口或访达窗口已在前台时，不再重复弹出 Windows 系统通知**（[#481](https://github.com/zheznanohana/nekodrop/issues/481)，感谢 @loikuan 的建议）。 / **Suppress redundant Windows transfer toast notifications while the main radar, send, or Finder window is active in the foreground** (#481, thanks @loikuan).
+
 ## v3.1.3 (Stable / 稳定版)
 
 > 替代 v3.1.2，保留其互传联盟修复，可直接覆盖安装。/ Replaces v3.1.2 and includes its Android Share (MTA) fixes. Install over your current version to upgrade.

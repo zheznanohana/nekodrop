@@ -122,6 +122,18 @@ pub fn value(xml: &str, key: &str) -> Option<String> {
         decode(s)
     }
 }
+pub fn extract_shared_key(xml: &str) -> Option<(Option<String>, Option<String>)> {
+    let key = element(xml, "sharedKey")?;
+    if value(key, "protected").is_some_and(|v| v.trim().eq_ignore_ascii_case("true")) {
+        return None;
+    }
+    let k = value(key, "keyMaterial")?;
+    if value(key, "keyType").as_deref() == Some("networkKey") && k.len() == 64 {
+        Some((None, Some(k)))
+    } else {
+        Some((Some(k), None))
+    }
+}
 pub fn parse_profile(xml: &str, name: &str) -> Option<SavedProfile> {
     let ssid = value(element(xml, "SSID")?, "name")?;
     if ssid.is_empty() {
@@ -137,17 +149,10 @@ pub fn parse_profile(xml: &str, name: &str) -> Option<SavedProfile> {
     match value(xml, "authentication")?.as_str() {
         "OWE" => p.open = true,
         "open" if value(xml, "encryption")? == "none" => p.open = true,
-        "WPA2PSK" | "WPAPSK" | "WPA3SAE" => {
-            let key = element(xml, "sharedKey")?;
-            if value(key, "protected").is_some_and(|v| v.trim().eq_ignore_ascii_case("true")) {
-                return None;
-            }
-            let k = value(key, "keyMaterial")?;
-            if value(key, "keyType").as_deref() == Some("networkKey") && k.len() == 64 {
-                p.psk_hex = Some(k)
-            } else {
-                p.passphrase = Some(k)
-            }
+        "WPA2PSK" | "WPAPSK" | "WPA3SAE" | "WPA3" => {
+            let (pass, psk) = extract_shared_key(xml)?;
+            p.passphrase = pass;
+            p.psk_hex = psk
         }
         _ => return None,
     }
@@ -476,9 +481,13 @@ pub fn current(read_key: bool, id: Option<Uuid>) -> Option<WlanNetwork> {
                 ..Default::default()
             };
             if read_key && matches!(auth, 7..=9) && cipher == 4 {
-                let key = parse_profile(&get_profile(i, &name(&b[8..520]), true).ok()?, "")?;
-                n.passphrase = key.passphrase;
-                n.psk_hex = key.psk_hex
+                if let Some((pass, psk)) = get_profile(i, &name(&b[8..520]), true)
+                    .ok()
+                    .and_then(|xml| extract_shared_key(&xml))
+                {
+                    n.passphrase = pass;
+                    n.psk_hex = psk
+                }
             }
             Some(n)
         })
@@ -739,6 +748,25 @@ pub fn selftest() {
     )
     .is_none());
     assert!(parse_profile(&xml.replace("WPA2PSK", "WPA2"), "raw").is_none());
+    let wpa3_xml = profile_xml(
+        &SavedProfile {
+            ssid: "Wpa3Net".into(),
+            passphrase: Some("wpa3secret".into()),
+            name: "Wpa3Net".into(),
+            ..Default::default()
+        },
+        "WPA3SAE",
+    )
+    .unwrap()
+    .replace("<authentication>WPA3SAE</authentication>", "<authentication>WPA3</authentication>");
+    assert_eq!(
+        extract_shared_key(&wpa3_xml),
+        Some((Some("wpa3secret".into()), None))
+    );
+    assert_eq!(
+        extract_shared_key(&wpa3_xml.replace(">false</protected>", ">true</protected>")),
+        None
+    );
     let station = WlanNetwork {
         ssid: "Test".into(),
         bssid: "00:11:22:33:44:55".into(),

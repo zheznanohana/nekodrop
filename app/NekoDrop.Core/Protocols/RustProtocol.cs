@@ -5,9 +5,22 @@ using System.Text.Json.Nodes;
 namespace NekoDrop;
 
 /// <summary>Desktop routing adapter. Only the daemon starts this protocol's process.</summary>
-internal sealed class RustProtocol(RustDesktop desktop, string name, PluginBridgeEngine? plugin = null) : IShareProtocol
+internal sealed class RustProtocol : IShareProtocol
 {
-    internal string Name { get; } = name;
+    readonly Func<string, JsonObject, Task<bool>> _request;
+    readonly PluginBridgeEngine? _plugin;
+
+    internal RustProtocol(RustDesktop desktop, string name, PluginBridgeEngine? plugin = null)
+        : this(desktop.Request, name, plugin) { }
+
+    internal RustProtocol(Func<string, JsonObject, Task<bool>> request, string name, PluginBridgeEngine? plugin = null)
+    {
+        _request = request;
+        Name = name;
+        _plugin = plugin;
+    }
+
+    internal string Name { get; }
     internal string WireName => Name switch { "mta2" => "mta", "huawei" => "huaweishare", _ => Name };
     internal bool Active { get; private set; }
     volatile bool _looking, _yield;
@@ -39,7 +52,7 @@ internal sealed class RustProtocol(RustDesktop desktop, string name, PluginBridg
     {
         args ??= new();
         args["protocol"] = WireName;
-        return desktop.Request(method, args);
+        return _request(method, args);
     }
 
     internal async Task<bool> StartAsync(Settings settings)
@@ -53,7 +66,7 @@ internal sealed class RustProtocol(RustDesktop desktop, string name, PluginBridg
     {
         if (!Active) return true;
         var ok = await Request("protocol.start", new() { ["folder"] = _folder, ["qrPreview"] = _qrPreview });
-        if (!ok) { Log?.Invoke($"{Name} startup failed"); return false; }
+        if (!ok) { Active = _qrPreview = false; Log?.Invoke($"{Name} startup failed"); return false; }
         if (Active && _looking) Look(true);
         if (Active && _yield) SetRadioYield(true);
         return true;
@@ -68,10 +81,17 @@ internal sealed class RustProtocol(RustDesktop desktop, string name, PluginBridg
         return Request("protocol.stop");
     }
 
+    internal bool IsEnabled(Settings settings) => Name switch
+    {
+        XiaomiShareEngine.Protocol => settings.XiaomiShareOn || _qrPreview,
+        XiaomiLyraShareEngine.ProtocolName => settings.XiaomiShareOn,
+        _ => true,
+    };
+
     public void Apply(Settings settings)
     {
         if (Held) return;
-        if (PairingView is not null && !settings.XiaomiShareOn && !_qrPreview) { _ = StopAsync(); return; }
+        if (!IsEnabled(settings)) { _ = StopAsync(); return; }
         if (Name == QuickShareEngine.Protocol)
         {
             _bluetooth ??= new QuickShareBluetooth(PeerFound, Nudge, msg => Log?.Invoke(msg));
@@ -80,7 +100,7 @@ internal sealed class RustProtocol(RustDesktop desktop, string name, PluginBridg
             _bluetooth.SetDiscoverable(settings.Discoverable);
         }
         _folder = settings.SaveFolder;
-        var key = plugin?.DesktopKey(settings) ?? "";
+        var key = _plugin?.DesktopKey(settings) ?? "";
         if (Active && key == _key) return;
         _key = key;
         if (Active) _ = StopAsync();
@@ -196,9 +216,9 @@ internal sealed class RustProtocol(RustDesktop desktop, string name, PluginBridg
 
     internal void Call(JsonObject data)
     {
-        if (plugin is null || !Active || data["args"] is not JsonObject args) return;
+        if (_plugin is null || !Active || data["args"] is not JsonObject args) return;
         var id = (string)data["id"]!;
-        plugin.DesktopCall((string)data["name"]!, args, reply =>
+        _plugin.DesktopCall((string)data["name"]!, args, reply =>
         {
             reply["id"] = id;
             _ = Request("plugin.reply", reply);

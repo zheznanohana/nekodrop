@@ -505,7 +505,8 @@ public sealed partial class App
             if (_sendInfo.Count == 0 && _requests.Count == 0) Service.TransferDone();
             if (built.records.Count == 0)
             {
-                Shell.DoneToast(id, L.F("done.received", from), L.F("done.savedTo", folder), folder);
+                if (!HasForegroundTransferWindow)
+                    Shell.DoneToast(id, L.F("done.received", from), L.F("done.savedTo", folder), folder);
                 return;
             }
             var first = built.records[0];
@@ -513,7 +514,8 @@ public sealed partial class App
             {
                 var linkBody = linkTitle ?? first.Url;
                 var sub = linkTitle is not null ? TransferHistory.ShortUrlLabel(first.Url) : null;
-                Shell.ReceivedToast(id, L.F("done.receivedLink", from), linkBody, folder, first.Id, hero, isLink: true, subtitle: sub);
+                if (!HasForegroundTransferWindow)
+                    Shell.ReceivedToast(id, L.F("done.receivedLink", from), linkBody, folder, first.Id, hero, isLink: true, subtitle: sub);
                 return;
             }
             var body = built.records.Count == 1
@@ -523,9 +525,10 @@ public sealed partial class App
             {
                 _recentBatches[id] = built.records.SelectMany(r => r.Paths).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 if (_recentBatches.Count > 24) _recentBatches.Remove(_recentBatches.Keys.First());
-                Shell.ReceivedToast(id, L.F("done.received", from), body, folder, first.Id, hero, batchId: id);
+                if (!HasForegroundTransferWindow)
+                    Shell.ReceivedToast(id, L.F("done.received", from), body, folder, first.Id, hero, batchId: id);
             }
-            else
+            else if (!HasForegroundTransferWindow)
             {
                 Shell.ReceivedToast(id, L.F("done.received", from), body, folder, first.Id, hero);
             }
@@ -558,14 +561,16 @@ public sealed partial class App
             if (target is null)
             {
                 EngineLog($"relay: {to.Label} not found for {from}; kept files in {folder}");
-                Shell.DoneToast(id, L.F("relay.noTargetTitle", to.Name), L.F("mta.relay.noTargetBody", from), folder);
+                if (!HasForegroundTransferWindow)
+                    Shell.DoneToast(id, L.F("relay.noTargetTitle", to.Name), L.F("mta.relay.noTargetBody", from), folder);
                 return;
             }
             if (SendRules.Check(relayFiles) is { } problem)
             {
                 EngineLog($"relay: {problem.Body}; kept files in {folder}");
-                Shell.DoneToast(id, L.F("mta.relay.failedTitle", from, target.Name),
-                    L.F("mta.relay.keptLocal", problem.Title), folder);
+                if (!HasForegroundTransferWindow)
+                    Shell.DoneToast(id, L.F("mta.relay.failedTitle", from, target.Name),
+                        L.F("mta.relay.keptLocal", problem.Title), folder);
                 if (_sendInfo.Count == 0 && _requests.Count == 0) Service.TransferDone();
                 return;
             }

@@ -94,14 +94,21 @@ impl Supervisor {
                 }
                 if concurrent {
                     s.rt.known.import_profiles(data.saved);
-                    if !wired && !s.rt.user_off && !s.rt.manual {
+                    if wired {
+                        s.note("Wi-Fi: a wired connection is up; not joining a saved network on its own");
+                    } else if !s.rt.user_off && !s.rt.manual {
                         if let Some(net) = data.current {
                             let expired = utc(now_ms() - 604800000);
                             s.config
                                 .unsupported_networks
                                 .retain(|_, v| v.seen_utc > expired);
-                            if let Some(bad) = s.config.unsupported_networks.get(&net.ssid) {
-                                s.concurrent_fallback = bad.reason.clone();
+                            if let Some(reason) =
+                                s.config.unsupported_networks.get(&net.ssid).map(|b| b.reason.clone())
+                            {
+                                s.note(format!(
+                                    "Wi-Fi: this network is remembered as unsupported ({reason}); AirDrop runs on demand"
+                                ));
+                                s.concurrent_fallback = reason;
                                 s.stop();
                                 return Ok(());
                             }
@@ -121,6 +128,10 @@ impl Supervisor {
                                 None,
                             );
                             if !s.caps.station_on_24ghz && net.channel <= 14 {
+                                s.note(format!(
+                                    "Wi-Fi: Windows is on 2.4 GHz (channel {}); scanning for a 5 GHz AP",
+                                    net.channel
+                                ));
                                 s.rt.pending_join = Some(json!({"ssid":net.ssid,"inherited":true}));
                                 s.rt.pending_scan = Some(net.ssid)
                             } else {
@@ -133,7 +144,10 @@ impl Supervisor {
                             .iter()
                             .any(|k| k.auto_connect && k.has_key())
                         {
+                            s.note("Wi-Fi: Windows Wi-Fi is not connected; scanning saved networks");
                             s.rt.pending_scan = Some(String::new())
+                        } else {
+                            s.note("Wi-Fi: Windows Wi-Fi is not connected; AirDrop runs without it");
                         }
                     }
                 }
@@ -216,7 +230,9 @@ impl Supervisor {
         start.coex_plan = cfg.coex_plan;
         start.bt_coex_balanced = true;
         start.high_throughput = cfg.high_throughput;
-        start.ax201_sof_narrow_149 = cfg.ax201_sof_narrow_149.unwrap_or(true);
+        start.ax201_sof_narrow_149 = cfg
+            .ax201_sof_narrow_149
+            .unwrap_or(!crate::card_catalog::is_ax201_sof_hr_7a70(&c.profile));
         let launch = radio_backends::build_radio_launch(&start);
         {
             let mut s = self.lock();

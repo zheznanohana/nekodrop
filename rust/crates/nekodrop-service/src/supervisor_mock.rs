@@ -19,6 +19,7 @@ struct Sim {
     no_gateway: bool,
     restore_fail: bool,
     fail_proxy: bool,
+    last_launch: Option<RadioLaunch>,
 }
 pub struct MockHardwareBackend {
     profile: AdapterProfile,
@@ -26,11 +27,16 @@ pub struct MockHardwareBackend {
 }
 impl MockHardwareBackend {
     pub fn new(chip: ChipKind) -> Self {
-        Self {
-            profile: builtin_profiles()
+        Self::with_profile(
+            builtin_profiles()
                 .into_iter()
                 .find(|p| p.chip == chip)
                 .unwrap(),
+        )
+    }
+    pub fn with_profile(profile: AdapterProfile) -> Self {
+        Self {
+            profile,
             sim: Default::default(),
         }
     }
@@ -224,9 +230,10 @@ impl HardwareBackend for MockHardwareBackend {
     fn dns(&self, _: Uuid, _: Instant) {
         self.record("dns")
     }
-    fn radio(&self, _: RadioLaunch, g: u64) -> Result<()> {
+    fn radio(&self, launch: RadioLaunch, g: u64) -> Result<()> {
         self.record("radio");
         let mut m = self.state();
+        m.last_launch = Some(launch);
         m.radio = true;
         m.generation = g;
         Ok(())
@@ -802,7 +809,85 @@ fn sleep_wipes_the_card() {
         assert_eq!(s.lock().rt.unclean, !works, "code10={code10}");
     }
 }
+/// AX201 SoF/HR2: 7A70 starts at 80 MHz and persists 20 MHz only if 5 GHz TX
+/// actually stalls (#478), while 7AF0 still starts at 20 MHz and explicit false stays 80 MHz.
+#[cfg_attr(test, test)]
+fn ax201_sof_7a70_adaptive_width() {
+    let width_of = |h: &MockHardwareBackend| {
+        h.state()
+            .last_launch
+            .as_ref()
+            .unwrap()
+            .args
+            .windows(2)
+            .find(|w| w[0] == "--width")
+            .unwrap()[1]
+            .clone()
+    };
+
+    // a. 7A70 with None launches on channel 149 at 80 MHz
+    let cfg = ServiceConfig {
+        start_channel: 149,
+        ..Default::default()
+    };
+    let h = Arc::new(MockHardwareBackend::with_profile(
+        crate::card_catalog::ax201_sof_hr_7a70_profile(),
+    ));
+    let s = Supervisor::with_backend(cfg, &RadioPluginHost::default(), h.clone());
+    let t = Instant::now();
+    s.boot();
+    s.tick(t);
+    h.line(r#"{"v":1,"event":"ready","channel":149}"#);
+    s.tick(t);
+    assert_eq!(width_of(&h), "80");
+    assert_eq!(s.lock().config.ax201_sof_narrow_149, None);
+
+    // b. 5 GHz TX stall on 7A70 persists Some(true) and relaunches on 149 at 20 MHz
+    h.line("tx: 50 submitted, 0 done, 0 failed");
+    s.tick(t + sec(1));
+    h.line("tx: 50 submitted, 0 done, 0 failed");
+    s.tick(t + sec(17));
+    assert_eq!(s.lock().config.ax201_sof_narrow_149, Some(true));
+    assert_eq!(s.snapshot()["channel"], 149);
+    assert_eq!(width_of(&h), "20");
+
+    // c. 7AF0 with None still launches on channel 149 at 20 MHz
+    let cfg_7af0 = ServiceConfig {
+        start_channel: 149,
+        ..Default::default()
+    };
+    let h_7af0 = Arc::new(MockHardwareBackend::with_profile(
+        crate::card_catalog::ax201_sof_hr_profile(),
+    ));
+    let s_7af0 = Supervisor::with_backend(cfg_7af0, &RadioPluginHost::default(), h_7af0.clone());
+    s_7af0.boot();
+    s_7af0.tick(t);
+    assert_eq!(width_of(&h_7af0), "20");
+
+    // d. Explicit Some(false) on 7A70 is never overridden on stall
+    let cfg_false = ServiceConfig {
+        start_channel: 149,
+        ax201_sof_narrow_149: Some(false),
+        ..Default::default()
+    };
+    let h_false = Arc::new(MockHardwareBackend::with_profile(
+        crate::card_catalog::ax201_sof_hr_7a70_profile(),
+    ));
+    let s_false = Supervisor::with_backend(cfg_false, &RadioPluginHost::default(), h_false.clone());
+    s_false.boot();
+    s_false.tick(t);
+    h_false.line(r#"{"v":1,"event":"ready","channel":149}"#);
+    s_false.tick(t);
+    assert_eq!(width_of(&h_false), "80");
+    h_false.line("tx: 50 submitted, 0 done, 0 failed");
+    s_false.tick(t + sec(1));
+    h_false.line("tx: 50 submitted, 0 done, 0 failed");
+    s_false.tick(t + sec(17));
+    assert_eq!(s_false.lock().config.ax201_sof_narrow_149, Some(false));
+    assert_eq!(width_of(&h_false), "80");
+}
 pub fn selftest() {
+    ax201_sof_7a70_adaptive_width();
     sleep_and_wake();
     sleep_wipes_the_card();
     concurrent();

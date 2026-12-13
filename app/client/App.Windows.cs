@@ -131,6 +131,17 @@ public sealed partial class App
     bool HasLookingPanel => _send is not null || _window is { IsVisible: true } || _finderWindow is { IsVisible: true } ||
                             _dragFloat is { IsLooking: true };
 
+    internal static bool ShouldSuppressTransferToast(bool isVisible, bool isActive, bool isMinimized) =>
+        isVisible && isActive && !isMinimized;
+
+    internal static bool ShouldSuppressTransferToast(bool anyTransferWindowActive) => anyTransferWindowActive;
+
+    static bool IsForegroundWindow(Window? w) =>
+        w is not null && ShouldSuppressTransferToast(w.IsVisible, w.IsActive, w.WindowState == WindowState.Minimized);
+
+    bool HasForegroundTransferWindow =>
+        IsForegroundWindow(_window) || IsForegroundWindow(_send) || IsForegroundWindow(_finderWindow);
+
     /// <summary>Starts or stops global file-drag watching according to Settings.DragFloatWindow.</summary>
     public void ApplyDragFloat()
     {
