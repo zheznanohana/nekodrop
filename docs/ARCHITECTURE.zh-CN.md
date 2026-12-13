@@ -2,7 +2,7 @@
 
 [English](ARCHITECTURE.md) · 简体中文 · [返回 README](../README.md) · [工作原理](HOW-IT-WORKS.zh-CN.md)
 
-这是 nekodrop `v3.1.2` 的**当前架构**。Windows 客户端负责交互，Rust 协议引擎负责收发，Rust 系统服务负责网卡。内置协议不依赖 Python，也不再启动旧引擎作为备用。
+这是 nekodrop `v3.1.3` 的**当前架构**。Windows 客户端负责交互，Rust 协议引擎负责收发，Rust 系统服务负责网卡。内置协议不依赖 Python，也不再启动旧引擎作为备用。
 
 ```mermaid
 flowchart TB

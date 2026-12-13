@@ -2,7 +2,7 @@
 
 English · [简体中文](ARCHITECTURE.zh-CN.md) · [Back to README](readme/README.en.md) · [How it works](HOW-IT-WORKS.md)
 
-This is the **current architecture** of nekodrop `v3.1.2`. The Windows client handles interaction, Rust engines transfer files, and a separate Rust service manages the network adapter. Built-in protocols use neither Python nor a fallback engine.
+This is the **current architecture** of nekodrop `v3.1.3`. The Windows client handles interaction, Rust engines transfer files, and a separate Rust service manages the network adapter. Built-in protocols use neither Python nor a fallback engine.
 
 ```mermaid
 flowchart TB
