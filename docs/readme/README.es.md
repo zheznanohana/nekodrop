@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="../../../../releases/latest">Descargar</a> · <a href="../ARCHITECTURE.md">Arquitectura</a> · <a href="../COMPATIBILITY.md">Tarjetas compatibles</a> · <a href="#adaptar-tu-tarjeta-wi-fi">Adaptar tu tarjeta Wi-Fi</a> · <a href="../SPONSOR.md">Ayuda de hardware</a> · <a href="../../CHANGELOG.md">Cambios</a>
+  <a href="https://nekodrop.studiozhe.com/">Sitio web</a> · <a href="../../../../releases/latest">Descargar</a> · <a href="../ARCHITECTURE.md">Arquitectura</a> · <a href="../COMPATIBILITY.md">Tarjetas compatibles</a> · <a href="#adaptar-tu-tarjeta-wi-fi">Adaptar tu tarjeta Wi-Fi</a> · <a href="../SPONSOR.md">Ayuda de hardware</a> · <a href="../../CHANGELOG.md">Cambios</a>
 </p>
 
 <p align="center">
@@ -37,7 +37,7 @@
 </p>
 
 > [!CAUTION]
-> **Alerta de Virus / Malware**: La **ÚNICA** fuente oficial de descarga de NekoDrop es [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases); NekoDrop **NO tiene ningún sitio web oficial independiente**. **`neko-drop.com` es un sitio falso malicioso que distribuye virus/troyanos** (su archivo `NekoDrop.v0.1.1.zip` de 67 MB engaña a los usuarios para omitir SmartScreen y otorgar permisos de administrador) — **¡NO descargues ni ejecutes NADA de ese sitio!**
+> **Alerta de Virus / Malware**: Las **ÚNICAS** fuentes oficiales de descarga de NekoDrop son [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) y el sitio web oficial **[nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/)**; **NO existe ningún otro sitio oficial ni espejo de terceros**. **`neko-drop.com` es un sitio falso malicioso que distribuye virus/troyanos** (su archivo `NekoDrop.v0.1.1.zip` de 67 MB engaña a los usuarios para omitir SmartScreen y otorgar permisos de administrador) — **¡NO descargues ni ejecutes NADA de ese sitio!**
 
 <p align="center">
   <img src="../demo.gif" width="760" alt="Demostración en hardware real: iPhone y Windows 11 intercambiando AirDrop nativo con Intel AX201 integrada manteniendo el Wi-Fi conectado">
@@ -152,7 +152,7 @@ La compatibilidad real depende de las pruebas en Windows. Si planeas comprar una
 > **Aviso legal:** Instalar o usar nekodrop reemplaza o toma el control del controlador de tu tarjeta Wi-Fi y de componentes de red del sistema, lo que conlleva riesgo de fallos de Wi-Fi, conflictos de controladores u otros problemas del sistema. **Se recomienda encarecidamente crear un punto de restauración de Windows antes de instalar o actualizar** (menú Inicio → «Crear un punto de restauración» → activar la protección en la unidad del sistema → «Crear») y respaldar tus datos importantes. Este software se proporciona «tal cual», sin garantía de ningún tipo; lo usas bajo tu propia responsabilidad.
 
 1. Requisitos: **Windows 10 2004+ / Windows 11 x64**, tarjeta Wi-Fi compatible y Bluetooth activado.
-2. Descarga `nekodrop-<version>-setup.exe` desde **[Releases](../../../../releases/latest)** y ejecútalo. *(Los instaladores aún no tienen firma digital comercial; si aparece Windows SmartScreen, pulsa **Más información → Ejecutar de todas formas**. Consulta el [aviso de privacidad](../PRIVACY.md).)*
+2. Descarga `nekodrop-<version>-setup.exe` desde **[Releases](../../../../releases/latest)** o desde el sitio web oficial **[nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/)** y ejecútalo. *(Los instaladores aún no tienen firma digital comercial; si aparece Windows SmartScreen, pulsa **Más información → Ejecutar de todas formas**. Consulta el [aviso de privacidad](../PRIVACY.md).)*
 3. Haz clic en el gato morado de la bandeja del sistema y activa **Permitir recepción**. En tu iPhone pon AirDrop en **Todos durante 10 minutos** (o inicia sesión con Apple ID para **Solo contactos**).
 4. Para activar **Android Share (MTA)**, **Xiaomi Share**, **Quick Share**, **Huawei Share**, **LocalSend** o **Reglas de retransmisión**, abre **Ajustes → Compartir y retransmisión**. (Desde la preview 2.7.4 una instalación limpia solo trae AirDrop: activa antes el módulo en **Ajustes → Plugins**; las actualizaciones conservan lo que ya tenías.)
 
@@ -220,7 +220,7 @@ Las donaciones se destinan prioritariamente a subvencionar la compra de tarjetas
 
 - **Proyecto independiente y marcas comerciales**: nekodrop es un proyecto open-source independiente, sin afiliación ni respaldo de Apple, Microsoft, Google, Huawei, Xiaomi, OPPO, vivo, Honor, Intel, MediaTek, Realtek ni ningún fabricante de dispositivos o chips. AirDrop, iPhone, iPad y Mac son marcas de Apple Inc.; Windows es marca de Microsoft Corporation; Intel es marca de Intel Corporation; Quick Share, Huawei Share, Xiaomi Share, LocalSend y demás nombres pertenecen a sus respectivos propietarios y se citan únicamente con fines descriptivos de compatibilidad.
 - **Interoperabilidad y cumplimiento**: Este proyecto se basa exclusivamente en controladores open-source públicos, documentación pública e investigación de interoperabilidad, sin código ni documentación confidencial sujeta a NDA. Los usuarios son responsables de cumplir la normativa local de radiofrecuencia y ciberseguridad.
-- **Cuentas opcionales, plugins y distribución**: Las funciones de inicio de sesión opcionales (como «Solo contactos») se activan voluntariamente en conexión local directa; este proyecto no recopila, almacena ni retransmite credenciales ni archivos. Los plugins de terceros, temas y cualquier binario distribuido fuera de los [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) oficiales son responsabilidad exclusiva de sus autores y ajenos a este proyecto.
+- **Cuentas opcionales, plugins y distribución**: Las funciones de inicio de sesión opcionales (como «Solo contactos») se activan voluntariamente en conexión local directa; este proyecto no recopila, almacena ni retransmite credenciales ni archivos. Los plugins de terceros, temas y cualquier binario distribuido fuera de los [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) oficiales o del sitio web oficial [nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/) son responsabilidad exclusiva de sus autores y ajenos a este proyecto.
 - **Sin garantía**: nekodrop toma temporalmente el control del adaptador Wi-Fi mediante un proxy en modo usuario. Es software experimental proporcionado «tal cual» (AS IS) bajo GPL-2.0, sin garantía de ningún tipo; el usuario asume todos los riesgos de cortes de red, inestabilidad del sistema o pérdida de datos.
 
 ## Historial de estrellas

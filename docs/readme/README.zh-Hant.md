@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="../../../../releases/latest">下載</a> · <a href="../ARCHITECTURE.zh-CN.md">全景架構</a> · <a href="../COMPATIBILITY.zh-CN.md">網卡相容性</a> · <a href="#自助適配網卡">自助適配網卡</a> · <a href="../SPONSOR.zh-CN.md">硬體補貼計畫</a> · <a href="../../CHANGELOG.md">更新日誌</a>
+  <a href="https://nekodrop.studiozhe.com/">官網</a> · <a href="../../../../releases/latest">下載</a> · <a href="../ARCHITECTURE.zh-CN.md">全景架構</a> · <a href="../COMPATIBILITY.zh-CN.md">網卡相容性</a> · <a href="#自助適配網卡">自助適配網卡</a> · <a href="../SPONSOR.zh-CN.md">硬體補貼計畫</a> · <a href="../../CHANGELOG.md">更新日誌</a>
 </p>
 
 <p align="center">
@@ -37,7 +37,7 @@
 </p>
 
 > [!CAUTION]
-> **高危病毒／木馬警告**：本專案**唯一官方下載管道**為本倉庫的 [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases)，**沒有任何獨立官網**。搜尋引擎中出現的 **`neko-drop.com` 是冒牌病毒／木馬網站**（其分發的 67 MB `NekoDrop.v0.1.1.zip` 為惡意投毒包，並誘導繞過 SmartScreen 與授予管理員權限），**絕對不要下載或執行其中的任何檔案**！
+> **高危病毒／木馬警告**：本專案**僅透過**本倉庫的 [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) 與官方主頁 **[nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/)** 提供官方下載，**沒有任何其他官網或第三方鏡像**。搜尋引擎中出現的 **`neko-drop.com` 是冒牌病毒／木馬網站**（其分發的 67 MB `NekoDrop.v0.1.1.zip` 為惡意投毒包，並誘導繞過 SmartScreen 與授予管理員權限），**絕對不要下載或執行其中的任何檔案**！
 
 <p align="center">
   <img src="../demo.gif" width="760" alt="實機拍攝：iPhone 與 Windows 11 用內建 Intel AX201 網卡雙向收發原生 AirDrop，同時保持 Wi-Fi 連線">
@@ -152,7 +152,7 @@ Intel AX211（`v2.4.1+`，AX210 家族 A-MPDU 聚合修復後）電腦 → iPhon
 > **免責聲明**：安裝與使用 nekodrop 涉及替換或接管無線網卡驅動與系統網路元件，存在導致 Wi-Fi 異常、驅動衝突或其他系統問題的風險。**強烈建議在安裝或升級前先建立 Windows 系統還原點**（開始功能表搜尋「建立還原點」→ 為系統磁碟啟用保護 → 點選「建立」），並妥善備份重要資料。本軟體依「現狀」提供，不作任何明示或暗示擔保，使用風險與損失需自行承擔。
 
 1. 確認環境：**Windows 10 2004+ / Windows 11 x64**、受支援的無線網卡、開啟藍牙。
-2. 從 **[Releases](../../../../releases/latest)** 下載 `nekodrop-<版本>-setup.exe` 並執行（安裝程式目前未購置商業程式碼簽章，若 Windows SmartScreen 跳出提示，點選「其他資訊 → 仍要執行」即可；所有執行檔均由本開源倉庫建置，詳見[隱私說明](../PRIVACY.md)）。
+2. 從 **[Releases](../../../../releases/latest)** 或官方主頁 **[nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/)** 下載 `nekodrop-<版本>-setup.exe` 並執行（安裝程式目前未購置商業程式碼簽章，若 Windows SmartScreen 跳出提示，點選「其他資訊 → 仍要執行」即可；所有執行檔均由本開源倉庫建置，詳見[隱私說明](../PRIVACY.md)）。
 3. 點選系統匣裡的紫色小貓，開啟 **允許接收**；iPhone AirDrop 設為 **所有人（10 分鐘）**（或登入 Apple ID 開啟「只限聯絡人」）。
 4. 如需使用 **安卓互傳聯盟**、**小米互傳**、**Quick Share**、**華為分享**、**LocalSend** 或 **跨生態中繼**，在 **設定 → 互傳與中繼** 中按需開啟即可。（預覽版 2.7.4 起全新安裝只帶 AirDrop，需先在 **設定 → 外掛** 開啟對應模組；升級使用者會保留原有功能。）
 
@@ -220,7 +220,7 @@ Intel AX211（`v2.4.1+`，AX210 家族 A-MPDU 聚合修復後）電腦 → iPhon
 
 - **獨立專案與商標聲明**：nekodrop 是獨立開源專案，與 Apple、Microsoft、Google、華為、小米、OPPO、vivo、榮耀、Intel、MediaTek、Realtek 及任何裝置或晶片廠商無任何隸屬、合作或官方認可關係。AirDrop、iPhone、iPad、Mac 為 Apple Inc. 的註冊商標；Windows 為 Microsoft Corporation 的商標；Intel 為 Intel Corporation 的商標；Quick Share、華為分享（Huawei Share）、小米互傳（Xiaomi Share）、LocalSend 等名稱及標誌均歸各自權利人所有，此處僅作相容性說明。
 - **互操作研究與合規使用**：本專案僅基於公開開源驅動、公開協定文件與跨生態互操作性研究建構，不包含任何受保密協定（NDA）約束的廠商專有原始碼或內部資料。使用者應自行遵守所在地無線電管理、網路安全及相關法律法規。
-- **可選帳號、外掛與分發管道邊界**：「僅限聯絡人」等可選登入功能完全由使用者自願啟用並在本機直連官方服務，本專案不收集、不儲存、不中轉任何帳號憑據或傳輸檔案；第三方外掛、主題以及任何非本倉庫 [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) 分發的安裝包均由各自發布者獨立負責，與本專案無關。
+- **可選帳號、外掛與分發管道邊界**：「僅限聯絡人」等可選登入功能完全由使用者自願啟用並在本機直連官方服務，本專案不收集、不儲存、不中轉任何帳號憑據或傳輸檔案；第三方外掛、主題以及任何非本倉庫 [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) 或官方主頁 [nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/) 分發的安裝包均由各自發布者獨立負責，與本專案無關。
 - **無擔保與風險自擔**：nekodrop 執行時會透過使用者態代理暫時接管無線網卡，屬於實驗性軟體，依據 GPL-2.0 按「原樣（AS IS）」提供，不提供任何明示或暗示擔保。因安裝、使用或解除安裝本軟體引發的網路中斷、系統異常、資料遺失或相容性風險均由使用者自行承擔。
 
 ## Star 趨勢

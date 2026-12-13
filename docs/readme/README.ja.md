@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="../../../../releases/latest">ダウンロード</a> · <a href="../ARCHITECTURE.md">アーキテクチャ</a> · <a href="../COMPATIBILITY.md">対応カード一覧</a> · <a href="#wi-fi-カードを自分で対応させる">カードを対応させる</a> · <a href="../SPONSOR.md">ハードウェア補助</a> · <a href="../../CHANGELOG.md">変更履歴</a>
+  <a href="https://nekodrop.studiozhe.com/">公式サイト</a> · <a href="../../../../releases/latest">ダウンロード</a> · <a href="../ARCHITECTURE.md">アーキテクチャ</a> · <a href="../COMPATIBILITY.md">対応カード一覧</a> · <a href="#wi-fi-カードを自分で対応させる">カードを対応させる</a> · <a href="../SPONSOR.md">ハードウェア補助</a> · <a href="../../CHANGELOG.md">変更履歴</a>
 </p>
 
 <p align="center">
@@ -37,7 +37,7 @@
 </p>
 
 > [!CAUTION]
-> **ウイルス・マルウェア警告**：NekoDrop の**唯一の公式配布元**はこのリポジトリの [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) のみであり、**独立した公式サイトは存在しません**。**`neko-drop.com` はマルウェア／トロイの木馬を配布する悪質な偽サイトです**（67 MB の `NekoDrop.v0.1.1.zip` を配布し、SmartScreen の回避と管理者権限の許可を誘導します）。**絶対にダウンロード・実行しないでください！**
+> **ウイルス・マルウェア警告**：NekoDrop の**公式配布元**はこのリポジトリの [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) と公式サイト **[nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/)** のみであり、**その他のサイトや非公式ミラーは一切存在しません**。**`neko-drop.com` はマルウェア／トロイの木馬を配布する悪質な偽サイトです**（67 MB の `NekoDrop.v0.1.1.zip` を配布し、SmartScreen の回避と管理者権限の許可を誘導します）。**絶対にダウンロード・実行しないでください！**
 
 <p align="center">
   <img src="../demo.gif" width="760" alt="実機デモ：内蔵 Intel AX201 で Wi-Fi 接続を維持したまま iPhone と Windows 11 間でネイティブ AirDrop を送受信">
@@ -152,7 +152,7 @@ Intel AX211（`v2.4.1+`、AX210 ファミリ A-MPDU 修正後）：PC → iPhone
 > **免責事項：** nekodrop のインストールおよび使用では Wi-Fi カードのドライバやシステムネットワークコンポーネントを置き換え・制御するため、Wi-Fi の不具合、ドライバ競合、その他のシステムトラブルが生じる可能性があります。**インストールやアップグレードの前に、Windows のシステム復元ポイントを作成することを強く推奨します**（スタートメニューで「復元ポイントの作成」を検索 → システムドライブの保護を有効化 →「作成」をクリック）あわせて重要データのバックアップも行ってください。本ソフトウェアは「現状のまま」無保証で提供され、利用に伴うリスクおよび損害は利用者自身の責任となります。
 
 1. 動作要件：**Windows 10 2004+ / Windows 11 x64**、対応 Wi-Fi カード、Bluetooth 有効化。
-2. **[Releases](../../../../releases/latest)** から `nekodrop-<version>-setup.exe` をダウンロードして実行します。（インストーラは現在コード署名なしのため、Windows SmartScreen が表示されたら **「詳細情報」→「実行」** をクリックしてください。詳細は[プライバシー説明](../PRIVACY.md)を参照）
+2. **[Releases](../../../../releases/latest)** または公式サイト **[nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/)** から `nekodrop-<version>-setup.exe` をダウンロードして実行します。（インストーラは現在コード署名なしのため、Windows SmartScreen が表示されたら **「詳細情報」→「実行」** をクリックしてください。詳細は[プライバシー説明](../PRIVACY.md)を参照）
 3. タスクトレイの紫の猫アイコンをクリックして **受信を許可** をオンにし、iPhone の AirDrop を **すべての人（10分間）** に設定します（または Apple ID サインインで **連絡先のみ** を利用）。
 4. **Android Share (MTA)**、**Xiaomi Share**、**Quick Share**、**Huawei Share**、**LocalSend**、**中継ルール** を使うには **設定 → 共有と中継** から有効にします。（プレビュー版 2.7.4 以降の新規インストールでは AirDrop のみ有効なため、先に **設定 → プラグイン** で対象モジュールを有効化してください。アップデート時は既存設定を維持します）
 
@@ -220,7 +220,7 @@ UI 翻訳（繁体字中国語、日本語、韓国語、フランス語、ス�
 
 - **独立プロジェクトおよび商標について**：nekodrop は独立したオープンソースプロジェクトであり、Apple、Microsoft、Google、Huawei、Xiaomi、OPPO、vivo、Honor、Intel、MediaTek、Realtek その他の端末・チップベンダーとは一切関係がなく、承認や支援も受けていません。AirDrop、iPhone、iPad、Mac は Apple Inc. の商標、Windows は Microsoft Corporation の商標、Intel は Intel Corporation の商標、Quick Share、Huawei Share、Xiaomi Share、LocalSend 等の名称は各権利者に帰属します（互換性説明のためのみ記載）。
 - **相互運用研究と法令遵守**：本プロジェクトは公開済みのオープンソースドライバ・公開プロトコル情報・相互運用性研究のみに基づいて開発されており、秘密保持契約（NDA）下の非公開コードや内部資料は一切含みません。利用者は居住地域の電波法・ネットワーク関連法令を遵守してください。
-- **任意アカウント・プラグイン・配布元の境界**：「連絡先のみ」などの任意サインイン機能は利用者の選択によりローカル端末から公式サービスへ直接接続するものであり、本プロジェクトが認証情報や転送ファイルを収集・保存・中継することはありません。サードパーティ製プラグイン・テーマ、および本リポジトリの [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) 以外から配布されたバイナリはすべて各提供者の責任であり、本プロジェクトとは無関係です。
+- **任意アカウント・プラグイン・配布元の境界**：「連絡先のみ」などの任意サインイン機能は利用者の選択によりローカル端末から公式サービスへ直接接続するものであり、本プロジェクトが認証情報や転送ファイルを収集・保存・中継することはありません。サードパーティ製プラグイン・テーマ、および本リポジトリの [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) および公式サイト [nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/) 以外から配布されたバイナリはすべて各提供者の責任であり、本プロジェクトとは無関係です。
 - **無保証**：nekodrop は動作中にユーザーモードプロキシ経由で Wi-Fi アダプタを一時的に制御する実験的ソフトウェアであり、GPL-2.0 に基づき無保証（AS IS）で提供されます。利用に伴う通信断、システム不具合、データ損失、互換性問題等のリスクはすべて利用者の自己責任となります。
 
 ## Star 推移

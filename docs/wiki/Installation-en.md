@@ -12,7 +12,7 @@ It's a good idea to make a Windows restore point first: search the Start menu fo
 
 ## Steps
 
-1. Open the [Releases page](https://github.com/zheznanohana/nekodrop/releases/latest) and download `nekodrop-<version>-setup.exe`.
+1. Open the [Releases page](https://github.com/zheznanohana/nekodrop/releases/latest) or the official website [nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/en/) (the only official download sources) and download `nekodrop-<version>-setup.exe`.
 2. Run it. If Windows SmartScreen says "Windows protected your PC", click **More info → Run anyway**.
    - The installer is signed by SignPath Foundation, but with a test certificate for now, so the warning still appears. Every binary is built from the open-source repository.
 3. Click through the wizard. It needs administrator rights.

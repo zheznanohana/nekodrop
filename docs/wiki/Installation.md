@@ -12,7 +12,7 @@
 
 ## 安装步骤
 
-1. 打开 [Releases 下载页](https://github.com/zheznanohana/nekodrop/releases/latest)，下载 `nekodrop-<版本>-setup.exe`。
+1. 打开 [Releases 下载页](https://github.com/zheznanohana/nekodrop/releases/latest) 或官方主页 [nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/)（仅这两处为官方下载渠道），下载 `nekodrop-<版本>-setup.exe`。
 2. 双击运行。如果 Windows SmartScreen 弹出“已保护你的电脑”，点 **更多信息 → 仍要运行**。
    - 安装包由 SignPath Foundation 签名，但目前用的还是测试证书，所以仍会有这个提示。所有程序都由开源仓库构建。
 3. 一路下一步。安装程序需要管理员权限。

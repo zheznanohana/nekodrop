@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="../../../../releases/latest">다운로드</a> · <a href="../ARCHITECTURE.md">아키텍처</a> · <a href="../COMPATIBILITY.md">지원 카드</a> · <a href="#wi-fi-카드-직접-지원-추가">카드 직접 추가</a> · <a href="../SPONSOR.md">하드웨어 지원금</a> · <a href="../../CHANGELOG.md">변경 기록</a>
+  <a href="https://nekodrop.studiozhe.com/">공식 웹사이트</a> · <a href="../../../../releases/latest">다운로드</a> · <a href="../ARCHITECTURE.md">아키텍처</a> · <a href="../COMPATIBILITY.md">지원 카드</a> · <a href="#wi-fi-카드-직접-지원-추가">카드 직접 추가</a> · <a href="../SPONSOR.md">하드웨어 지원금</a> · <a href="../../CHANGELOG.md">변경 기록</a>
 </p>
 
 <p align="center">
@@ -37,7 +37,7 @@
 </p>
 
 > [!CAUTION]
-> **바이러스 / 악성코드 경고**: NekoDrop의 **유일한 공식 다운로드 경로**는 이 저장소의 [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases)이며 **별도의 공식 웹사이트는 없습니다**. **`neko-drop.com`은 악성코드(트로이 목마)를 유포하는 가짜 사이트입니다**(67 MB `NekoDrop.v0.1.1.zip`을 유포하며 SmartScreen 우회 및 관리자 권한 허용을 유도함). **절대 다운로드하거나 실행하지 마세요!**
+> **바이러스 / 악성코드 경고**: NekoDrop의 **공식 다운로드 경로**는 이 저장소의 [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases)와 공식 웹사이트 **[nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/)** 뿐이며, **그 외 다른 웹사이트나 비공식 미러는 일절 없습니다**. **`neko-drop.com`은 악성코드(트로이 목마)를 유포하는 가짜 사이트입니다**(67 MB `NekoDrop.v0.1.1.zip`을 유포하며 SmartScreen 우회 및 관리자 권한 허용을 유도함). **절대 다운로드하거나 실행하지 마세요!**
 
 <p align="center">
   <img src="../demo.gif" width="760" alt="실기기 데모: 내장 Intel AX201로 Wi-Fi 연결을 유지하며 iPhone과 Windows 11 간 네이티브 AirDrop 양방향 전송">
@@ -152,7 +152,7 @@ Intel AX211(`v2.4.1+`, AX210 계열 A-MPDU 수정 이후): PC → iPhone 커뮤�
 > **면책 조항:** nekodrop을 설치 및 사용하면 Wi-Fi 카드 드라이버와 시스템 네트워크 구성 요소를 교체하거나 제어하게 되므로 Wi-Fi 오류, 드라이버 충돌 또는 기타 시스템 문제가 발생할 수 있습니다. **설치 또는 업그레이드 전에 Windows 시스템 복원 지점을 만드는 것을 강력히 권장합니다**(시작 메뉴에서 "복원 지점 만들기" 검색 → 시스템 드라이브 보호 활성화 → "만들기" 클릭). 중요한 데이터도 미리 백업하세요. 본 소프트웨어는 어떠한 보증도 없이 "있는 그대로" 제공되며, 사용에 따른 위험과 손실은 사용자 본인이 부담합니다.
 
 1. 요구 사항: **Windows 10 2004+ / Windows 11 x64**, 지원 Wi-Fi 카드, Bluetooth 활성화.
-2. **[Releases](../../../../releases/latest)**에서 `nekodrop-<version>-setup.exe`를 다운로드해 실행합니다. *(현재 코드 서명이 없으므로 Windows SmartScreen이 표시되면 **추가 정보 → 실행**을 클릭하세요. 자세한 내용은 [개인정보 안내](../PRIVACY.md) 참고)*
+2. **[Releases](../../../../releases/latest)** 또는 공식 웹사이트 **[nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/)**에서 `nekodrop-<version>-setup.exe`를 다운로드해 실행합니다. *(현재 코드 서명이 없으므로 Windows SmartScreen이 표시되면 **추가 정보 → 실행**을 클릭하세요. 자세한 내용은 [개인정보 안내](../PRIVACY.md) 참고)*
 3. 시스템 트레이의 보라색 고양이 아이콘을 클릭해 **수신 허용**을 켜고, iPhone AirDrop을 **모든 사람(10분 동안)**으로 설정합니다(또는 Apple ID 로그인으로 **연락처만** 사용).
 4. **Android Share (MTA)**, **Xiaomi Share**, **Quick Share**, **Huawei Share**, **LocalSend**, **중계 규칙**을 쓰려면 **설정 → 공유 및 중계**에서 켜세요. (프리뷰 2.7.4부터 신규 설치는 AirDrop만 포함되므로 먼저 **설정 → 플러그인**에서 해당 모듈을 켜야 합니다. 업데이트 사용자는 기존 설정 유지)
 
@@ -220,7 +220,7 @@ UI 번역(중국어 번체, 일본어, 한국어, 프랑스어, 스페인어, �
 
 - **독립 프로젝트 및 상표 고지**: nekodrop은 독립 오픈소스 프로젝트이며 Apple, Microsoft, Google, Huawei, Xiaomi, OPPO, vivo, Honor, Intel, MediaTek, Realtek 또는 기타 기기·칩셋 제조사와 제휴·후원·공식 승인 관계가 없습니다. AirDrop, iPhone, iPad, Mac은 Apple Inc.의 상표이며, Windows는 Microsoft Corporation, Intel은 Intel Corporation의 상표입니다. Quick Share, Huawei Share, Xiaomi Share, LocalSend 등 기타 명칭은 각 권리자에게 귀속되며 호환성 설명 목적으로만 표기됩니다.
 - **상호운용성 및 법규 준수**: 본 프로젝트는 공개된 오픈소스 드라이버, 공개 프로토콜 자료 및 상호운용성 연구만을 기반으로 제작되었으며 비밀유지계약(NDA) 대상 비공개 코드나 내부 문서를 포함하지 않습니다. 사용자는 거주 지역의 전파법·네트워크 보안 관련 법령을 준수할 책임이 있습니다.
-- **선택적 계정, 플러그인 및 배포 경로**: '연락처만' 등 선택적 로그인 기능은 사용자가 직접 활성화하여 로컬 기기에서 공식 서비스로 직접 연결하며, 본 프로젝트는 계정 자격 증명이나 전송 파일을 수집·저장·중계하지 않습니다. 서드파티 플러그인·테마 및 본 저장소의 공식 [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) 외부에서 배포된 모든 파일은 각 배포자의 책임이며 본 프로젝트와 무관합니다.
+- **선택적 계정, 플러그인 및 배포 경로**: '연락처만' 등 선택적 로그인 기능은 사용자가 직접 활성화하여 로컬 기기에서 공식 서비스로 직접 연결하며, 본 프로젝트는 계정 자격 증명이나 전송 파일을 수집·저장·중계하지 않습니다. 서드파티 플러그인·테마 및 본 저장소의 공식 [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) 및 공식 웹사이트 [nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/) 외부에서 배포된 모든 파일은 각 배포자의 책임이며 본 프로젝트와 무관합니다.
 - **무보증**: nekodrop은 실행 중 사용자 모드 프록시를 통해 Wi-Fi 어댑터를 일시적으로 제어하는 실험적 소프트웨어이며, GPL-2.0에 따라 어떠한 보증도 없이 '있는 그대로(AS IS)' 제공됩니다. 사용으로 인한 네트워크 끊김, 시스템 오류, 데이터 손실 또는 호환성 문제의 책임은 사용자 본인에게 있습니다.
 
 ## Star 추이

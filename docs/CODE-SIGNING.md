@@ -10,7 +10,7 @@ nekodrop 的代码签名由 [SignPath.io](https://about.signpath.io/) 免费提�
 
 ### What is signed
 
-The installer `nekodrop-<version>-setup.exe` on [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases), the only official download. It is built from this repository by [GitHub Actions](../.github/workflows/build.yml), which submits it to SignPath. SignPath holds the private key for the installer's certificate; it is never in the repository or on a maintainer's computer.
+The installer `nekodrop-<version>-setup.exe` distributed via [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) and the official website [nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/en/) — the only official download channels. It is built from this repository by [GitHub Actions](../.github/workflows/build.yml), which submits it to SignPath. SignPath holds the private key for the installer's certificate; it is never in the repository or on a maintainer's computer.
 
 During installation, nekodrop also creates a certificate on your own PC for its small register-proxy driver and then deletes the private key. That certificate is separate from this policy; see the [user guide](USAGE.md).
 
@@ -34,7 +34,7 @@ If an installer has an invalid signature or seems to have been tampered with, do
 
 ### 签名的内容
 
-[GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) 上的安装包 `nekodrop-<版本>-setup.exe`，这里是唯一官方下载渠道。安装包由 [GitHub Actions](../.github/workflows/build.yml) 从本仓库构建，再提交给 SignPath 签名。安装包证书的私钥由 SignPath 保管，不在仓库里，也不在维护者的电脑上。
+[GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) 与官方主页 [nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/) 提供的安装包 `nekodrop-<版本>-setup.exe`，这两处为仅有的官方下载渠道。安装包由 [GitHub Actions](../.github/workflows/build.yml) 从本仓库构建，再提交给 SignPath 签名。安装包证书的私钥由 SignPath 保管，不在仓库里，也不在维护者的电脑上。
 
 安装时，nekodrop 还会在你自己的电脑上生成一个证书，用来给小小的寄存器代理驱动签名，然后删除私钥。它和本政策里的证书无关，详见[使用指南](USAGE.zh-CN.md)。
 
