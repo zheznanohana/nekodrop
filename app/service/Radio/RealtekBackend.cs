@@ -11,8 +11,8 @@ public sealed class RealtekBackend : IVendorBackend
     public RadioVendor Vendor => RadioVendor.Realtek;
     public string VendorId => "10EC";
     /// <summary>TP-Link sells the RTL8832CU (C8852C die) under its own USB VID.</summary>
-    public IReadOnlyList<string> UsbVendorIds { get; } = ["2357", "0BDA"];
-    public IReadOnlyList<IChipModule> Chips { get; } = [new Rtl8852Chip(), new Rtl8852UsbChip(), new Rtl8821UsbChip(), new Rtw89Chip()];
+    public IReadOnlyList<string> UsbVendorIds { get; } = ["2357", "0BDA", "0B05"];
+    public IReadOnlyList<IChipModule> Chips { get; } = [new Rtl8852Chip(), new Rtl8852UsbChip(), new Rtl8821UsbChip(), new Rtl8812bUsbChip(), new Rtw89Chip()];
 
     public IReadOnlyList<string> BuildArgs(IChipModule chip, RadioStart s)
     {
@@ -70,6 +70,24 @@ public sealed class Rtl8821UsbChip : IChipModule
         if (s.Channel > 14) args.AddRange(["--data-rate", "MCS7/40"]);
         return args;
     }
+}
+
+/// <summary>RTL8812BU (USB, 0B05:19AA, ASUS USB-AC58, Jaguar2 C8822B): the same devourer radio over
+/// WinUSB. EXPERIMENTAL and not yet measured on hardware, so it stays at 20 MHz on every channel
+/// (the radio's default HT MCS7/20 rate) and supports no experimental option. Widen it only after a
+/// hardware test shows the wider rates work.</summary>
+public sealed class Rtl8812bUsbChip : IChipModule
+{
+    public ChipKind Kind => ChipKind.Rtl8812bUsb;
+    public RadioVendor Vendor => RadioVendor.Realtek;
+    public string ExeName => "nekodrop-radio-rtl.exe";
+    // winawdl_radio exits once awdld drops the pipe, after StopRxLoop() and the TX URB quiesce.
+    public ChipTraits Traits { get; } = new() { Stop = RadioStop.ExitsOnPipeClose };
+    public RadioOptions Supported(AdapterProfile profile) => RadioOptions.None;
+    public RadioStart Adapt(RadioStart s) => s with { Width = 20 };
+    /// <summary>USB has no register BAR: the radio finds the adapter by its ID, in lower-case hex.</summary>
+    public IEnumerable<string> ChipArgs(RadioStart s) =>
+        ["--usb", $"{s.Profile.VendorId}:{s.Profile.DeviceId}".ToLowerInvariant()];
 }
 
 /// <summary>RTL8922AE (rtw89radio/): takes --country when known.</summary>

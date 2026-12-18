@@ -41,6 +41,11 @@ if ($LASTEXITCODE -ne 0) { throw 'RTL Windows 10 patch failed' }
 & python -I "$PSScriptRoot\patch-radio-8821cu.py" $winawdl
 if ($LASTEXITCODE -ne 0) { throw 'RTL8821CU patch failed' }
 
+# ASUS USB-AC58 (RTL8812BU, 0B05:19AA): Jaguar2 C8822B over USB. After the RTL8821CU patch,
+# because it widens the --usb gate that patch opened. Experimental, not yet tested on hardware.
+& python -I "$PSScriptRoot\patch-radio-8812bu.py" $winawdl
+if ($LASTEXITCODE -ne 0) { throw 'RTL8812BU patch failed' }
+
 $vcpkgCandidates = New-Object System.Collections.Generic.List[string]
 foreach ($c in $env:VCPKG_ROOT, $env:VCPKG_INSTALLATION_ROOT, 'C:\vcpkg') {
   if ($c) { $vcpkgCandidates.Add($c) }

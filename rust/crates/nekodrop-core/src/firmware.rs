@@ -396,9 +396,10 @@ pub fn blobs_for_vid_pid(vid: &str, pid: &str) -> Option<&'static [FirmwareBlob]
         // Realtek RTL8922AE / RTL8922AE-VS
         ("10EC", "8922" | "892B") => Some(RTW8922A_SET),
         // Realtek devourer-based PCIe & USB adapters (embedded firmware)
-        ("10EC", "B852" | "B85B" | "C852" | "C822") | ("2357", "0150") | ("0BDA", "C820") => {
-            Some(EMBEDDED_SET)
-        }
+        ("10EC", "B852" | "B85B" | "C852" | "C822")
+        | ("2357", "0150")
+        | ("0BDA", "C820")
+        | ("0B05", "19AA") => Some(EMBEDDED_SET),
         // MediaTek MT7902
         ("14C3", "7902") => Some(MT7902_SET),
         // MediaTek MT7920 / MT7921 / AMD RZ608
@@ -726,7 +727,13 @@ mod tests {
         assert_eq!(rtw89[0].name, "rtw8922a_fw.bin");
 
         let rtl_embedded =
-            plan_for_devices(&["10EC:C852".into(), "2357:0150".into(), "0BDA:C820".into()]).unwrap();
+            plan_for_devices(&[
+                "10EC:C852".into(),
+                "2357:0150".into(),
+                "0BDA:C820".into(),
+                "0B05:19AA".into(),
+            ])
+            .unwrap();
         assert!(rtl_embedded.is_empty());
 
         let mtk = plan_for_devices(&["14C3:7925".into(), "14C3:0717".into()]).unwrap();
@@ -747,7 +754,7 @@ mod tests {
             "8086:A0F0", "8086:2723", "8086:2725", "8086:7A70", "8086:7AF0", "8086:51F0",
             "8086:51F1", "8086:54F0", "8086:7F70", "8086:272B", "8086:7740", "8086:A840",
             "8086:7E40", "8086:E440", "10EC:8922", "10EC:892B", "10EC:B852", "10EC:B85B", "10EC:C852",
-            "10EC:C822", "2357:0150", "0BDA:C820", "14C3:7902", "14C3:7920", "14C3:7961", "14C3:0608",
+            "10EC:C822", "2357:0150", "0BDA:C820", "0B05:19AA", "14C3:7902", "14C3:7920", "14C3:7961", "14C3:0608",
             "14C3:7922", "0B48:7922", "14C3:0616", "14C3:7925", "14C3:0717", "14C3:7927", "14C3:6639",
             "14C3:0738",
         ];

@@ -120,6 +120,9 @@ public static class CardCatalog
     /* RTL8821CU (USB, Jaguar2 C8821C): the same devourer radio over WinUSB, monitor/inject only,
      * 1T1R, no HE80; WinUSB maps no register BAR. */
     static readonly AdapterCapabilities Rtl8821UsbCaps = new(false, false, false, 0, SupportsHotMacRotation: false);
+    /* RTL8812BU (USB, Jaguar2 C8822B): the same devourer radio over WinUSB, monitor/inject only,
+     * on demand; WinUSB maps no register BAR. */
+    static readonly AdapterCapabilities Rtl8812bUsbCaps = new(false, false, false, 0, SupportsHotMacRotation: false);
     static readonly string[] MediaTekProviders = ["MediaTek"];
     /* Same Connac2 / mt7921 family as MT7902: 2.4 GHz ACKed TX is unverified on
      * MT7922, so Concurrent Wi-Fi stays 5 GHz only. MT7921 (7961 / RZ608) runs
@@ -233,6 +236,12 @@ public static class CardCatalog
         // 40 MHz HT MCS7/40 on 5 GHz (20 MHz on 2.4 GHz), one spatial stream, no register BAR; experimental.
         new AdapterProfile("0BDA", "C820", "Realtek", "RTL8821CU (USB, experimental)", ChipKind.Rtl8821Usb, Rtl8821UsbCaps,
             UsbProxyInf, UsbProxyService, ProxyProvider, ["Realtek"], Active: true) { Bus = UsbBus },
+        // ASUS USB-AC58 (RTL8812BU, USB 0B05:19AA, single-function, no Bluetooth): Jaguar2 C8822B
+        // family through devourer's 8822B HAL over WinUSB (nekodrop-radio-rtl.exe --usb 0b05:19aa).
+        // On demand only, 20 MHz, no register BAR. EXPERIMENTAL and not yet tested on hardware.
+        // Windows reports the driver provider as "ASUSTeK Computer Inc." (Realtek's INF inside).
+        new AdapterProfile("0B05", "19AA", "ASUS", "RTL8812BU (USB, experimental)", ChipKind.Rtl8812bUsb, Rtl8812bUsbCaps,
+            UsbProxyInf, UsbProxyService, ProxyProvider, ["Realtek", "ASUS"], Active: true) { Bus = UsbBus },
     ];
 
     /// <summary>The cards the service takes.</summary>
@@ -497,6 +506,7 @@ public static class CardCatalog
             (ChipKind.Rtl8852, new() { Stop = RadioStop.ExitsOnPipeClose }),
             (ChipKind.Rtl8852Usb, new() { Stop = RadioStop.ExitsOnPipeClose }),
             (ChipKind.Rtl8821Usb, new() { Stop = RadioStop.ExitsOnPipeClose, SingleStream = true }),
+            (ChipKind.Rtl8812bUsb, new() { Stop = RadioStop.ExitsOnPipeClose }),
             (ChipKind.Rtw89, new() { Stop = RadioStop.QuitCheckExit }),
             (ChipKind.Mt7902, new() { Stop = RadioStop.Quit, SingleStream = true }),
             (ChipKind.Mt7925, new() { Stop = RadioStop.Quit, PanelHints = true, RestoreDriverOnFailedStart = true, PassiveChannelFallback = false,
@@ -517,10 +527,10 @@ public static class CardCatalog
 
         // The Intel IDs checked below, plus the Ma AX211 (7E40), BE200, RTL8852CE, RTL8852BE (B852/B85B),
         // RTL8922AE (8922/892B), MT7902, MT7925 and its RZ717 ID (#195), five MT7922/MT7921/MT7920 IDs, three MT7927 IDs
-        // the RTL8832CU USB adapter and the RTL8821CU USB adapter: 40 active profiles.
+        // the RTL8832CU USB adapter, the RTL8821CU USB adapter and the RTL8812BU USB adapter: 41 active profiles.
         string[] intel = ["43F0", "A0F0", "02F0", "06F0", "34F0", "3DF0", "4DF0",
                           "2723", "2725", "7A70", "7AF0", "51F0", "51F1", "54F0", "7F70", "7740", "A840", "7E40", "E440"];
-        Check(ActiveProfiles.Count == intel.Length + 21, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 21}");
+        Check(ActiveProfiles.Count == intel.Length + 22, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 22}");
         Check(AllProfiles.Count == ActiveProfiles.Count, $"{AllProfiles.Count} total profiles, expected {ActiveProfiles.Count}");
         foreach (var dev in intel)
         {
@@ -884,6 +894,30 @@ public static class CardCatalog
         Check(ManualProfile(@"USB\VID_0BDA&PID_C820", "rtl8821cu") is { Chip: ChipKind.Rtl8821Usb }, "manual rtl8821cu bare hardware ID");
         Check(ManualProfile(@"USB\VID_2357&PID_0150", "rtl8821cu") is null, "another vendor's USB adapter accepted for rtl8821cu");
         Check(ManualProfile(@"PCI\VEN_0BDA&DEV_C820", "rtl8821cu") is null, "a PCI ID accepted for the rtl8821cu USB model");
+
+        // Built-in ASUS USB-AC58 (RTL8812BU, USB 0B05:19AA, single function): Jaguar2 C8822B on the
+        // same devourer radio over WinUSB. On demand, 20 MHz on every channel, no rate override.
+        var rtl8812bu = MatchActive(@"USB\VID_0B05&PID_19AA\123");
+        if (rtl8812bu is null) fail.Add("0B05:19AA (USB) is not active");
+        else
+        {
+            Check(MatchActive(@"USB\VID_0B05&PID_19AA&REV_0210") == rtl8812bu, "0B05:19AA with a REV suffix not matched");
+            Check(MatchActive(@"USB\VID_0B05&PID_19AB\1") is null && MatchActive(@"PCI\VEN_0B05&DEV_19AA") is null,
+                  "0B05:19AA matched a neighbouring PID or the PCI bus");
+            Check(rtl8812bu.Bus == UsbBus && rtl8812bu.HardwareId == "USB\\VID_0B05&PID_19AA", $"0B05:19AA hardware ID {rtl8812bu.HardwareId}");
+            Check(rtl8812bu.VendorName == "ASUS" && rtl8812bu.FamilyName == "RTL8812BU (USB, experimental)" && rtl8812bu.Chip == ChipKind.Rtl8812bUsb,
+                  $"0B05:19AA vendor {rtl8812bu.VendorName} family {rtl8812bu.FamilyName} backend {rtl8812bu.Chip}");
+            Check(rtl8812bu.Capabilities == Rtl8812bUsbCaps && !rtl8812bu.Capabilities.SupportsConcurrentWifi &&
+                  rtl8812bu.Capabilities.MinBarBytes == 0, $"0B05:19AA capabilities {rtl8812bu.Capabilities}");
+            Check(EffectiveMode(NetMode.Concurrent, rtl8812bu.Capabilities) == NetMode.OnDemand, "0B05:19AA Concurrent not forced to OnDemand");
+            Check(SupportedOptions(rtl8812bu) == RadioOptions.None, "0B05:19AA supported options");
+            Check(IsVendorProviderMatch(rtl8812bu, "ASUSTeK Computer Inc."), "0B05:19AA ASUS provider not matched");
+            Check(!IsVendorProviderMatch(rtl8812bu, "winairdrop project"), "proxy provider matched as the RTL8812BU's");
+            foreach (var ch in new[] { 6, 44, 149 })
+                Check(SameLaunch(BuildRadioLaunch(rtl8812bu, ch, "JP", null, true, true, highThroughput: true),
+                                 "nekodrop-radio-rtl.exe", ch.ToString(), "--width", "20", "--usb", "0b05:19aa"),
+                      $"RTL8812BU ch {ch} launch args");
+        }
 
         // Built-in MediaTek MT7902: active, Mt76 backend, Concurrent kept; the station
         // config and the country go to the radio, no Intel option does.

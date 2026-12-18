@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! Complete 40-profile PCIe/USB Wi-Fi hardware catalog matching `app/service/CardCatalog.cs`
+//! Complete 41-profile PCIe/USB Wi-Fi hardware catalog matching `app/service/CardCatalog.cs`
 //! (v2.9.8), plus strict PnP hardware/instance ID parsing, subsystem classification,
 //! manual model overrides, vendor driver matching, and dynamic NPP-Radio v1 plugin profiles.
 
@@ -22,6 +22,9 @@ pub const USB_PROXY_SERVICE: &str = "WinUSB";
 const INTEL_PROVIDERS: &[&str] = &["Intel", "Killer", "Rivet Networks"];
 const REALTEK_PROVIDERS: &[&str] = &["Realtek"];
 const TPLINK_USB_PROVIDERS: &[&str] = &["Realtek", "TP-Link"];
+/// ASUS USB-AC58 (RTL8812BU) installs Realtek's INF, but Windows reports the driver
+/// provider as "ASUSTeK Computer Inc.".
+const ASUS_USB_PROVIDERS: &[&str] = &["Realtek", "ASUS"];
 const MEDIATEK_PROVIDERS: &[&str] = &["MediaTek"];
 const MTK_RADIO_PROVIDERS: &[&str] = &["MediaTek", "AMD"];
 
@@ -50,6 +53,8 @@ pub enum ChipKind {
     Rtl8852,
     Rtl8852Usb,
     Rtl8821Usb,
+    /// Realtek RTL8812BU / RTL8822BU (USB, Jaguar2 C8822B): the same devourer radio over WinUSB.
+    Rtl8812bUsb,
     Rtw89,
     Mt7902,
     Mt7925,
@@ -59,12 +64,13 @@ pub enum ChipKind {
 }
 
 impl ChipKind {
-    /// All 9 built-in chip kinds (excluding external `Plugin`).
+    /// All 10 built-in chip kinds (excluding external `Plugin`).
     pub const BUILTINS: &'static [ChipKind] = &[
         ChipKind::Iwx,
         ChipKind::Rtl8852,
         ChipKind::Rtl8852Usb,
         ChipKind::Rtl8821Usb,
+        ChipKind::Rtl8812bUsb,
         ChipKind::Rtw89,
         ChipKind::Mt7902,
         ChipKind::Mt7925,
@@ -140,6 +146,15 @@ impl AdapterCapabilities {
     /// RTL8821CU (USB, Jaguar2 C8821C): the same devourer radio over WinUSB, monitor/inject only,
     /// 1T1R, no HE80, and WinUSB maps no register BAR.
     pub const RTL8821_USB: Self = Self {
+        supports_concurrent_wifi: false,
+        supports_fast_send: false,
+        supports_aggregate: false,
+        min_bar_bytes: 0,
+        station_on_24ghz: true,
+    };
+    /// RTL8812BU (USB, Jaguar2 C8822B): the same devourer radio over WinUSB, monitor/inject
+    /// only, on demand, and WinUSB maps no register BAR.
+    pub const RTL8812B_USB: Self = Self {
         supports_concurrent_wifi: false,
         supports_fast_send: false,
         supports_aggregate: false,
@@ -732,6 +747,26 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             plugin_id: None,
             plugin_launch: None,
         },
+        // ASUS USB-AC58 (RTL8812BU, USB 0B05:19AA, single-function, no Bluetooth): Jaguar2
+        // C8822B family through devourer's 8822B HAL, WinUSB, on-demand only, no register
+        // BAR (1). EXPERIMENTAL and not yet tested on hardware: default width and rate.
+        AdapterProfile {
+            vendor_id: "0B05".to_string(),
+            device_id: "19AA".to_string(),
+            vendor_name: "ASUS".to_string(),
+            family_name: "RTL8812BU (USB, experimental)".to_string(),
+            chip: ChipKind::Rtl8812bUsb,
+            capabilities: AdapterCapabilities::RTL8812B_USB,
+            bus: RadioBus::Usb,
+            active: true,
+            radio_family: None,
+            proxy_inf_name: USB_PROXY_INF.to_string(),
+            proxy_service: USB_PROXY_SERVICE.to_string(),
+            proxy_provider: PROXY_PROVIDER.to_string(),
+            vendor_provider_patterns: to_string_vec(ASUS_USB_PROVIDERS),
+            plugin_id: None,
+            plugin_launch: None,
+        },
     ]
 }
 
@@ -1121,9 +1156,9 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn catalog_has_40_active_unique_valid_profiles() {
+    fn catalog_has_41_active_unique_valid_profiles() {
         let profiles = builtin_profiles();
-        assert_eq!(profiles.len(), 40);
+        assert_eq!(profiles.len(), 41);
         assert!(profiles.iter().all(|p| p.active));
 
         let mut seen = HashSet::new();
@@ -1365,6 +1400,23 @@ mod tests {
         // Bus boundary checks
         assert!(match_active(r"PCI\VEN_2357&DEV_0150").is_none());
         assert!(match_active(r"USB\VID_10EC&PID_C852").is_none());
+    }
+
+    #[test]
+    fn rtl8812bu_usb_profile_and_bus_boundary() {
+        // Single-function adapter: the composite device ID and a REV suffix both match.
+        let usb = match_active(r"USB\VID_0B05&PID_19AA\123").unwrap();
+        assert!(match_active(r"USB\VID_0B05&PID_19AA&REV_0210").is_some());
+        assert_eq!(usb.chip, ChipKind::Rtl8812bUsb);
+        assert_eq!(usb.bus, RadioBus::Usb);
+        assert_eq!(usb.hardware_id(), r"USB\VID_0B05&PID_19AA");
+        assert_eq!(usb.vendor_name, "ASUS");
+        assert_eq!(usb.family_name, "RTL8812BU (USB, experimental)");
+        assert_eq!(usb.capabilities, AdapterCapabilities::RTL8812B_USB);
+        assert!(!usb.capabilities.supports_concurrent_wifi);
+        // Another PID of the same vendor, and the same ID on the PCI bus, stay unmatched.
+        assert!(match_active(r"USB\VID_0B05&PID_19AB\1").is_none());
+        assert!(match_active(r"PCI\VEN_0B05&DEV_19AA").is_none());
     }
 
     #[test]
