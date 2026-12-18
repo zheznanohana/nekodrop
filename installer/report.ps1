@@ -120,6 +120,8 @@ $WifiChips = @{
   '2357:0150' = @('supported-rtl-usb', 'TP-Link RTL8832CU (USB)')
   # Realtek RTL8821CU (USB 0BDA:C820, MI_02 WLAN function, Jaguar2 C8821C).
   '0BDA:C820' = @('supported-rtl-usb', 'Realtek RTL8821CU (USB, experimental)')
+  # ASUS USB-AC58 (RTL8812BU, USB 0B05:19AA, single function, Jaguar2 C8822B). Experimental.
+  '0B05:19AA' = @('supported-rtl-usb', 'Realtek RTL8812BU (USB, experimental)')
 }
 # kind -> what the report says, and a hint for the reader (may be empty).
 $WifiKinds = @{
@@ -145,7 +147,7 @@ $WifiKinds = @{
   'other'         = @('not supported: unrecognized wireless adapter', '')
 }
 $WifiVendors = @{ '8086' = 'Intel'; '10EC' = 'Realtek'; '14C3' = 'MediaTek'; '17CB' = 'Qualcomm'; '168C' = 'Qualcomm Atheros'; '14E4' = 'Broadcom'
-                  '0BDA' = 'Realtek'; '0E8D' = 'MediaTek'; '148F' = 'MediaTek (Ralink)'; '0CF3' = 'Qualcomm Atheros'; '8087' = 'Intel'; '2357' = 'TP-Link' }
+                  '0BDA' = 'Realtek'; '0E8D' = 'MediaTek'; '148F' = 'MediaTek (Ralink)'; '0CF3' = 'Qualcomm Atheros'; '8087' = 'Intel'; '2357' = 'TP-Link'; '0B05' = 'ASUS' }
 
 # A840 covers both the ported FM radio and a BE211 whose WH radio needs Bz
 # firmware that is not ported. The Panther Lake BE211 (E440) is.
@@ -566,6 +568,8 @@ if ($SelfTest) {
     @('usb\vid_2357&pid_0150&rev_0100', 'supported-rtl-usb', 'TP-Link RTL8832CU (USB)'),
     @('USB\VID_0BDA&PID_C820&MI_02\7&1D92DF5B&0&0002', 'supported-rtl-usb', 'Realtek RTL8821CU (USB, experimental)'),
     @('usb\vid_0bda&pid_c820&rev_0200', 'supported-rtl-usb', 'Realtek RTL8821CU (USB, experimental)'),
+    @('USB\VID_0B05&PID_19AA\123', 'supported-rtl-usb', 'Realtek RTL8812BU (USB, experimental)'),
+    @('usb\vid_0b05&pid_19aa&rev_0210', 'supported-rtl-usb', 'Realtek RTL8812BU (USB, experimental)'),
     @('USB\VID_0BDA&PID_8812\00E04C000001', 'usb', 'Realtek 8812 (not in nekodrop''s table)'),
     @('PCI\VEN_1AE0&DEV_1234&SUBSYS_00001AE0\4&1', 'other', 'vendor 1AE0 1234 (not in nekodrop''s table)')
   )
@@ -585,6 +589,12 @@ if ($SelfTest) {
   $usb8821Card = Classify-WifiCard 'USB\VID_0BDA&PID_C820&MI_02\7&1D92DF5B&0&0002'
   if ($usb8821Card.Status -notmatch 'on-demand' -or $usb8821Card.Status -notmatch 'WinUSB') { $fail += "0BDA:C820 status missing on-demand/WinUSB: $($usb8821Card.Status)" }
   if (Test-KnownWifiId 'USB\VID_0BDA&PID_C8200\1') { $fail += '5-digit PID C8200 matched as a known Wi-Fi ID' }
+  $usb8812Card = Classify-WifiCard 'USB\VID_0B05&PID_19AA\123'
+  if ($usb8812Card.Status -notmatch 'on-demand' -or $usb8812Card.Status -notmatch 'WinUSB') { $fail += "0B05:19AA status missing on-demand/WinUSB: $($usb8812Card.Status)" }
+  if (-not (Test-KnownWifiId 'USB\VID_0B05&PID_19AA')) { $fail += '0B05:19AA not found as Wi-Fi by its ID' }
+  if (Test-KnownWifiId 'USB\VID_0B05&PID_19AA0\1') { $fail += '5-digit PID 19AA0 matched as a known Wi-Fi ID' }
+  $usb8812Ok = [pscustomobject]@{ InstanceId = 'USB\VID_0B05&PID_19AA\123'; FriendlyName = 'ASUS USB-AC58 USB Wireless adapter' }
+  if ((Select-SupportedWifiCard @($usbNo, $usbBad, $usb8812Ok)) -ne $usb8812Ok) { $fail += 'expected the RTL8812BU as a supported USB adapter' }
   $usb8821Ok = [pscustomobject]@{ InstanceId = 'USB\VID_0BDA&PID_C820&MI_02\7&1D92DF5B&0&0002'; FriendlyName = 'Realtek RTL8821CU Wireless LAN 802.11ac USB NIC' }
   if ((Select-SupportedWifiCard @($usbNo, $usbBad, $usb8821Ok)) -ne $usb8821Ok) { $fail += 'expected the RTL8821CU as a supported USB adapter' }
   $usb8821Bt = [pscustomobject]@{ InstanceId = 'USB\VID_0BDA&PID_C820&MI_00\7&1D92DF5B&0&0000'; FriendlyName = 'Realtek Bluetooth Adapter' }
@@ -1078,7 +1088,7 @@ if ($card) {
   W "- Device: $($card.FriendlyName), status $($card.Status), class $($card.Class)"
   W "- Hardware ID: ``$(($card.InstanceId -split '\\')[1])``"
   $c = Classify-WifiCard $card.InstanceId $card.FriendlyName
-  if ($card.InstanceId -match '^PCI\\VEN_8086&DEV_(A840|7740)(?=&|\\|$)' -or $card.InstanceId -match '^USB\\VID_(?:2357&PID_0150|0BDA&PID_C820)(?=&|\\|$)') {
+  if ($card.InstanceId -match '^PCI\\VEN_8086&DEV_(A840|7740)(?=&|\\|$)' -or $card.InstanceId -match '^USB\\VID_(?:2357&PID_0150|0BDA&PID_C820|0B05&PID_19AA)(?=&|\\|$)') {
     W "- Chip: $($c.Chip); $($c.Status)"
   }
   W "- Driver: service $(Card-Prop 'DEVPKEY_Device_Service'), INF $(Card-Prop 'DEVPKEY_Device_DriverInfPath'), version $(Card-Prop 'DEVPKEY_Device_DriverVersion'), provider $(Card-Prop 'DEVPKEY_Device_DriverProvider')"

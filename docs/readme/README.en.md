@@ -165,6 +165,7 @@ Uses your laptop or desktop's built-in PCIe / CNVi Wi-Fi card — no external US
 | **Realtek** | `devourer` | RTL8852BE (`10EC:B852` / `B85B`) | On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>One PC tested, 32–40 MB/s both ways</sub> |
 | **Realtek** | `devourer` | RTL8822CE (`10EC:C822`) | On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>One PC tested both ways; no frame aggregation yet</sub> |
 | **Realtek** | `devourer` | RTL8832CU (USB, `2357:0150`, C8852C die) | On demand only (WinUSB takeover, offline while active) | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>🧪 Experimental, two-way tested</sub> |
+| **ASUS / Realtek** | `devourer` | ASUS USB-AC58 = RTL8812BU (USB, `0B05:19AA`, Jaguar2 C8822B) | On demand only (WinUSB takeover, 20 MHz, offline while active) | 🧪 Experimental draft, not yet verified on hardware |
 | **Realtek** | `devourer` | RTL8821CU (USB, `0BDA:C820`, Jaguar2 C8821C) | On demand only (WinUSB takeover, 40 MHz HT MCS7/40 on 5 GHz / 20 MHz on 2.4 GHz, offline while active) | <img src="../badges/tier-bronze.png" alt="Bronze" height="24"><br><sub>🧪 Experimental, adapted locally (patches in this tree)</sub> |
 | Other | — | Qualcomm, Broadcom, Intel BE211 on Lunar Lake (`8086:A840`), legacy Intel 9260 / 9560 (8th–9th gen), other USB adapters | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 

@@ -8,6 +8,7 @@ generic USB ID only:
 |---|---|---|
 | TP-Link RTL8832CU (C8852C die) | `2357:0150` | `USB\VID_2357&PID_0150` |
 | Realtek RTL8821CU (Jaguar2 C8821C, composite device) | `0BDA:C820` | `USB\VID_0BDA&PID_C820&MI_02` |
+| ASUS USB-AC58 (RTL8812BU, Jaguar2 C8822B, single function; experimental) | `0B05:19AA` | `USB\VID_0B05&PID_19AA` |
 
 The package ships no binary of its own. The INF pulls the function driver,
 its service and its copy files from the inbox `winusb.inf` through

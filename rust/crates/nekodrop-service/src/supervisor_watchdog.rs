@@ -190,11 +190,15 @@ impl SupervisorInner {
         // announces "ready on channel"; awdld only waits ~15 s for the radio's
         // greeting, so it starts after the radio is ready, and the radio gets
         // a longer startup budget than the faster PCIe cards.
-        let slow_start = self
-            .rt
-            .card
-            .as_ref()
-            .is_some_and(|c| c.profile.chip == crate::card_catalog::ChipKind::Rtl8821Usb);
+        // The RTL8812BU shares the Jaguar2 PHY-table path, so it gets the same budget; this is
+        // inferred from the shared code, not measured on that card.
+        let slow_start = self.rt.card.as_ref().is_some_and(|c| {
+            matches!(
+                c.profile.chip,
+                crate::card_catalog::ChipKind::Rtl8821Usb
+                    | crate::card_catalog::ChipKind::Rtl8812bUsb
+            )
+        });
         let startup_timed_out = self.state == RadioState::Starting
             && age(now, self.started_at) > if slow_start { seconds(180) } else { seconds(60) };
         if !radio || self.state == RadioState::On && !awdl || startup_timed_out {
@@ -624,11 +628,14 @@ impl Supervisor {
             // announces ready; awdld times out after ~15 s waiting for that
             // greeting, so start it only once the radio is ready. Faster cards
             // keep the 10 s head start they have always had.
-            let slow_start = s
-                .rt
-                .card
-                .as_ref()
-                .is_some_and(|c| c.profile.chip == crate::card_catalog::ChipKind::Rtl8821Usb);
+            // (RTL8812BU: same Jaguar2 path, inferred, not measured.)
+            let slow_start = s.rt.card.as_ref().is_some_and(|c| {
+                matches!(
+                    c.profile.chip,
+                    crate::card_catalog::ChipKind::Rtl8821Usb
+                        | crate::card_catalog::ChipKind::Rtl8812bUsb
+                )
+            });
             need && radio
                 && !awdl
                 && (s.state == RadioState::On

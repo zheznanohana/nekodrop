@@ -37,7 +37,7 @@ impl RadioVendor {
     /// USB vendor IDs of adapters shipping this vendor's chips (e.g. TP-Link "2357").
     pub const fn usb_vendor_ids(self) -> &'static [&'static str] {
         match self {
-            RadioVendor::Realtek => &["2357", "0BDA"],
+            RadioVendor::Realtek => &["2357", "0BDA", "0B05"],
             RadioVendor::Intel | RadioVendor::MediaTek => &[],
         }
     }
@@ -47,9 +47,11 @@ impl RadioVendor {
 pub const fn vendor_of(chip: ChipKind) -> Option<RadioVendor> {
     match chip {
         ChipKind::Iwx => Some(RadioVendor::Intel),
-        ChipKind::Rtl8852 | ChipKind::Rtl8852Usb | ChipKind::Rtl8821Usb | ChipKind::Rtw89 => {
-            Some(RadioVendor::Realtek)
-        }
+        ChipKind::Rtl8852
+        | ChipKind::Rtl8852Usb
+        | ChipKind::Rtl8821Usb
+        | ChipKind::Rtl8812bUsb
+        | ChipKind::Rtw89 => Some(RadioVendor::Realtek),
         ChipKind::Mt7902 | ChipKind::Mt7925 | ChipKind::Mt792x | ChipKind::Mt7927 => {
             Some(RadioVendor::MediaTek)
         }
@@ -288,7 +290,7 @@ pub fn chip_traits(chip: ChipKind) -> ChipTraits {
             early_firmware_fault: true,
             ..Default::default()
         },
-        ChipKind::Rtl8852 | ChipKind::Rtl8852Usb => ChipTraits {
+        ChipKind::Rtl8852 | ChipKind::Rtl8852Usb | ChipKind::Rtl8812bUsb => ChipTraits {
             stop: RadioStop::ExitsOnPipeClose,
             ..Default::default()
         },
@@ -337,7 +339,9 @@ pub fn chip_traits(chip: ChipKind) -> ChipTraits {
 pub const fn chip_exe_name(chip: ChipKind) -> &'static str {
     match chip {
         ChipKind::Iwx => "nekodrop-radio.exe",
-        ChipKind::Rtl8852 | ChipKind::Rtl8852Usb | ChipKind::Rtl8821Usb => "nekodrop-radio-rtl.exe",
+        ChipKind::Rtl8852 | ChipKind::Rtl8852Usb | ChipKind::Rtl8821Usb | ChipKind::Rtl8812bUsb => {
+            "nekodrop-radio-rtl.exe"
+        }
         ChipKind::Rtw89 => "nekodrop-radio-rtw89.exe",
         ChipKind::Mt7902 | ChipKind::Mt7925 | ChipKind::Mt7927 => "nekodrop-radio-mt.exe",
         ChipKind::Mt792x => "nekodrop-radio-mtk.exe",
@@ -436,7 +440,7 @@ pub fn supported_options(profile: &AdapterProfile) -> RadioOptions {
         ChipKind::Rtl8852 | ChipKind::Rtl8852Usb | ChipKind::Rtw89 => {
             RadioOptions::HIGH_THROUGHPUT
         }
-        ChipKind::Rtl8821Usb => RadioOptions::NONE,
+        ChipKind::Rtl8821Usb | ChipKind::Rtl8812bUsb => RadioOptions::NONE,
         ChipKind::Plugin => {
             let mut opts = RadioOptions::NONE;
             if caps.supports_concurrent_wifi {
@@ -470,6 +474,12 @@ fn adapt_start(start: &RadioStart) -> RadioStart {
         // 20 MHz rate); 2.4 GHz stays 20 MHz with the radio's default MCS7/20 rate.
         ChipKind::Rtl8821Usb => {
             s.width = if s.channel > 14 { 40 } else { 20 };
+        }
+        // RTL8812BU (Jaguar2 C8822B): not yet measured on hardware, so it stays at 20 MHz on
+        // every channel (the radio's default HT MCS7/20 rate) instead of the 80 MHz default.
+        // Widen it only after a hardware test shows the wider rates work.
+        ChipKind::Rtl8812bUsb => {
+            s.width = 20;
         }
         _ => {}
     }
@@ -556,7 +566,7 @@ pub fn build_radio_launch(start: &RadioStart) -> RadioLaunch {
             }
         }
         ChipKind::Rtl8852 => {}
-        ChipKind::Rtl8852Usb | ChipKind::Rtl8821Usb => {
+        ChipKind::Rtl8852Usb | ChipKind::Rtl8821Usb | ChipKind::Rtl8812bUsb => {
             args.push("--usb".to_string());
             args.push(
                 format!("{}:{}", adapted.profile.vendor_id, adapted.profile.device_id)
@@ -691,6 +701,13 @@ mod tests {
                 ChipTraits {
                     stop: RadioStop::ExitsOnPipeClose,
                     single_stream: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                ChipKind::Rtl8812bUsb,
+                ChipTraits {
+                    stop: RadioStop::ExitsOnPipeClose,
                     ..Default::default()
                 },
             ),
@@ -1273,6 +1290,33 @@ mod tests {
                 "MCS7/40",
             ],
         );
+    }
+
+    #[test]
+    fn rtl8812bu_launch_plan() {
+        // ASUS USB-AC58 (0B05:19AA): conservative start, 20 MHz on every channel, no rate
+        // override, no experimental options, and the USB ID in lower-case hex.
+        let rtl8812bu = match_active(r"USB\VID_0B05&PID_19AA\123").unwrap();
+        assert_eq!(supported_options(&rtl8812bu), RadioOptions::NONE);
+        for ch in [6i32, 44, 149] {
+            let ch_arg = ch.to_string();
+            assert_launch(
+                &plan(
+                    rtl8812bu.clone(),
+                    ch,
+                    "JP",
+                    None,
+                    true,
+                    true,
+                    true,
+                    true,
+                    true,
+                    false,
+                ),
+                "nekodrop-radio-rtl.exe",
+                &[ch_arg.as_str(), "--width", "20", "--usb", "0b05:19aa"],
+            );
+        }
     }
 
     #[test]

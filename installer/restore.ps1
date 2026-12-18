@@ -30,7 +30,7 @@ $SupportedIntelIds = @('43F0', 'A0F0', '02F0', '06F0', '34F0', '3DF0', '4DF0', '
 $KnownCatalogIds = @($SupportedIntelIds | ForEach-Object { "8086:$_" }) + @('8086:272B', '10EC:C852', '10EC:B852', '10EC:B85B', '10EC:8922', '10EC:892B', '14C3:7902', '14C3:7920', '14C3:7961', '14C3:0608', '14C3:7922', '0B48:7922', '14C3:0616', '14C3:7925', '14C3:0717', '14C3:7927', '14C3:6639', '14C3:0738')
 # The USB adapters the radio drives over WinUSB ('vendor:device'), kept in step
 # with driver/winusb/nekodrop_winusb.inf and the installer/report tables.
-$KnownUsbCatalogIds = @('2357:0150', '0BDA:C820')
+$KnownUsbCatalogIds = @('2357:0150', '0BDA:C820', '0B05:19AA')
 $ProxyInfNames = @('winawdl_regproxy.inf', 'nekodrop-wlan.inf', 'nekodrop_winusb.inf')
 $ProxyServices = @('WUDFRd', 'nekodrop-wlan', 'WinUSB')
 $ProxyProvider = 'winairdrop project'
@@ -44,6 +44,7 @@ $VendorProfiles = @{
   '14E4' = @{ Name = 'Broadcom';         ProviderPatterns = @('Broadcom');                          DownloadHint = 'your PC maker or Windows Update' }
   '2357' = @{ Name = 'TP-Link';          ProviderPatterns = @('Realtek', 'TP-Link');                DownloadHint = 'tp-link.com or Windows Update' }
   '0BDA' = @{ Name = 'Realtek';          ProviderPatterns = @('Realtek');                           DownloadHint = 'realtek.com or Windows Update' }
+  '0B05' = @{ Name = 'ASUS';             ProviderPatterns = @('Realtek', 'ASUS');                   DownloadHint = 'asus.com or Windows Update' }
 }
 
 function Get-PciVendorDevice([string]$InstanceId) {
@@ -520,6 +521,11 @@ if ($SelfTest) {
   if (-not $usb8821 -or $usb8821.Key -ne '0BDA:C820' -or $usb8821.HardwareId -ne 'USB\VID_0BDA&PID_C820') { $fail += '0BDA:C820 did not parse as USB' }
   if ($KnownUsbCatalogIds -notcontains '0BDA:C820') { $fail += '0BDA:C820 missing from the known USB catalog' }
   if (-not $VendorProfiles.ContainsKey('0BDA')) { $fail += '0BDA USB vendor profile missing' }
+  # The ASUS USB-AC58 (RTL8812BU, 0B05:19AA): single function, so the hardware ID has no MI_xx.
+  $usb8812 = Get-UsbVendorDevice 'USB\VID_0B05&PID_19AA\123'
+  if (-not $usb8812 -or $usb8812.Key -ne '0B05:19AA' -or $usb8812.HardwareId -ne 'USB\VID_0B05&PID_19AA') { $fail += '0B05:19AA did not parse as USB' }
+  if ($KnownUsbCatalogIds -notcontains '0B05:19AA') { $fail += '0B05:19AA missing from the known USB catalog' }
+  if (-not $VendorProfiles.ContainsKey('0B05')) { $fail += '0B05 USB vendor profile missing' }
 
   if ($fail) { $fail | ForEach-Object { Write-Host "FAIL $_" }; exit 1 }
   Write-Host 'restore.ps1 self-test: target resolution, multi-vendor driver selection and poisoned-INF guards passed'
