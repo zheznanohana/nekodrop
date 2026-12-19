@@ -26,6 +26,7 @@
 #include <timeapi.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cstdio>
@@ -40,6 +41,7 @@
 #include <vector>
 
 #include "awdl_policy.h"
+#include "awdl_tx_window.h"
 #include "coex_plan.h"
 #include "sta_yield.h"
 #include "awdl_schedule.h"
@@ -572,6 +574,28 @@ int main(int argc, char **argv) {
       uint64_t rewritten = 0, silenced = 0, unaligned = 0, stale = 0;
       uint32_t changes = 0;
     } plan;
+    /* Experimental Ma peer channel following (ported from mtradio, #245): follow
+     * the peer between base_ch (149) and its 5 GHz home channel during active
+     * unicast transfers, rewriting outgoing AWDL action frames transparently. */
+    struct Follow {
+      using Clock = awdl::PeerTxWindow::Clock;
+      uint8_t base_ch = 0;
+      uint8_t alt_ch = 0;
+      uint8_t away[16] = {};
+      std::array<uint8_t, 6> active_peer{};
+      bool have_active_peer = false;
+      awdl::SyncAnchor master_sync{};
+      std::map<std::array<uint8_t, 6>, awdl::PeerTxWindow> windows;
+      Clock::time_point drain_since{};
+      uint64_t last_data_us = 0;
+      uint64_t last_move_us = 0;
+      uint64_t backoff_until_us = 0;
+      uint64_t moves = 0;
+      uint64_t failures = 0;
+      Clock::time_point hold_since{};
+      Clock::time_point hold_off_until{};
+    } follow;
+    static constexpr uint8_t kMaAwdlBssid[6] = {0x00, 0x25, 0x00, 0xff, 0x94, 0x73};
     uint32_t rx_data_to_us = 0;
     /* AWDL unicast data frames both ways, and the station's pause during
      * AWDL transfers (sta_yield.h). */
@@ -701,6 +725,7 @@ int main(int argc, char **argv) {
       late_card = dev.late_listener();
       ma = dev.ma_card();
     }
+    follow.base_ch = dev.channel();
     /* Ma shares the MLD PM yield of the FM/Sc radios: its station must not walk
      * off the AWDL channel during a transfer (Concurrent mode drops to KB/s). */
     const bool pm_yield = late_card || ma;
@@ -880,6 +905,16 @@ int main(int argc, char **argv) {
         }
       }
       if (awdl::is_awdl_action(f.data, f.len)) {
+        if (ma && f.len >= 40 && !(f.data[10] & 1) && std::memcmp(f.data + 10, dev_address, 6) != 0) {
+          const auto now_tp = Follow::Clock::now();
+          follow.master_sync.parse_tlv4(f.data, f.len, now_tp);
+          std::array<uint8_t, 6> peer_key{};
+          std::memcpy(peer_key.data(), f.data + 10, 6);
+          auto &w = follow.windows[peer_key];
+          w.note_frame(f.data, f.len, now_tp);
+          if (w.sampled == awdl::PeerTxWindow::Clock::time_point{}) w.inherit_sync(follow.master_sync);
+          if (follow.windows.size() > 16) follow.windows.clear();
+        }
         if (++rx_awdl == 1)
           milestone("AWDL action frame",
                     " (channel " + std::to_string(f.channel) + ", " + std::to_string(f.dbm) + " dBm)");
@@ -935,6 +970,17 @@ int main(int argc, char **argv) {
           awdl_unicast_data++;
           const uint64_t t_rx = now_us();
           plan.last_data_us = t_rx;
+          if (ma && f.len >= 24 && f.channel == dev.channel() &&
+              std::memcmp(f.data + 16, kMaAwdlBssid, 6) == 0) {
+            std::array<uint8_t, 6> src{};
+            std::memcpy(src.data(), f.data + 10, 6);
+            follow.windows[src].note_data_rx(Follow::Clock::now(), (f.data[1] & 0x10) != 0);
+            if (f.len >= 300) {
+              follow.last_data_us = t_rx;
+              follow.active_peer = src;
+              follow.have_active_peer = true;
+            }
+          }
           if (!bz_card && f.len >= 16) {
             const uint8_t *active_peer = nullptr;
             if constexpr (std::is_same_v<Dev, IwxDevice>) active_peer = dev.ba_peer();
@@ -1160,6 +1206,8 @@ int main(int argc, char **argv) {
     });
     const auto pump = [&] {
       const uint64_t now = now_us();
+      const auto now_tp = Follow::Clock::now();
+      const uint8_t cur_ch = dev.channel();
       /* Retire completed/abandoned frames strictly from the front so the peer
        * sees sequence numbers in order. */
       bool removed = false;
@@ -1215,13 +1263,51 @@ int main(int argc, char **argv) {
       for (auto &f : uq) {
         auto &tx = f.tx;
         if (!tx.ready(now)) continue;
-        if (bz_card && f.data && f.frame.size() >= 10 && !(f.frame[4] & 1)) {
+        if (bz_card && !(ma && follow.alt_ch != 0) && f.data && f.frame.size() >= 10 && !(f.frame[4] & 1)) {
           /* Wait for the peer's listening window, but never forever. */
           if (!f.queued_us) f.queued_us = now;
           const uint64_t age = peer_age(f.frame.data() + 4, now);
           if (age != UINT64_MAX && age > kPeerWindowUS && now - f.queued_us < kPeerHoldUS)
             continue;
         }
+        bool ma_data = false;
+        unsigned ma_cap = kTxWindow;
+        if (ma && f.data && f.frame.size() >= 24 && !(f.frame[4] & 1) &&
+            (f.frame[0] & 0x0cu) == 0x08u &&
+            std::memcmp(f.frame.data() + 16, kMaAwdlBssid, 6) == 0) {
+          std::array<uint8_t, 6> key{};
+          std::memcpy(key.data(), f.frame.data() + 4, 6);
+          const auto wit = follow.windows.find(key);
+          if (wit != follow.windows.end()) {
+            awdl::PeerTxWindow w = wit->second;
+            if (w.sampled == awdl::PeerTxWindow::Clock::time_point{}) w.inherit_sync(follow.master_sync);
+            if (w.valid(now_tp) && w.has_channel(cur_ch)) {
+              ma_data = true;
+              if (!w.can_send(now_tp, cur_ch, false)) {
+                if (follow.alt_ch != 0 && w.has_channel(follow.base_ch) && w.has_channel(follow.alt_ch))
+                  continue; /* dual-channel follow: hold cleanly across the RF switch */
+                if (now_tp < follow.hold_off_until) {
+                  /* after a long hold, let a few frames out instead of stalling */
+                } else if (follow.hold_since == awdl::PeerTxWindow::Clock::time_point{}) {
+                  follow.hold_since = now_tp;
+                  continue;
+                } else if (now_tp - follow.hold_since < std::chrono::milliseconds(540)) {
+                  continue;
+                } else {
+                  follow.hold_since = {};
+                  follow.hold_off_until = now_tp + std::chrono::milliseconds(25);
+                }
+              } else {
+                follow.hold_since = {};
+              }
+              ma_cap = w.recommended_inflight(now_tp, cur_ch, kTxWindow);
+              if (ma_cap == 0) ma_cap = now_tp < follow.hold_off_until ? 2u : 1u;
+            } else {
+              follow.hold_since = {};
+            }
+          }
+        }
+        if (ma_data && inflight >= ma_cap) continue;
         if (tx.expired(now)) {
           if (f.data && !opt.fixed_rate) ladder.note_give_up();
           tx.abandon = true;
@@ -1247,6 +1333,8 @@ int main(int argc, char **argv) {
         } else if (f.data && !opt.fixed_rate) {
           f.rate = rate_for_step(awdl::retry_rate_step(ladder.step, tx.attempts));
         }
+        if (ma && follow.alt_ch != 0 && !plan.active && awdl::is_awdl_action(f.frame.data(), f.frame.size()))
+          awdl_plan::rewrite_frame(f.frame.data(), f.frame.size(), follow.away, follow.alt_ch);
         const int slot = dev.transmit_slot(f.frame.data(), f.frame.size(), f.rate, !batch_kick);
         if (slot < 0) break; /* ring full: try again next tick */
         tx.slot = slot;
@@ -1417,7 +1505,7 @@ int main(int argc, char **argv) {
       if (bz_card && !mcastq.empty()) {
         /* In the peer's listening window, or after holding it long enough. */
         const uint64_t t = now_us();
-        if ((peer_any_us && t - peer_any_us <= kPeerWindowUS) ||
+        if ((ma && follow.alt_ch != 0) || (peer_any_us && t - peer_any_us <= kPeerWindowUS) ||
             t - mcastq.front().queued_us >= kPeerHoldUS) {
           dev.transmit(mcastq.front().frame.data(), mcastq.front().frame.size(),
                        mcastq.front().rate);
@@ -1447,6 +1535,14 @@ int main(int argc, char **argv) {
            * even under heavy Wi-Fi traffic, while incoming /Ask does not
            * prematurely burn the 4.5 s burst before the user clicks Accept. */
           if (data && unicast) awdl_unicast_data += pm_yield ? 4 : 1;
+          if (ma && data && unicast && len >= 300) {
+            follow.last_data_us = now_us();
+            std::memcpy(follow.active_peer.data(), frame + 4, 6);
+            follow.have_active_peer = true;
+          }
+          if (ma && follow.alt_ch != 0 && !plan.active && awdl::is_awdl_action(frame, len)) {
+            awdl_plan::rewrite_frame(req.payload.data() + rt.length, len, follow.away, follow.alt_ch);
+          }
           if (opt.coex_plan) {
             const uint64_t t = now_us();
             if (data && unicast) {
@@ -1503,7 +1599,7 @@ int main(int argc, char **argv) {
               else agg.wait.emplace_back(frame, frame + len);
             } else if (uq.size() >= kQueueLimit) uq_dropped++;
             else uq.push_back({std::vector<uint8_t>(frame, frame + len), rate, data, {}, now_us()});
-          } else if (bz_card) {
+          } else if (bz_card && !(ma && follow.alt_ch != 0)) {
             /* Bz: a broadcast is heard by whoever is listening, right after a
              * peer's own frame (sent from the main loop's tick). */
             if (mcastq.size() >= 256) uq_dropped++;
@@ -1609,8 +1705,13 @@ int main(int argc, char **argv) {
           have_filter = std::memcmp(bssid_filter, zero, 6) != 0;
         } else if (req.type == RADIO_LINK_SET_CHANNEL && req.payload.size() == 1) {
           const uint8_t ch = req.payload[0];
-          dev.set_channel(ch, ch <= 14 ? 20 : opt.width);
-          update_listener();
+          const bool base_changed = (follow.base_ch != ch);
+          follow.base_ch = ch;
+          if (base_changed) follow.alt_ch = 0;
+          if (follow.alt_ch == 0) {
+            dev.set_channel(ch, ch <= 14 ? 20 : opt.width);
+            update_listener();
+          }
         }
       }
       if (sta && sta->flush_tx()) busy = true;
@@ -2046,6 +2147,87 @@ int main(int argc, char **argv) {
                                                                                   : "idle)")
                         : std::string("coex plan: inactive (station on the AWDL channel, on 2.4 GHz, or not joined)"));
           }
+        }
+      }
+      if (ma && listener_ready && follow.base_ch > 14 && dev.healthy()) {
+        const uint64_t t_now = now_us();
+        const auto now_tp = Follow::Clock::now();
+        const bool active = t_now >= follow.backoff_until_us && follow.last_data_us != 0 &&
+                            t_now - follow.last_data_us < 3000000ull && !follow.windows.empty();
+        uint8_t chosen_alt = 0;
+        uint8_t away[16] = {};
+        awdl::PeerTxWindow active_w{};
+        if (active && follow.have_active_peer) {
+          auto it = follow.windows.find(follow.active_peer);
+          if (it != follow.windows.end()) {
+            awdl::PeerTxWindow w = it->second;
+            if (w.sampled == awdl::PeerTxWindow::Clock::time_point{}) w.inherit_sync(follow.master_sync);
+            if (w.valid(now_tp)) {
+              uint8_t cand_away[16] = {};
+              const uint8_t alt = w.secondary_5g_channel(follow.base_ch, cand_away);
+              if (alt != 0) {
+                chosen_alt = alt;
+                active_w = w;
+                std::memcpy(away, cand_away, 16);
+              }
+            }
+          }
+        }
+        if (chosen_alt != 0) {
+          if (follow.alt_ch != chosen_alt) {
+            follow.alt_ch = chosen_alt;
+            char peer_str[18];
+            std::snprintf(peer_str, sizeof(peer_str), "%02x:%02x:%02x:%02x:%02x:%02x",
+                          follow.active_peer[0], follow.active_peer[1], follow.active_peer[2],
+                          follow.active_peer[3], follow.active_peer[4], follow.active_peer[5]);
+            std::string seq_str;
+            for (unsigned k = 0; k < 16; ++k) {
+              if (k) seq_str += ',';
+              seq_str += std::to_string(active_w.channels[k]);
+            }
+            log_line("slot-follow: dual-channel AWDL active for " + std::string(peer_str) +
+                     " across channels " + std::to_string(follow.base_ch) + " and " +
+                     std::to_string(follow.alt_ch) + " (" + std::to_string(opt.width) +
+                     " MHz, seq=" + seq_str + ")");
+          }
+          std::memcpy(follow.away, away, 16);
+          const uint8_t want = active_w.desired_channel_at(now_tp, follow.base_ch, follow.alt_ch,
+                                                             std::chrono::milliseconds(4));
+          const unsigned want_w = want == 165 ? 20u : opt.width;
+          if (want != dev.channel() && t_now - follow.last_move_us >= 15000ull) {
+            const bool need_drain = (inflight > 0 || agg_queued() > 0);
+            bool ready = !need_drain;
+            if (need_drain) {
+              if (follow.drain_since == awdl::PeerTxWindow::Clock::time_point{}) follow.drain_since = now_tp;
+              if (now_tp - follow.drain_since >= std::chrono::milliseconds(2)) ready = true;
+            }
+            if (ready) {
+              follow.drain_since = {};
+              if (dev.set_channel(want, want_w)) {
+                follow.moves++;
+                follow.last_move_us = t_now;
+              } else {
+                follow.failures++;
+                follow.backoff_until_us = t_now + 30000000ull;
+                follow.alt_ch = 0;
+                log_line("slot-follow: channel switch failed, backing off 30 s");
+              }
+            }
+          } else {
+            follow.drain_since = {};
+          }
+        } else if (follow.alt_ch != 0 || dev.channel() != follow.base_ch) {
+          if (dev.channel() != follow.base_ch) {
+            dev.set_channel(follow.base_ch, opt.width);
+            follow.last_move_us = t_now;
+          }
+          if (follow.alt_ch != 0) {
+            log_line("slot-follow: idle, back on channel " + std::to_string(follow.base_ch) +
+                     " (" + std::to_string(follow.moves) + " moves, " +
+                     std::to_string(follow.failures) + " failures)");
+          }
+          follow.alt_ch = 0;
+          follow.drain_since = {};
         }
       }
       /* Promiscuous receive (ForbiddenItlwm PR #57):
