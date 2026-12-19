@@ -52,6 +52,83 @@ fn incoming_names() {
     );
 }
 #[test]
+fn incoming_paths() {
+    for (raw, expected) in [
+        (
+            "folder/sub/photo.jpg",
+            vec!["folder".to_string(), "sub".into(), "photo.jpg".into()],
+        ),
+        (
+            r"folder\nested/photo.jpg. ",
+            vec!["folder".to_string(), "nested".into(), "photo.jpg".into()],
+        ),
+        (
+            "../folder/./sub/../../a.txt",
+            vec!["folder".to_string(), "sub".into(), "a.txt".into()],
+        ),
+        (
+            r"C:\Windows\note.txt",
+            vec!["Windows".to_string(), "note.txt".into()],
+        ),
+        (
+            r"\\server\share\note.txt",
+            vec!["server".to_string(), "share".into(), "note.txt".into()],
+        ),
+        ("/", vec!["file".to_string()]),
+        ("..", vec!["file".to_string()]),
+        (
+            "folder/../../a.txt",
+            vec!["folder".to_string(), "a.txt".into()],
+        ),
+        (
+            "folder/CON/photo.txt",
+            vec!["folder".to_string(), "_CON".into(), "photo.txt".into()],
+        ),
+        (
+            "folder/a:b.txt",
+            vec!["folder".to_string(), "a_b.txt".into()],
+        ),
+        ("folder/...", vec!["folder".to_string(), "file".into()]),
+    ] {
+        assert_eq!(sanitize_incoming_path(raw), expected, "{raw}")
+    }
+
+    let long = (0..200)
+        .map(|index| format!("folder{index}"))
+        .collect::<Vec<_>>()
+        .join("/");
+    let path = sanitize_incoming_path(&long);
+    assert!(path.len() <= MAX_INCOMING_PATH_SEGMENTS);
+    assert!(
+        path.iter()
+            .map(|segment| segment.encode_utf16().count())
+            .sum::<usize>()
+            + path.len().saturating_sub(1)
+            <= MAX_INCOMING_PATH_UNITS
+    );
+    assert_eq!(path.last().map(String::as_str), Some("folder199"));
+}
+
+#[test]
+fn commit_into_subdirectory() {
+    let dir = temp();
+    let root = dir.path();
+    let nested = root.join("folder").join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    let mut writer = AtomicTempFile::new(root, 1, false).unwrap();
+    writer.write_all(b"x").unwrap();
+    let path = writer.commit_in(&nested, "file.txt").unwrap();
+    assert_eq!(path, nested.join("file.txt"));
+    assert_eq!(fs::read(&path).unwrap(), b"x");
+
+    let outside = temp();
+    let mut writer = AtomicTempFile::new(root, 1, false).unwrap();
+    writer.write_all(b"y").unwrap();
+    assert!(writer.commit_in(outside.path(), "file.txt").is_err());
+    assert!(!outside.path().join("file.txt").exists());
+}
+
+#[test]
 fn missing_prefixes_and_escape() {
     let dir = temp();
     let root = dir.path().join("inner");
