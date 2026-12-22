@@ -32,6 +32,9 @@ Set-StrictMode -Off
 # The supported IDs are iwxradio/src/cards.h's kDeviceIds, the register
 # proxy's INF and install.ps1's check: keep them in step.
 $SupportedIntelIds = @('43F0', 'A0F0', '02F0', '06F0', '34F0', '3DF0', '4DF0', '2723', '2725', '7A70', '7AF0', '51F0', '51F1', '54F0', '7F70', '7740', 'A840', '7E40', 'E440')
+# Other E340 modules must not match the BE213 proxy INF.
+$Be213HardwareId = 'PCI\VEN_8086&DEV_E340&SUBSYS_03148086'
+$Be213Pattern = '^' + [regex]::Escape($Be213HardwareId) + '(?=&|\\|$)'
 # Known Wi-Fi chips, 'vendor:device' -> kind, name. Used to name the chip and to
 # find a card that has no driver (it is then no network adapter). Never used to
 # call a device wireless by its vendor alone: Intel and Realtek make Ethernet
@@ -137,7 +140,7 @@ $WifiKinds = @{
   'intel-old'     = @('not supported: an older Intel generation that needs a separate radio driver', 'Adding its ID is not enough, so nekodrop has no plan for it. An Intel AX200 or AX210 works if the laptop accepts another card.')
   'intel-be-exp'  = @('supported by nekodrop (experimental, Concurrent Wi-Fi beside AirDrop or on-demand)', 'Joins Wi-Fi beside AirDrop or runs on demand while Windows keeps Wi-Fi. Please post a diagnostic report in an issue whether it works or not.')
   'intel-be211'   = @('not supported: Intel BE211 uses an unported WH radio', 'The BE211 needs different firmware from the BE201 despite sharing PCI ID 8086:A840.')
-  'intel-be'      = @('not supported: this Intel Wi-Fi 7 card is not ported yet', 'Among Intel Wi-Fi 7 cards nekodrop runs only the BE200, the BE201 and the Panther Lake BE211, all experimental; others need a port (docs/BE200.md).')
+  'intel-be'      = @('not supported: this Intel Wi-Fi 7 card is not ported yet', 'Intel Wi-Fi 7 support depends on both the device ID and the radio module (docs/BE200.md).')
   'intel-other'   = @('not supported: an Intel device ID nekodrop does not know', 'Please post this report in an issue: if upstream ships firmware for this card, its ID can be added.')
   'rtl'           = @('not supported: Realtek', 'Among Realtek chips, nekodrop currently has built-in support for RTL8852BE (10EC:B852/B85B), RTL8852CE (10EC:C852), and RTL8922AE (10EC:8922) only.')
   'mtk'           = @('not supported: MediaTek', 'Among MediaTek chips, nekodrop currently has built-in support for MT7902, MT7920, MT7921 (RZ608), MT7922 (RZ616), MT7925 (14C3:7925 / RZ717 14C3:0717), and MT7927 (14C3:7927 / 6639 / RZ738 14C3:0738, experimental) only.')
@@ -189,6 +192,7 @@ function Classify-WifiCard([string]$InstanceId, [string]$FriendlyName = '') {
     # A840 on these subsystems is an AX211 (GF radio), not a BE201 (#383).
     elseif ($id -match '^PCI\\VEN_8086&DEV_A840&SUBSYS_009[048C]8086(?=&|\\|$)') { $kind = 'supported'; $chip = 'Intel AX211 (Wi-Fi 6E, CNVi)' }
     elseif ($id -match '^PCI\\VEN_8086&DEV_E440&SUBSYS_00948086(?=&|\\|$)') { $kind = 'supported'; $chip = 'Intel AX211 (Panther Lake GF)' }
+    elseif ($id -match $Be213Pattern) { $kind = 'intel-be-exp'; $chip = 'Intel BE213 (Wi-Fi 7, 160 MHz)' }
     elseif (Test-UnportedBe211 $id $FriendlyName) { $kind = 'intel-be211'; $chip = 'Intel BE211 (Wi-Fi 7, CNVi)' }
     elseif ($WifiChips.ContainsKey($key)) { $kind = $WifiChips[$key][0]; $chip = $WifiChips[$key][1] }
     elseif ($vendor -eq '8086' -and $SupportedIntelIds -contains $device) { $kind = 'supported'; $chip = 'Intel Wi-Fi 6/6E' }
@@ -201,10 +205,13 @@ function Classify-WifiCard([string]$InstanceId, [string]$FriendlyName = '') {
   }
   $vendorName = if ($WifiVendors.ContainsKey($vendor)) { $WifiVendors[$vendor] } elseif ($vendor) { "vendor $vendor" } else { 'unknown vendor' }
   if (-not $chip) { $chip = "$vendorName $device (not in nekodrop's table)" }
+  $info = if ($id -match $Be213Pattern) {
+    @('experimental, concurrent and on-demand', 'On-demand temporarily disconnects Windows Wi-Fi. Concurrent uses the TAP adapter.')
+  } else { $WifiKinds[$kind] }
   return [pscustomobject]@{
     Bus = $bus; Vendor = $vendorName; VendorId = $vendor; DeviceId = $device
     HardwareId = $(if ($parts.Count -gt 1) { $parts[1] } else { $id })
-    Chip = $chip; Family = $chip; Kind = $kind; Status = $WifiKinds[$kind][0]; Note = $WifiKinds[$kind][1]
+    Chip = $chip; Family = $chip; Kind = $kind; Status = $info[0]; Note = $info[1]
   }
 }
 # A known Wi-Fi chip by its PCI ID (supported or not).
@@ -539,6 +546,10 @@ if ($SelfTest) {
     @('PCI\VEN_8086&DEV_7740&SUBSYS_00E48086&REV_00\3&1', 'intel-be-exp', 'Intel BE201 (Wi-Fi 7, CNVi)', 'Intel(R) Wi-Fi 7 BE201 320MHz'),
     @('PCI\VEN_8086&DEV_7740&SUBSYS_00E48086&REV_00\3&1', 'intel-be-exp', 'Intel BE201 (Wi-Fi 7, CNVi)', 'Intel Wi-Fi user-space register proxy (nekodrop)'),
     @('PCI\VEN_8086&DEV_7740&SUBSYS_01108086&REV_00\3&1', 'intel-be', 'Intel Wi-Fi 7 (CNVi, 8086:7740)', 'Intel(R) Wi-Fi 7 BE211 320MHz'),
+    @('PCI\VEN_8086&DEV_E340&SUBSYS_03148086&REV_00\3&1', 'intel-be-exp', 'Intel BE213 (Wi-Fi 7, 160 MHz)', 'Intel Wi-Fi user-space register proxy (nekodrop)'),
+    @('PCI\VEN_8086&DEV_E340&SUBSYS_031480860', 'intel-be', 'Intel Wi-Fi 7 (CNVi)', 'Intel(R) Wi-Fi 7 BE213 160MHz'),
+    @('PCI\VEN_8086&DEV_E340&SUBSYS_01148086', 'intel-be', 'Intel Wi-Fi 7 (CNVi)'),
+    @('PCI\VEN_8086&DEV_E340', 'intel-be', 'Intel Wi-Fi 7 (CNVi)'),
     @('PCI\VEN_8086&DEV_24FD&SUBSYS_10108086&REV_78\4&1', 'intel-old', 'Intel Wireless-AC 8265'),
     @('PCI\VEN_8086&DEV_1234&SUBSYS_00008086\4&1', 'intel-other', 'Intel 1234 (not in nekodrop''s table)'),
     @('PCI\VEN_10EC&DEV_C852&SUBSYS_C85210EC&REV_00\4&1&0&00E8', 'supported-rtl', 'Realtek RTL8852CE'),
@@ -600,6 +611,8 @@ if ($SelfTest) {
   $be211 = [pscustomobject]@{ InstanceId = $a840Id; FriendlyName = 'Intel(R) Wi-Fi 7 BE211 320MHz' }
   $badA840 = [pscustomobject]@{ InstanceId = 'PCI\VEN_8086&DEV_A8401&SUBSYS_00E48086'; FriendlyName = $be201.FriendlyName }
   if ((Select-SupportedWifiCard @($be211, $badA840, $be201)) -ne $be201) { $fail += 'expected only BE201 as the supported A840 card' }
+  $be213 = [pscustomobject]@{ InstanceId = 'PCI\VEN_8086&DEV_E340&SUBSYS_03148086'; FriendlyName = 'Intel(R) Wi-Fi 7 BE213 160MHz' }
+  if ((Select-SupportedWifiCard @($be213)) -ne $be213 -or (Classify-WifiCard $be213.InstanceId).Status -notmatch 'concurrent and on-demand') { $fail += 'BE213 mode classification failed' }
   $be200 = [pscustomobject]@{ InstanceId = 'PCI\VEN_8086&DEV_272B&SUBSYS_00F48086'; FriendlyName = 'Intel(R) Wi-Fi 7 BE200' }
   $beOn7740 = [pscustomobject]@{ InstanceId = 'PCI\VEN_8086&DEV_7740&SUBSYS_00E48086'; FriendlyName = $be201.FriendlyName }
   $axOn7740 = [pscustomobject]@{ InstanceId = 'PCI\VEN_8086&DEV_7740&SUBSYS_00948086'; FriendlyName = 'Intel(R) Wi-Fi 6E AX211' }
@@ -1097,7 +1110,7 @@ if ($card) {
   W "- Device: $($card.FriendlyName), status $($card.Status), class $($card.Class)"
   W "- Hardware ID: ``$(($card.InstanceId -split '\\')[1])``"
   $c = Classify-WifiCard $card.InstanceId $card.FriendlyName
-  if ($card.InstanceId -match '^PCI\\VEN_8086&DEV_(A840|7740)(?=&|\\|$)' -or $card.InstanceId -match '^USB\\VID_(?:2357&PID_0150|0BDA&PID_C820)(?=&|\\|$)') {
+  if ($card.InstanceId -match '^PCI\\VEN_8086&DEV_(A840|7740|E340)(?=&|\\|$)' -or $card.InstanceId -match '^USB\\VID_(?:2357&PID_0150|0BDA&PID_C820)(?=&|\\|$)') {
     W "- Chip: $($c.Chip); $($c.Status)"
   }
   W "- Driver: service $(Card-Prop 'DEVPKEY_Device_Service'), INF $(Card-Prop 'DEVPKEY_Device_DriverInfPath'), version $(Card-Prop 'DEVPKEY_Device_DriverVersion'), provider $(Card-Prop 'DEVPKEY_Device_DriverProvider')"
@@ -1110,7 +1123,8 @@ if ($card) {
   # None here means Windows has no driver to take the card back when nekodrop lets go of it.
   $hwBus = ($card.InstanceId -split '\\')[0]
   $hwBase = ($card.InstanceId -split '\\')[1] -replace '&SUBSYS.*$', ''
-  $vendorPkgs = @(Try-Get { Get-VendorInfsForCard ($hwBus + '\' + $hwBase) } | Where-Object { $_ })
+  $vendorHardwareId = if ($card.InstanceId -match $Be213Pattern) { $Be213HardwareId } else { $hwBus + '\' + $hwBase }
+  $vendorPkgs = @(Try-Get { Get-VendorInfsForCard $vendorHardwareId } | Where-Object { $_ })
   W "- Vendor driver packages for this card in the driver store: $(if ($vendorPkgs.Count) { $vendorPkgs -join '; ' } else { 'none (Windows has no Wi-Fi driver for this card: install it from the PC maker or Windows Update)' })"
   # Windows' own record of the card's driver installs and start failures.
   $devId = ($card.InstanceId -split '\\')[1] -replace '&SUBSYS.*$', ''

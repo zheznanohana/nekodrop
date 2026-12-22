@@ -50,6 +50,7 @@ nekodrop 通过模块化底层驱动后端（`CardCatalog` + `radio_backend.h`�
 | Intel Wi-Fi 6E AX211（Lunar Lake，CNVi） | `8086:A840`，子系统 `0090` `0094` `0098` `009C` | linux-firmware `bz-b0-gf-a0-100` + PNVM（`iwx` 的 Bz/MLD 路径，同时连 Wi-Fi / 按需） | 🧪 实验性，v2.8.7 起支持（[#383](../../../issues/383)） |
 | **Intel Wi-Fi 7 BE201**（CNVi） | `8086:A840`；`8086:7740`，子系统 `00E0` `00E4` `00E8` `00EC` | linux-firmware `bz-b0-fm-c0-100`（`iwx` 的 Bz/MLD 路径，同时联网（实验性）与按需） | 🧪 实验性，已内置；`A840` 已在一台真机上双向 AirDrop 可用；`7740` 上的 BE201 于 [#347](../../../issues/347) 加入，走同一条路径，尚未在 `7740` 真机验证；同时联网时 iPhone 给电脑传大文件会卡住，传大文件请用按需模式；Wi-Fi 重连需要重启固件，会中断约 13–25 秒（[docs/BE200.md](BE200.md)） |
 | Panther Lake 上的 **Intel Wi-Fi 7 BE211**（CNVi） | `8086:E440` | linux-firmware `sc-a0-wh-b0-c102`（`iwx` 的 Bz/MLD 路径，同时联网（实验性）与按需） | 🧪 实验性，已内置；发送峰值 24.6 MB/s，接收 23.8 MB/s（[#477](../../../pull/477)） |
+| **Intel Wi-Fi 7 BE213** 160 MHz (Sc/WH-B) | `8086:E340` / `SUBSYS_03148086` | linux-firmware `sc-a0-wh-b0-c102` (MLD) · 同时联网与按需（实验性） | 单机并发模式已测双向小文件，按需模式已测发送。大文件和休眠唤醒待测。 [BE213](BE200.md#be213) |
 | Panther Lake 上的 Intel Wi-Fi 6E AX211（CNVi） | `8086:E440`，子系统 `0094` | linux-firmware `sc-a0-gf-a0-100`（`iwx` 的 Bz/MLD 路径，同时联网与按需） | 🧪 实验性，已内置 |
 | Lunar Lake 上的 Intel BE211（Wi-Fi 7，CNVi，WH 射频） | `8086:A840` | 固件不同，未移植 | ❌ |
 | 其他 Realtek、MediaTek、高通、博通 | | | ❌ |

@@ -6,6 +6,11 @@
 
 ---
 
+## Unreleased / 未发布
+
+- Intel BE213 160 MHz (`8086:E340`, `SUBSYS_03148086`) gains experimental Concurrent and On-Demand support. Small-file transfers worked both ways in Concurrent mode on one laptop.
+- 实验性支持 Intel BE213 160 MHz（仅 `8086:E340`、`SUBSYS_03148086`）同时联网和按需接管。单机已验证并发模式下双向传输小文件。
+
 ## v3.6.0 (Stable / 稳定版)
 
 ### 中文

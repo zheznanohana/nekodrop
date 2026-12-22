@@ -176,6 +176,24 @@ int main(int argc, char **argv) {
     if (!ok) failures++;
   }
   {
+    /* Synthetic Sc/WH-B registers. The PCI subsystem alone cannot identify the firmware. */
+    const auto be213 = cards::select(0xE340, 0x480, 0x20113100, 0x03148086);
+    const bool ok = be213.known && be213.tested && be213.bz && be213.ax210 && be213.integrated &&
+                    be213.wh && be213.vht_1ss && be213.late_listener && be213.mld_tx_agg &&
+                    be213.mld_agg_keep_session && be213.pnvm.empty() &&
+                    be213.firmware == "iwlwifi-sc-a0-wh-b0-c102.ucode" &&
+                    be213.name == "Intel(R) Wi-Fi 7 BE213 160MHz" &&
+                    !cards::select(0xE340, 0x480, 0x20113100).known &&
+                    !cards::select(0xE340, 0x480, 0x20113100, 0x01148086).known &&
+                    !cards::select(0xE340, 0x480, 0x20113100, 0x03141028).known &&
+                    !cards::select(0xE340, 0x460, 0x20113100, 0x03148086).known &&
+                    !cards::select(0xE340, 0x480, 0x2010d000, 0x03148086).known &&
+                    !cards::select(0xE340, 0x480, 0x20113000, 0x03148086).known &&
+                    !cards::select(0xE340, 0x480, 0x30113100, 0x03148086).known;
+    std::printf("%s BE213 E340:03148086 requires Sc/WH-B and selects core 102\n", ok ? "ok  " : "FAIL");
+    if (!ok) failures++;
+  }
+  {
     /* Both FM-radio Wi-Fi 7 cards (BE200, BE201) defer their listener; AX203
      * and the Qu/So families must not. */
     const CardInfo late_card = cards::select(0xA840, 0x460, 0x00112000);

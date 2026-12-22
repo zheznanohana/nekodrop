@@ -1089,7 +1089,8 @@ mod platform {
                 if !vendors.contains(v.as_str()) {
                     continue;
                 }
-                let recognized = match_active(&id).is_some();
+                let profile = match_active(&id);
+                let recognized = profile.is_some();
                 let class_name = registry_property(set, &mut data, SPDRP_CLASS);
                 if !recognized
                     && !guid_eq(data.ClassGuid, NET_CLASS_GUID)
@@ -1103,7 +1104,7 @@ mod platform {
                     name = registry_property(set, &mut data, SPDRP_DEVICEDESC);
                 }
                 list.push(CardCandidate {
-                    hardware_id: hardware_id_of(b, &v, &d),
+                    hardware_id: profile.map_or_else(|| hardware_id_of(b, &v, &d), |p| p.hardware_id()),
                     name,
                     recognized,
                 });
@@ -1290,6 +1291,18 @@ mod tests {
 
     fn usb_profile() -> AdapterProfile {
         classify_instance_id(r"USB\VID_2357&PID_0150\00E04C000001").unwrap()
+    }
+
+    #[test]
+    fn be213_vendor_recovery_ignores_newer_infs_for_other_e340_boards() {
+        let profile = classify_instance_id(r"PCI\VEN_8086&DEV_E340&SUBSYS_03148086&REV_00").unwrap();
+        let candidate = |subsys: &str, t: u64| InfCandidate {
+            path: format!("oem{t}.inf"),
+            text: format!("Class=Net\n%DEV%=Driver,PCI\\VEN_8086&DEV_E340&SUBSYS_{subsys}"),
+            written: SystemTime::UNIX_EPOCH + Duration::from_secs(t),
+        };
+        let infs = [candidate("03148086", 1), candidate("03108086", 2), candidate("031480860", 3)];
+        assert_eq!(pick_vendor_inf(&infs, &profile), "oem1.inf");
     }
 
     #[test]
