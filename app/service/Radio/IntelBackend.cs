@@ -15,8 +15,8 @@ public sealed class IntelBackend : IVendorBackend
     {
         var args = new List<string> { s.Channel.ToString(), "--width", s.Width.ToString() };
         if (!string.IsNullOrEmpty(s.Country)) args.AddRange(["--country", s.Country]);
-        if (s.StaConf is not null) args.AddRange(["--sta-config", s.StaConf]);
         var caps = s.Profile.Capabilities;
+        if (caps.SupportsConcurrentWifi && s.StaConf is not null) args.AddRange(["--sta-config", s.StaConf]);
         var supported = chip.Supported(s.Profile);
         if (caps.SupportsFastSend) args.AddRange(["--tx-window", "64"]);
         if (s.Aggregate && caps.SupportsAggregate) args.Add("--aggregate");
@@ -29,7 +29,7 @@ public sealed class IntelBackend : IVendorBackend
          * The BE211 runs the same Bz/MLD listener on the WH radio, so it takes the
          * same help: without it every peer's request is declined (status 37) and
          * uploads run one MPDU at a time (2026-12-12). */
-        if (s.Profile.DeviceId == "272B" || CardCatalog.IsBe211(s.Profile)) args.Add("--bz-block-ack");
+        if (s.Profile.DeviceId == "272B" || CardCatalog.IsBe211(s.Profile) || CardCatalog.IsBe213(s.Profile)) args.Add("--bz-block-ack");
         args.AddRange(chip.ChipArgs(s));
         return args;
     }
@@ -59,7 +59,7 @@ public sealed class IwxChip : IChipModule
          * peak sending (18+ MB/s sustained), so it stays there. Every other card
          * keeps the options it shipped with. The BE200 takes the BE211's MLD
          * send path, so it stays off --he80 as well. */
-        if (caps.SupportsAggregate && !CardCatalog.IsBe211(profile) && !CardCatalog.IsBe200(profile))
+        if (caps.SupportsAggregate && !CardCatalog.IsBe211(profile) && !CardCatalog.IsBe213(profile) && !CardCatalog.IsBe200(profile))
             options |= RadioOptions.HighThroughput;
         return options;
     }

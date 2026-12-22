@@ -126,10 +126,11 @@ mod tests {
         let a = lines();
         let b = lines();
         assert_eq!(a, b);
-        // 35 built-in + 1 SoF + 1 AX211 Bz + manual models + 3 sibling overrides
+        // Built-ins plus subsystem variants, manual models and sibling overrides.
         assert!(a.len() > 30_000, "unexpectedly small dump: {}", a.len());
         assert!(a[0].contains("supported="));
         assert!(a.iter().any(|l| l.contains("8086:E440")));
+        assert!(a.iter().any(|l| l.starts_with("8086:E340 BE213 ")));
         assert!(a.iter().any(|l| l.contains("nekodrop-radio.exe")));
         assert!(a.iter().any(|l| l.contains("nekodrop-radio-mt.exe")));
         assert!(a.iter().any(|l| l.contains("nekodrop-radio-rtw89.exe")));

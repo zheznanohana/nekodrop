@@ -289,7 +289,8 @@ public static class Card
                     var id = InstanceId(set, ref data);
                     if (UsbInterfaceChild(id)) continue;
                     if (!CardCatalog.TryParseBusId(id, out var b, out var v, out var d) || !vendors.Contains(v)) continue;
-                    var recognized = CardCatalog.MatchActive(id) is not null;
+                    var profile = CardCatalog.MatchActive(id);
+                    var recognized = profile is not null;
                     var className = RegistryProperty(set, ref data, SPDRP_CLASS);
                     // Network adapters, nekodrop's own class, or a card with no driver yet;
                     // never the vendors' Ethernet chips' audio, USB or bridge functions.
@@ -297,7 +298,7 @@ public static class Card
                         !className.Equals("WinAwdlRadio", StringComparison.OrdinalIgnoreCase)) continue;
                     var name = RegistryProperty(set, ref data, SPDRP_FRIENDLYNAME);
                     if (name.Length == 0) name = RegistryProperty(set, ref data, SPDRP_DEVICEDESC);
-                    list.Add(new Candidate(CardCatalog.HardwareIdOf(b, v, d), name, recognized));
+                    list.Add(new Candidate(profile?.HardwareId ?? CardCatalog.HardwareIdOf(b, v, d), name, recognized));
                 }
             }
             finally { SetupDiDestroyDeviceInfoList(set); }

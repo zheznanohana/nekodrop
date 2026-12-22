@@ -53,7 +53,7 @@ public sealed record AdapterProfile(string VendorId, string DeviceId, string Ven
     public string Bus { get; init; } = CardCatalog.PciBus;
 
     /// <summary>The hardware ID Windows binds a driver to (UpdateDriverForPlugAndPlayDevices).</summary>
-    public string HardwareId => CardCatalog.HardwareIdOf(Bus, VendorId, DeviceId);
+    public string HardwareId => CardCatalog.IsBe213(this) ? CardCatalog.Be213Id : CardCatalog.HardwareIdOf(Bus, VendorId, DeviceId);
 
     /// <summary>The proxy INF's name without extension, as found inside a renamed oemNN.inf (issue #12).</summary>
     public string ProxyInfStem => Path.GetFileNameWithoutExtension(ProxyInfName);
@@ -102,6 +102,8 @@ public static class CardCatalog
      * 2.4 GHz-free 5 GHz channel 149, 2026-12-13). Hot MAC rotation stays off because the
      * listener lives on the firmware's PHY 0. */
     static readonly AdapterCapabilities Be211Caps = new(true, true, true, 0x2000, SupportsHotMacRotation: false);
+    internal const string Be213Id = @"PCI\VEN_8086&DEV_E340&SUBSYS_03148086";
+    static readonly AdapterCapabilities Be213Caps = Be211Caps;
 
     /* The card completes no frame that waits for an acknowledgement on 2.4 GHz
      * (mtradio's --test-kinds), and a station's every frame does: 5 GHz only.
@@ -158,6 +160,9 @@ public static class CardCatalog
         // locally. The same PCI ID on the 0094 subsystem is Intel's AX211 (GF radio) and
         // is classified separately below.
         new AdapterProfile("8086", "E440", "Intel", "BE211 (Panther Lake WH, experimental)", ChipKind.Iwx, Be211Caps,
+            ProxyInf, ProxyService, ProxyProvider, IntelProviders, Active: true),
+        // Only the 0314 Sc/WH board. Reuse the Sc/WH station path.
+        new AdapterProfile("8086", "E340", "Intel", "BE213 (Sc WH, experimental)", ChipKind.Iwx, Be213Caps,
             ProxyInf, ProxyService, ProxyProvider, IntelProviders, Active: true),
         // Intel BE201 (Bz CNVi, FM radio): iwxradio identifies it by PCI ID.
         new AdapterProfile("8086", "A840", "Intel", "BE201 (experimental)", ChipKind.Iwx, Be201Caps,
@@ -341,6 +346,7 @@ public static class CardCatalog
     internal static readonly AdapterProfile Ax211Sc = Intel("E440", "AX211 (Panther Lake GF, experimental)");
     /// <summary>Whether the profile is the BE211 (WH radio), not the AX211 that shares 8086:E440.</summary>
     public static bool IsBe211(AdapterProfile profile) => profile.VendorId == "8086" && profile.DeviceId == "E440" && profile != Ax211Sc;
+    public static bool IsBe213(AdapterProfile profile) => profile.Bus == PciBus && profile.VendorId == "8086" && profile.DeviceId == "E340";
     /// <summary>Whether the profile is the BE200: 8086:272B, or the BE200 model chosen in settings.</summary>
     public static bool IsBe200(AdapterProfile profile) =>
         profile.VendorId == "8086" &&
@@ -355,6 +361,7 @@ public static class CardCatalog
         if (TryParseBusId(instanceId, out var bus, out var vendor, out var device))
         {
             if (IsRtl8821NonWlanFunction(instanceId)) return null;
+            if (bus == PciBus && vendor == "8086" && device == "E340" && !MatchesPrefixId(instanceId, Be213Id)) return null;
             if (MatchesPrefixId(instanceId, Ax201SofHrId)) return Ax201SofHr;
             if (MatchesPrefixId(instanceId, Ax201SofHr7A70Id)) return Ax201SofHr7A70;
             if (Ax211BzId.IsMatch(instanceId)) return Ax211Bz;
@@ -374,8 +381,7 @@ public static class CardCatalog
     /// <summary>
     /// The mode the card can run: one whose radio has no station cannot keep
     /// Wi-Fi beside AirDrop, so Concurrent becomes OnDemand (Windows keeps
-    /// Wi-Fi, the card is taken only for AirDrop). Every Intel card supports
-    /// Concurrent, so for them this is the requested mode unchanged.
+    /// Wi-Fi, the card is taken only for AirDrop).
     /// </summary>
     public static NetMode EffectiveMode(NetMode requested, AdapterCapabilities caps) =>
         requested == NetMode.Concurrent && !caps.SupportsConcurrentWifi ? NetMode.OnDemand : requested;
@@ -463,6 +469,7 @@ public static class CardCatalog
     public static AdapterProfile? ManualProfile(string instanceOrHardwareId, string modelKey)
     {
         if (!TryParseBusId(instanceOrHardwareId, out var bus, out var v, out var d)) return null;
+        if (bus == PciBus && v == "8086" && d == "E340") return null;
         var m = ManualModels.FirstOrDefault(x => x.Key == modelKey);
         if (m is null || m.Bus != bus || m.VendorId != v || (m.Key == "mt7925" && d is not ("7925" or "0717"))) return null;
         if (m.Key == "mt7927" && d is not ("7927" or "6639" or "0738")) return null;
@@ -536,10 +543,10 @@ public static class CardCatalog
         // The Intel IDs checked below, plus the Ma AX211 (7E40), BE200, RTL8852CE, RTL8852BE (B852/B85B),
         // RTL8922AE (8922/892B), RTL8821CE (C821), MT7902, MT7925 and its RZ717 ID (#195),
         // five MT7922/MT7921/MT7920 IDs, three MT7927 IDs, the RTL8832CU USB adapter and
-        // the RTL8821CU and RTL8811CU USB adapters: 42 active profiles.
+        // the RTL8821CU and RTL8811CU USB adapters, plus the board-specific BE213.
         string[] intel = ["43F0", "A0F0", "02F0", "06F0", "34F0", "3DF0", "4DF0",
                           "2723", "2725", "7A70", "7AF0", "51F0", "51F1", "54F0", "7F70", "7740", "A840", "7E40", "E440"];
-        Check(ActiveProfiles.Count == intel.Length + 23, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 23}");
+        Check(ActiveProfiles.Count == intel.Length + 24, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 24}");
         Check(AllProfiles.Count == ActiveProfiles.Count, $"{AllProfiles.Count} total profiles, expected {ActiveProfiles.Count}");
         foreach (var dev in intel)
         {
@@ -562,6 +569,17 @@ public static class CardCatalog
                 Check(actual == expected, $"8086:{dev} mode {m} became {actual}, expected {expected}");
             }
         }
+
+        var be213 = MatchActive(Be213Id.ToLowerInvariant() + @"&rev_00\3&1");
+        Check(be213 is { HardwareId: Be213Id } && be213.Capabilities == Be213Caps &&
+              EffectiveMode(NetMode.Concurrent, be213.Capabilities) == NetMode.Concurrent &&
+              SameLaunch(BuildRadioLaunch(be213, 149, "CN", "sta.conf", true, false, false, false, true),
+                         "nekodrop-radio.exe", "149", "--width", "80", "--country", "CN",
+                         "--sta-config", "sta.conf", "--tx-window", "64", "--aggregate", "--bz-block-ack"),
+              "BE213 must bind the full board ID and run the Sc/WH station without HE80");
+        Check(MatchActive(@"PCI\VEN_8086&DEV_E340") is null && MatchActive(Be213Id + "0") is null &&
+              MatchActive(@"PCI\VEN_8086&DEV_E340&SUBSYS_01148086") is null && ManualProfile(Be213Id, "qu") is null,
+              "E340 must require the exact BE213 board and automatic selection");
 
         var e440Wh = MatchActive(@"PCI\VEN_8086&DEV_E440&SUBSYS_41108086");
         var e440WhOem = MatchActive(@"PCI\VEN_8086&DEV_E440&SUBSYS_01148086");

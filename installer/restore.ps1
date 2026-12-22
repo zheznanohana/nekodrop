@@ -27,6 +27,9 @@ $ErrorActionPreference = 'Continue'
 # driver/regproxy/winawdl_regproxy.inf, driver/winusb/nekodrop_winusb.inf,
 # installer/report.ps1 and install.ps1.
 $SupportedIntelIds = @('43F0', 'A0F0', '02F0', '06F0', '34F0', '3DF0', '4DF0', '2723', '2725', '7A70', '7AF0', '51F0', '51F1', '54F0', '7F70', '7740', 'A840', '7E40', 'E440')
+# Other E340 modules must not match the BE213 proxy INF.
+$Be213HardwareId = 'PCI\VEN_8086&DEV_E340&SUBSYS_03148086'
+$Be213Pattern = '^' + [regex]::Escape($Be213HardwareId) + '(?=&|\\|$)'
 $KnownCatalogIds = @($SupportedIntelIds | ForEach-Object { "8086:$_" }) + @('8086:272B', '10EC:C852', '10EC:C821', '10EC:B852', '10EC:B85B', '10EC:8922', '10EC:892B', '14C3:7902', '14C3:7920', '14C3:7961', '14C3:0608', '14C3:7922', '0B48:7922', '14C3:0616', '14C3:7925', '14C3:0717', '14C3:7927', '14C3:6639', '14C3:0738')
 # The USB adapters the radio drives over WinUSB ('vendor:device'), kept in step
 # with driver/winusb/nekodrop_winusb.inf and the installer/report tables.
@@ -54,7 +57,7 @@ function Get-PciVendorDevice([string]$InstanceId) {
       VendorId   = $v
       DeviceId   = $d
       Key        = ($v + ':' + $d)
-      HardwareId = "PCI\VEN_$v&DEV_$d"
+      HardwareId = $(if ($id -match $Be213Pattern) { $Be213HardwareId } else { "PCI\VEN_$v&DEV_$d" })
     }
   }
   return $null
@@ -156,6 +159,7 @@ function Resolve-RestoreTargetDevice($Devices, [string[]]$NekodropPublishedInfs 
   }
   foreach ($d in $pciDevs) {
     $pci = Get-PciVendorDevice $d.InstanceId
+    if ($pci.HardwareId -eq $Be213HardwareId) { return $d }
     if ($pci.VendorId -eq '8086' -and ($SupportedIntelIds -contains $pci.DeviceId)) { return $d }
   }
   foreach ($d in $pciDevs) {
@@ -280,6 +284,9 @@ function Select-VendorInfPackage(
   }
   $nekodropInfs = @(Get-NekodropPublishedInfs $StoreDrivers)
   $winRoot = if ($Windir) { ($Windir.Trim() -replace '/', '\').TrimEnd('\') } else { '' }
+  # E340 also carries other radios. Check the full board ID even for a
+  # recorded INF or a pnputil XML entry that omits the INF contents.
+  $boardMatch = if ($HardwareId -eq $Be213HardwareId) { [regex]::Escape($HardwareId) + '(?=&|\s|,|;|$)' }
   foreach ($cand in @($RecordedInfCandidates | Where-Object { $_ })) {
     $path = "$cand".Trim()
     if (-not $path) { continue }
@@ -293,6 +300,7 @@ function Select-VendorInfPackage(
     if (-not (& $PathExists $path)) { continue }
     $txt = & $ReadInfText $path
     if (Test-NekodropInfContent "$txt") { continue }
+    if ($boardMatch -and "$txt" -notmatch $boardMatch) { continue }
     return $path
   }
 
@@ -309,6 +317,11 @@ function Select-VendorInfPackage(
     if ($prov -eq $ProxyProvider) { return $false }
     # Read from the INF itself (Windows 10): it must name this card, so a
     # vendor package for another chip is never bound.
+    if ($boardMatch) {
+      if ($prov -notmatch $pattern -or -not $pub -or -not $winRoot) { return $false }
+      $txt = if ($_.PSObject.Properties['InfText']) { $_.InfText } else { & $ReadInfText "$winRoot\INF\$pub" }
+      return ("$txt" -match $boardMatch -and -not (Test-NekodropInfContent "$txt"))
+    }
     if ($HardwareId -and $_.PSObject.Properties['InfText'] -and
         "$($_.InfText)" -notmatch ('(?i)' + [regex]::Escape($HardwareId) + '(?![0-9a-f])')) { return $false }
     return ($prov -match $pattern)
@@ -347,6 +360,12 @@ if ($SelfTest) {
   # 1. Supported Intel IDs and strict 4-hex boundary check.
   if ($SupportedIntelIds.Count -ne 19 -or $SupportedIntelIds -notcontains 'E440') { $fail += "expected 19 Intel IDs including E440, got $($SupportedIntelIds.Count)" }
   if ($KnownCatalogIds -notcontains '8086:A840') { $fail += '8086:A840 missing from known catalog IDs' }
+  $be213 = Dev 'PCI\VEN_8086&DEV_E340&SUBSYS_03148086&REV_00\3&1' 'Netwtw14' 'oem10.inf' 'Intel'
+  if ((Get-PciVendorDevice $be213.InstanceId).HardwareId -ne 'PCI\VEN_8086&DEV_E340&SUBSYS_03148086') { $fail += 'BE213 bind ID lost subsystem' }
+  if ((Resolve-RestoreTargetDevice @($be213)) -ne $be213) { $fail += 'BE213 not selected for restore' }
+  foreach ($id in 'PCI\VEN_8086&DEV_E340', 'PCI\VEN_8086&DEV_E340&SUBSYS_01148086', 'PCI\VEN_8086&DEV_E340&SUBSYS_031480860') {
+    if (Resolve-RestoreTargetDevice @((Dev $id))) { $fail += "wrong BE213 restore target: $id" }
+  }
   # An MT7927 on its vendor driver is still found when the proxy binding is gone.
   $mt7927Id = 'PCI\VEN_14C3&DEV_7927&SUBSYS_E0FE105B&REV_00\6&1'
   $picked = Resolve-RestoreTargetDevice @((Dev $mt7927Id 'mtkwecx' 'oem58.inf' 'MediaTek, Inc.')) @()
@@ -385,6 +404,12 @@ if ($SelfTest) {
   # 2. Intel driver-store selection (newest version, Killer supported, Bluetooth and nekodrop ignored).
   $intelPkg = Select-VendorInfPackage @() $store '8086' 'C:\Windows' { param($p) $false } { param($p) '' }
   if ($intelPkg -ne 'C:\Windows\INF\oem11.inf') { $fail += "Intel store fallback picked '$intelPkg', want oem11.inf" }
+  $boardInf = Select-VendorInfPackage @('oem11.inf') $store '8086' 'C:\Windows' { param($p) $true } {
+    param($p)
+    if ($p -like '*\oem10.inf') { 'Intel = Net, PCI\VEN_8086&DEV_E340&SUBSYS_03148086 ; BE' }
+    else { 'Intel = Net, PCI\VEN_8086&DEV_E340&SUBSYS_01148086' }
+  } -HardwareId $Be213HardwareId
+  if ($boardInf -ne 'C:\Windows\INF\oem10.inf') { $fail += 'BE213 restore selected a package for another E340 module' }
   $killerOnly = @(
     (Drv 'oem12.inf' 'netwtw12.inf' 'Killer' 'Net' '05/01/2024 23.50.0.6'),
     (Drv 'oem21.inf' 'rtwlane602.inf' 'Realtek Semiconductor Corp.' 'Net' '09/01/2024 6001.16.150.100')
@@ -567,7 +592,7 @@ $cardCandidates = foreach ($p in $presentCards) {
   $busInfo = Get-BusVendorDevice $p.InstanceId
   $svcName = "$($p.Service)".Trim()
   $needProps = ($ProxyServices -contains $svcName) -or ($KnownCatalogIds -contains $busInfo.Key) -or
-               ($KnownUsbCatalogIds -contains $busInfo.Key) -or
+               ($busInfo.HardwareId -eq $Be213HardwareId) -or ($KnownUsbCatalogIds -contains $busInfo.Key) -or
                ("$($p.Class)" -in 'WinAwdlRadio', 'USBDevice', 'Net', 'Unknown', '')
   if (-not $needProps) { continue }
   $propSvc = (Get-PnpDeviceProperty -InstanceId $p.InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction SilentlyContinue).Data
@@ -700,7 +725,7 @@ $after = if ($dev) {
 }
 if (-not $after -and $dev) {
   $after = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
-    $busInfo -and (Get-BusVendorDevice $_.InstanceId) -and (Get-BusVendorDevice $_.InstanceId).Key -eq $busInfo.Key
+    $busInfo -and (Get-BusVendorDevice $_.InstanceId) -and (Get-BusVendorDevice $_.InstanceId).HardwareId -eq $busInfo.HardwareId
   } | Select-Object -First 1
 }
 if ($after) {

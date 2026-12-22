@@ -402,6 +402,8 @@ pub fn blobs_for_vid_pid(vid: &str, pid: &str) -> Option<&'static [FirmwareBlob]
         ("8086", "7E40") => Some(INTEL_MA_7E40_SET),
         // Intel Panther Lake CNVi (Sc GF AX211 / WH BE211)
         ("8086", "E440") => Some(INTEL_SC_E440_SET),
+        // BE213: the installer and service restrict E340 to SUBSYS_03148086.
+        ("8086", "E340") => Some(&[IWL_SC_WH]),
         // Realtek RTL8922AE / RTL8922AE-VS
         ("10EC", "8922" | "892B") => Some(RTW8922A_SET),
         // Realtek devourer-based PCIe & USB adapters (embedded firmware)
@@ -751,6 +753,11 @@ mod tests {
         assert_eq!(bz7740.len(), 5);
         assert!(bz7740.iter().any(|b| b.name == "iwlwifi-bz-b0-fm-c0-100.ucode"));
         assert!(bz7740.iter().any(|b| b.name == "iwlwifi-bz-b0-hr-b0-100.ucode"));
+
+        let be213 = plan_for_devices(&["8086:E340".into()]).unwrap();
+        assert_eq!(be213.len(), 1);
+        assert_eq!(be213[0].name, "iwlwifi-sc-a0-wh-b0-c102.ucode");
+        assert_eq!(be213[0].sha256, IWL_SC_WH.sha256);
     }
 
     #[test]
@@ -759,7 +766,7 @@ mod tests {
             "8086:02F0", "8086:06F0", "8086:34F0", "8086:3DF0", "8086:4DF0", "8086:43F0",
             "8086:A0F0", "8086:2723", "8086:2725", "8086:7A70", "8086:7AF0", "8086:51F0",
             "8086:51F1", "8086:54F0", "8086:7F70", "8086:272B", "8086:7740", "8086:A840",
-            "8086:7E40", "8086:E440", "10EC:8922", "10EC:892B", "10EC:B852", "10EC:B85B", "10EC:C852",
+            "8086:7E40", "8086:E440", "8086:E340", "10EC:8922", "10EC:892B", "10EC:B852", "10EC:B85B", "10EC:C852",
             "10EC:C821", "10EC:C822", "2357:0150", "0BDA:C820", "14C3:7902", "14C3:7920", "14C3:7961", "14C3:0608",
             "14C3:7922", "0B48:7922", "14C3:0616", "14C3:7925", "14C3:0717", "14C3:7927", "14C3:6639",
             "14C3:0738",

@@ -312,6 +312,10 @@ bool IwxDevice::identify(std::string &error) {
   /* The card's family, transport parameters and firmware (iwx_attach's
    * iwx_devices / iwl_dev_info_table walk, cards.h). */
   const uint16_t physical_device = _proxy.device();
+  if (physical_device == 0xE340 && _opt.family_device) {
+    error = "Intel E340 requires automatic Sc/WH identification, without --family";
+    return false;
+  }
   const uint16_t device = _opt.family_device ? _opt.family_device : physical_device;
   const uint32_t subsystem_id = device == physical_device ? _proxy.subsystem_id() : 0;
   _card = cards::select(device, _hw_rev, _hw_rf_id, subsystem_id);

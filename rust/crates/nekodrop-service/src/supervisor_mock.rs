@@ -772,6 +772,56 @@ fn rtl_fragmented_dma() {
 }
 
 #[cfg_attr(test, test)]
+fn be213_mismatch_returns_card_without_retry() {
+    const REASON: &str = "unsupported card: 8086:E340 requires BE213 SUBSYS_03148086 with Sc MAC and non-CDB WH B-step radio";
+    let line = format!("[+0.12] bring-up failed: {REASON}");
+    let board = r"PCI\VEN_8086&DEV_E340&SUBSYS_03148086";
+    let setup_board = |id: &str| {
+        let h = Arc::new(MockHardwareBackend::with_profile(
+            crate::card_catalog::match_active(id).unwrap(),
+        ));
+        let cfg = ServiceConfig { mode: NetMode::OnDemand, ..Default::default() };
+        let s = Supervisor::with_backend(cfg, &RadioPluginHost::default(), h.clone());
+        let t = Instant::now();
+        s.boot();
+        s.tick(t);
+        s.dispatch(1, &json!({"do":"wake"}), t);
+        s.tick(t);
+        assert!(h.state().proxy);
+        (s, h, t)
+    };
+    for exited_first in [false, true] {
+        let (s, h, t) = setup_board(board);
+        if exited_first {
+            h.state().radio = false;
+            s.tick(t + sec(1));
+            assert!(s.lock().rt.retry_at.is_some());
+        }
+        h.line(&line);
+        s.tick(t + sec(2));
+        h.ordered(&["proxy", "radio", "vendor", "restore-wlan"]);
+        assert!(!h.state().proxy);
+        assert!(s.lock().rt.hold);
+        assert!(s.lock().rt.retry_at.is_none());
+        assert_eq!(s.snapshot()["detail"], REASON);
+        s.dispatch(1, &json!({"do":"wake","fromBle":true}), t + sec(60));
+        s.tick(t + sec(61));
+        assert_eq!(h.state().ops.iter().filter(|op| *op == "radio").count(), 1);
+    }
+    // Keep ordinary retry policy for transient faults and other Intel boards.
+    for (id, error) in [
+        (board, "bring-up failed: out of DMA memory"),
+        (r"PCI\VEN_8086&DEV_E440&SUBSYS_01148086", line.as_str()),
+    ] {
+        let (s, h, t) = setup_board(id);
+        h.line(error);
+        s.tick(t + sec(1));
+        assert_eq!(s.lock().rt.retry_at, Some(t + sec(6)));
+        assert!(h.state().proxy);
+    }
+}
+
+#[cfg_attr(test, test)]
 fn retry_and_cancel() {
     let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
     boot(&s, &h, t);
@@ -1132,6 +1182,7 @@ pub fn selftest() {
     commands();
     manual_join();
     rtl_fragmented_dma();
+    be213_mismatch_returns_card_without_retry();
     retry_and_cancel();
     control_contract()
 }

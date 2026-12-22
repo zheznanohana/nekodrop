@@ -3,6 +3,7 @@
 $repoRoot = Split-Path $PSScriptRoot -Parent
 
 $DriverSettings = @{
+  Be213Id      = 'PCI\VEN_8086&DEV_E340&SUBSYS_03148086'
   InfName      = 'winawdl_regproxy.inf'
   BuildDir     = "$repoRoot\driver\regproxy\build"
   PackageDir   = "$repoRoot\driver\regproxy\build\package"
@@ -63,7 +64,7 @@ function Get-WifiCard {
         })
       $realtek = $id -match '^PCI\\VEN_10EC&DEV_' -and
         ($DriverSettings.RtlDeviceIds | Where-Object { $id -match "^PCI\\VEN_10EC&DEV_$_(?=&|\\|$)" })
-      $intel -or $realtek
+      $intel -or $realtek -or ($id -match ('^' + [regex]::Escape($DriverSettings.Be213Id) + '(?=&|\\|$)'))
     } |
     Select-Object -First 1
 }
@@ -85,6 +86,9 @@ function Get-WinUsbCard {
 function Get-WifiCardHardwareId {
   $card = Get-WifiCard
   if (-not $card) { return $null }
+  if ($card.InstanceId -match ('^' + [regex]::Escape($DriverSettings.Be213Id) + '(?=&|\\|$)')) {
+    return $DriverSettings.Be213Id
+  }
   # The generic ID the INF matches, e.g. PCI\VEN_8086&DEV_43F0.
   ($card.InstanceId -split '&SUBSYS')[0]
 }

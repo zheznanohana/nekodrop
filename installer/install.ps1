@@ -52,6 +52,9 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
 # The supported IDs are iwxradio/src/cards.h's kDeviceIds, the register
 # proxy's INF, report.ps1's, restore.ps1's and install.ps1's check: keep them in step.
 $SupportedIntelIds = @('43F0', 'A0F0', '02F0', '06F0', '34F0', '3DF0', '4DF0', '2723', '2725', '7A70', '7AF0', '51F0', '51F1', '54F0', '7F70', '7740', 'A840', '7E40', 'E440')
+# Other E340 modules must not match the BE213 proxy INF.
+$Be213HardwareId = 'PCI\VEN_8086&DEV_E340&SUBSYS_03148086'
+$Be213Pattern = '^' + [regex]::Escape($Be213HardwareId) + '(?=&|\\|$)'
 # Known Wi-Fi chips, 'vendor:device' -> kind, name. Used to name the chip and to
 # find a card that has no driver (it is then no network adapter). Never used to
 # call a device wireless by its vendor alone: Intel and Realtek make Ethernet
@@ -157,7 +160,7 @@ $WifiKinds = @{
   'intel-old'     = @('not supported: an older Intel generation that needs a separate radio driver', 'Adding its ID is not enough, so nekodrop has no plan for it. An Intel AX200 or AX210 works if the laptop accepts another card.')
   'intel-be-exp'  = @('supported by nekodrop (experimental, Concurrent Wi-Fi beside AirDrop or on-demand)', 'Joins Wi-Fi beside AirDrop or runs on demand while Windows keeps Wi-Fi. Please post a diagnostic report in an issue whether it works or not.')
   'intel-be211'   = @('not supported: Intel BE211 uses an unported WH radio', 'The BE211 needs different firmware from the BE201 despite sharing PCI ID 8086:A840.')
-  'intel-be'      = @('not supported: this Intel Wi-Fi 7 card is not ported yet', 'Among Intel Wi-Fi 7 cards nekodrop runs only the BE200, the BE201 and the Panther Lake BE211, all experimental; others need a port (docs/BE200.md).')
+  'intel-be'      = @('not supported: this Intel Wi-Fi 7 card is not ported yet', 'Intel Wi-Fi 7 support depends on both the device ID and the radio module (docs/BE200.md).')
   'intel-other'   = @('not supported: an Intel device ID nekodrop does not know', 'Please post this report in an issue: if upstream ships firmware for this card, its ID can be added.')
   'rtl'           = @('not supported: Realtek', 'Among Realtek chips, nekodrop currently has built-in support for RTL8852BE (10EC:B852/B85B), RTL8852CE (10EC:C852), and RTL8922AE (10EC:8922) only.')
   'mtk'           = @('not supported: MediaTek', 'Among MediaTek chips, nekodrop currently has built-in support for MT7902, MT7920, MT7921 (RZ608), MT7922 (RZ616), MT7925 (14C3:7925 / RZ717 14C3:0717), and MT7927 (14C3:7927 / 6639 / RZ738 14C3:0738, experimental) only.')
@@ -209,6 +212,7 @@ function Classify-WifiCard([string]$InstanceId, [string]$FriendlyName = '') {
     # A840 on these subsystems is an AX211 (GF radio), not a BE201 (#383).
     elseif ($id -match '^PCI\\VEN_8086&DEV_A840&SUBSYS_009[048C]8086(?=&|\\|$)') { $kind = 'supported'; $chip = 'Intel AX211 (Wi-Fi 6E, CNVi)' }
     elseif ($id -match '^PCI\\VEN_8086&DEV_E440&SUBSYS_00948086(?=&|\\|$)') { $kind = 'supported'; $chip = 'Intel AX211 (Panther Lake GF)' }
+    elseif ($id -match $Be213Pattern) { $kind = 'intel-be-exp'; $chip = 'Intel BE213 (Wi-Fi 7, 160 MHz)' }
     elseif (Test-UnportedBe211 $id $FriendlyName) { $kind = 'intel-be211'; $chip = 'Intel BE211 (Wi-Fi 7, CNVi)' }
     elseif ($WifiChips.ContainsKey($key)) { $kind = $WifiChips[$key][0]; $chip = $WifiChips[$key][1] }
     elseif ($vendor -eq '8086' -and $SupportedIntelIds -contains $device) { $kind = 'supported'; $chip = 'Intel Wi-Fi 6/6E' }
@@ -221,10 +225,13 @@ function Classify-WifiCard([string]$InstanceId, [string]$FriendlyName = '') {
   }
   $vendorName = if ($WifiVendors.ContainsKey($vendor)) { $WifiVendors[$vendor] } elseif ($vendor) { "vendor $vendor" } else { 'unknown vendor' }
   if (-not $chip) { $chip = if ($device) { "$vendorName $device (not in nekodrop's table)" } else { "$vendorName (not in nekodrop's table)" } }
+  $info = if ($id -match $Be213Pattern) {
+    @('experimental, concurrent and on-demand', 'On-demand temporarily disconnects Windows Wi-Fi. Concurrent uses the TAP adapter.')
+  } else { $WifiKinds[$kind] }
   return [pscustomobject]@{
     Bus = $bus; Vendor = $vendorName; VendorId = $vendor; DeviceId = $device
     HardwareId = $(if ($parts.Count -gt 1) { $parts[1] } else { $id })
-    Chip = $chip; Family = $chip; Kind = $kind; Status = $WifiKinds[$kind][0]; Note = $WifiKinds[$kind][1]
+    Chip = $chip; Family = $chip; Kind = $kind; Status = $info[0]; Note = $info[1]
   }
 }
 # A known Wi-Fi chip by its PCI ID (supported or not).
@@ -239,7 +246,7 @@ function Test-KnownWifiId([string]$InstanceId) {
 # The supported-card check: exact Intel, Realtek, MediaTek and TP-Link USB IDs,
 # with a 4-hex boundary so a 5-digit device ID (e.g. DEV_43F01, DEV_C8520 or
 # PID_01500) can never match.
-$SupportedCardPattern = '^(?:PCI\\(?:VEN_8086&DEV_(' + ($SupportedIntelIds -join '|') + ')|VEN_8086&DEV_272B|VEN_10EC&DEV_(C852|C822|C821|B852|B85B|8922|892B)|VEN_14C3&DEV_(7902|7920|7961|0608|7922|0616|7925|0717|7927|6639|0738)|VEN_0B48&DEV_7922)|USB\\(?:VID_2357&PID_0150|VID_0BDA&PID_C820|VID_0BDA&PID_C811))(?=&|\\|$)'
+$SupportedCardPattern = '^(?:PCI\\(?:VEN_8086&DEV_(' + ($SupportedIntelIds -join '|') + ')|VEN_8086&DEV_272B|VEN_8086&DEV_E340&SUBSYS_03148086|VEN_10EC&DEV_(C852|C822|C821|B852|B85B|8922|892B)|VEN_14C3&DEV_(7902|7920|7961|0608|7922|0616|7925|0717|7927|6639|0738)|VEN_0B48&DEV_7922)|USB\\(?:VID_2357&PID_0150|VID_0BDA&PID_C820|VID_0BDA&PID_C811))(?=&|\\|$)'
 # 8086:7740 is the Arrow Lake CNVi slot. Which radio module sits on it (AX203
 # HR, AX211 GF, BE201/BE211 Wi-Fi 7) the radio only reads at bring-up, so the
 # card failed there with "unsupported card: Bz with RF type ..." (#30). Intel's
@@ -268,7 +275,7 @@ function Test-LanShareOnlyWifiCard($dev) {
   return ($null -ne $dev -and "$($dev.InstanceId)" -match '^PCI\\VEN_8086&DEV_3165(?=&|\\|$)')
 }
 $Be211UnsupportedMessage = 'This PC has an Intel BE211 (PCI\VEN_8086&DEV_A840). It uses a WH radio and different firmware from the BE201; nekodrop does not support it.'
-$NoSupportedCard = 'This PC has no Wi-Fi card nekodrop supports (Intel AX201, AX200, AX203, AX210, AX211, AX411, 9560 on Qu, BE200/BE201 (experimental), Realtek RTL8821CE/RTL8852BE/RTL8852CE/RTL8922AE, or MediaTek MT7902/MT7920/MT7921/MT7922/MT7925/MT7927 (experimental)); nekodrop cannot run here.'
+$NoSupportedCard = 'This PC has no Wi-Fi card nekodrop supports (Intel AX201, AX200, AX203, AX210, AX211, AX411, 9560 on Qu, BE200/BE201/BE211 or BE213 E340:03148086 (experimental), Realtek RTL8821CE/RTL8852BE/RTL8852CE/RTL8922AE, or MediaTek MT7902/MT7920/MT7921/MT7922/MT7925/MT7927 (experimental)); nekodrop cannot run here.'
 $ReportUrl = 'https://github.com/zheznanohana/nekodrop/blob/main/installer/report.ps1'
 $IssuesUrl = 'https://github.com/zheznanohana/nekodrop/issues'
 # Adapter names that say wireless. As report.ps1: not bare "Killer" (its
@@ -655,7 +662,7 @@ if ($SelfTest) {
   function Ascii([string]$s) { return ("$s" -cmatch '^[\x09\x0A\x0D\x20-\x7E]*$') }
 
   # Exact supported IDs with a 4-hex boundary.
-  if ($SupportedCardPattern -ne '^(?:PCI\\(?:VEN_8086&DEV_(43F0|A0F0|02F0|06F0|34F0|3DF0|4DF0|2723|2725|7A70|7AF0|51F0|51F1|54F0|7F70|7740|A840|7E40|E440)|VEN_8086&DEV_272B|VEN_10EC&DEV_(C852|C822|C821|B852|B85B|8922|892B)|VEN_14C3&DEV_(7902|7920|7961|0608|7922|0616|7925|0717|7927|6639|0738)|VEN_0B48&DEV_7922)|USB\\(?:VID_2357&PID_0150|VID_0BDA&PID_C820|VID_0BDA&PID_C811))(?=&|\\|$)') {
+  if ($SupportedCardPattern -ne '^(?:PCI\\(?:VEN_8086&DEV_(43F0|A0F0|02F0|06F0|34F0|3DF0|4DF0|2723|2725|7A70|7AF0|51F0|51F1|54F0|7F70|7740|A840|7E40|E440)|VEN_8086&DEV_272B|VEN_8086&DEV_E340&SUBSYS_03148086|VEN_10EC&DEV_(C852|C822|C821|B852|B85B|8922|892B)|VEN_14C3&DEV_(7902|7920|7961|0608|7922|0616|7925|0717|7927|6639|0738)|VEN_0B48&DEV_7922)|USB\\(?:VID_2357&PID_0150|VID_0BDA&PID_C820|VID_0BDA&PID_C811))(?=&|\\|$)') {
     $fail += "supported-card pattern changed: $SupportedCardPattern"
   }
   foreach ($mtkDev in '7902', '7920', '7961', '0608', '7922', '0616') {
@@ -852,6 +859,15 @@ if ($SelfTest) {
   $e440Wh = Dev 'PCI\VEN_8086&DEV_E440&SUBSYS_01148086&REV_01\3&1' 'Intel(R) Wi-Fi 7 BE211'
   if (-not (Test-SupportedWifiCard $e440Gf) -or (Classify-WifiCard $e440Gf.InstanceId $e440Gf.FriendlyName).Kind -ne 'supported') { $fail += 'E440 AX211 not accepted' }
   if (-not (Test-SupportedWifiCard $e440Wh) -or (Classify-WifiCard $e440Wh.InstanceId $e440Wh.FriendlyName).Kind -ne 'intel-be-exp') { $fail += 'E440 BE211 not accepted as experimental' }
+  foreach ($id in 'PCI\VEN_8086&DEV_E340&SUBSYS_03148086', 'pci\ven_8086&dev_e340&subsys_03148086\3&1', 'PCI\VEN_8086&DEV_E340&SUBSYS_03148086&REV_00\3&1') {
+    $card = Dev $id 'Intel(R) Wi-Fi 7 BE213 160MHz'
+    $c = Classify-WifiCard $id $card.FriendlyName
+    if (-not (Test-SupportedWifiCard $card) -or $c.Kind -ne 'intel-be-exp' -or $c.Status -notmatch 'concurrent and on-demand') { $fail += "BE213 mode classification failed: $id" }
+  }
+  foreach ($id in 'PCI\VEN_8086&DEV_E340', 'PCI\VEN_8086&DEV_E340&SUBSYS_01148086', 'PCI\VEN_8086&DEV_E340&SUBSYS_031480860', 'PCI\VEN_8086&DEV_E3401&SUBSYS_03148086') {
+    $card = Dev $id 'Intel(R) Wi-Fi 7 BE213 160MHz'
+    if ((Test-SupportedWifiCard $card) -or (Classify-WifiCard $id $card.FriendlyName).Kind -eq 'intel-be-exp') { $fail += "wrong BE213 match: $id" }
+  }
   $badA840 = Dev 'PCI\VEN_8086&DEV_A8401&SUBSYS_00E48086' 'Intel(R) Wi-Fi 7 BE211 320MHz'
   if ((Test-SupportedWifiCard $badA840) -or (Test-UnportedBe211 $badA840.InstanceId $badA840.FriendlyName) -or (Test-KnownWifiId $badA840.InstanceId)) { $fail += '5-digit DEV_A8401 matched as A840' }
   # The Arrow Lake CNVi slot by the radio Intel's driver names (#30).
@@ -956,7 +972,7 @@ if ($SelfTest) {
     $other = Get-ScriptAst $report
     if (-not $other) { $fail += 'report.ps1 does not parse' }
     else {
-      foreach ($v in 'SupportedIntelIds', 'WifiChips', 'WifiKinds', 'WifiVendors') {
+      foreach ($v in 'SupportedIntelIds', 'Be213HardwareId', 'WifiChips', 'WifiKinds', 'WifiVendors') {
         $mine = Get-LiteralValue $self $v; $theirs = Get-LiteralValue $other $v
         if ($null -eq $theirs -or (ConvertTo-Comparable $mine) -ne (ConvertTo-Comparable $theirs)) { $fail += "`$$v differs from report.ps1's" }
       }
@@ -967,6 +983,7 @@ if ($SelfTest) {
     $other = Get-ScriptAst $restore
     $theirs = if ($other) { Get-LiteralValue $other 'SupportedIntelIds' } else { $null }
     if ($null -eq $theirs -or (ConvertTo-Comparable $SupportedIntelIds) -ne (ConvertTo-Comparable $theirs)) { $fail += "restore.ps1's `$SupportedIntelIds differ" }
+    if (-not $other -or (Get-LiteralValue $other 'Be213HardwareId') -ne $Be213HardwareId) { $fail += "restore.ps1's BE213 ID differs" }
   } else { Write-Host 'install.ps1 self-test: restore.ps1 not beside it, ID comparison skipped' }
 
   $mods = Resolve-NekoModules '*'

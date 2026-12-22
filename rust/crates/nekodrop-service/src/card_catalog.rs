@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! Complete 40-profile PCIe/USB Wi-Fi hardware catalog matching `app/service/CardCatalog.cs`
-//! (v2.9.8), plus strict PnP hardware/instance ID parsing, subsystem classification,
+//! PCIe/USB Wi-Fi hardware catalog, strict PnP hardware/instance ID parsing, subsystem classification,
 //! manual model overrides, vendor driver matching, and dynamic NPP-Radio v1 plugin profiles.
 
 use crate::config::NetMode;
@@ -28,6 +27,7 @@ const MTK_RADIO_PROVIDERS: &[&str] = &["MediaTek", "AMD"];
 const AX201_SOF_HR_ID: &str = r"PCI\VEN_8086&DEV_7AF0&SUBSYS_00748086";
 const AX201_SOF_HR_7A70_ID: &str = r"PCI\VEN_8086&DEV_7A70&SUBSYS_00748086";
 const E440_GF_SUBSYS_ID: &str = r"PCI\VEN_8086&DEV_E440&SUBSYS_00948086";
+const BE213_SUBSYS_ID: &str = r"PCI\VEN_8086&DEV_E340&SUBSYS_03148086";
 /// 8086:A840 on these subsystems is an AX211 (GF radio), not a BE201 (Intel's netwtw6e.inf, #383).
 const AX211_BZ_SUBSYS_IDS: [&str; 4] = [
     r"PCI\VEN_8086&DEV_A840&SUBSYS_00908086",
@@ -125,6 +125,8 @@ impl AdapterCapabilities {
         min_bar_bytes: 0x2000,
         station_on_24ghz: true,
     };
+    /// Same Sc/WH-B firmware and station path, restricted to the 0314 board.
+    pub const BE213: Self = Self::BE211;
     pub const RTL8852: Self = Self {
         supports_concurrent_wifi: false,
         supports_fast_send: false,
@@ -230,8 +232,19 @@ pub struct AdapterProfile {
 }
 
 impl AdapterProfile {
-    /// The hardware ID Windows binds a driver to: `PCI\VEN_xxxx&DEV_yyyy` or `USB\VID_xxxx&PID_yyyy`.
+    /// The BE213 probe rejects a different MAC, RF or stepping before loading
+    /// firmware. Retrying the same hardware cannot fix this particular error.
+    pub(crate) fn rejects_board(&self, detail: &str) -> bool {
+        self.chip == ChipKind::Iwx
+            && is_e340(self.bus, &self.vendor_id, &self.device_id)
+            && detail.starts_with("unsupported card: 8086:E340 ")
+    }
+
+    /// Windows binds all devices matching this ID. Keep board-specific IDs as narrow as the INF.
     pub fn hardware_id(&self) -> String {
+        if is_e340(self.bus, &self.vendor_id, &self.device_id) {
+            return BE213_SUBSYS_ID.to_string();
+        }
         hardware_id_of(self.bus, &self.vendor_id, &self.device_id)
     }
 
@@ -351,6 +364,15 @@ fn matches_prefix_id(instance_id: &str, prefix: &str) -> bool {
     bytes.len() == pbytes.len() || matches!(bytes[pbytes.len()], b'&' | b'\\')
 }
 
+fn is_e340(bus: RadioBus, vendor: &str, device: &str) -> bool {
+    bus == RadioBus::Pci && vendor == "8086" && device.eq_ignore_ascii_case("E340")
+}
+
+// Check before any VID/PID-only lookup, including an external plugin fallback.
+fn board_allowed(instance_id: &str, bus: RadioBus, vendor: &str, device: &str) -> bool {
+    !is_e340(bus, vendor, device) || matches_prefix_id(instance_id, BE213_SUBSYS_ID)
+}
+
 fn to_string_vec(patterns: &[&str]) -> Vec<String> {
     patterns.iter().map(|s| (*s).to_string()).collect()
 }
@@ -448,6 +470,10 @@ pub fn is_be211(profile: &AdapterProfile) -> bool {
     profile.vendor_id == "8086" && profile.device_id == "E440" && *profile != ax211_sc_profile()
 }
 
+pub fn is_sc_wh(profile: &AdapterProfile) -> bool {
+    is_be211(profile) || is_e340(profile.bus, &profile.vendor_id, &profile.device_id)
+}
+
 /// Whether `profile` is the BE200: the discrete `8086:272B`, or the BE200 model
 /// chosen by hand in settings for another Intel device ID.
 pub fn is_be200(profile: &AdapterProfile) -> bool {
@@ -466,7 +492,7 @@ pub fn is_ax201_sof_hr_7a70(profile: &AdapterProfile) -> bool {
     *profile == ax201_sof_hr_7a70_profile()
 }
 
-/// All 40 built-in active hardware profiles matching `CardCatalog.AllProfiles` in C# (v2.9.8).
+/// All built-in active hardware profiles, including subsystem-restricted boards.
 pub fn builtin_profiles() -> Vec<AdapterProfile> {
     vec![
         // Intel Qu/QuZ CNVi: AX201, 9560 class (7)
@@ -487,7 +513,7 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
         intel("51F1", "AX210 / AX211 / AX411"),
         intel("54F0", "AX210 / AX211 / AX411"),
         intel("7F70", "AX210 / AX211 / AX411"),
-        // Intel AX203 (Bz) / BE211 Panther Lake WH / BE201 / AX211 Ma / BE200 (5)
+        // Intel AX203 (Bz) / BE211 / BE213 / BE201 / AX211 Ma / BE200 (6)
         intel("7740", "AX203 (Bz)"),
         pcie(
             "8086",
@@ -496,6 +522,16 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             "BE211 (Panther Lake WH, experimental)",
             ChipKind::Iwx,
             AdapterCapabilities::BE211,
+            INTEL_PROVIDERS,
+            None,
+        ),
+        pcie(
+            "8086",
+            "E340",
+            "Intel",
+            "BE213 (Sc WH, experimental)",
+            ChipKind::Iwx,
+            AdapterCapabilities::BE213,
             INTEL_PROVIDERS,
             None,
         ),
@@ -849,7 +885,9 @@ pub fn classify_instance_id_with_plugins(
     plugin_profiles: &[AdapterProfile],
 ) -> Option<AdapterProfile> {
     if let Some((bus, vendor, device)) = parse_pnp_id(instance_id) {
-        if is_rtl8821_non_wlan_function(instance_id) {
+        if !board_allowed(instance_id, bus, &vendor, &device)
+            || is_rtl8821_non_wlan_function(instance_id)
+        {
             return None;
         }
         if matches_prefix_id(instance_id, AX201_SOF_HR_ID) {
@@ -912,6 +950,9 @@ pub fn match_profile<'a>(
     instance_id: &str,
 ) -> Option<&'a AdapterProfile> {
     let (bus, vid, pid) = parse_pnp_id(instance_id)?;
+    if !board_allowed(instance_id, bus, &vid, &pid) {
+        return None;
+    }
     profiles.iter().find(|p| {
         p.active
             && p.bus == bus
@@ -1089,6 +1130,10 @@ pub fn manual_models() -> Vec<ManualModel> {
 /// unknown or the card's bus, vendor, or device ID is incompatible with the model.
 pub fn manual_profile(instance_or_hw_id: &str, model_key: &str) -> Option<AdapterProfile> {
     let (bus, v, d) = parse_pnp_id(instance_or_hw_id)?;
+    // No manual Intel model can safely override either the E340 board gate or its WH settings.
+    if is_e340(bus, &v, &d) {
+        return None;
+    }
     let m = manual_models().into_iter().find(|x| x.key == model_key)?;
     if m.bus != bus || m.vendor_id != v {
         return None;
@@ -1192,9 +1237,9 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_42_active_unique_valid_profiles() {
+    fn catalog_has_43_active_unique_valid_profiles() {
         let profiles = builtin_profiles();
-        assert_eq!(profiles.len(), 42);
+        assert_eq!(profiles.len(), 43);
         assert!(profiles.iter().all(|p| p.active));
 
         let mut seen = HashSet::new();
@@ -1275,6 +1320,57 @@ mod tests {
         assert_eq!(parse_pnp_id(r"USB\VID_23G7&PID_0150"), None);
         assert_eq!(parse_pnp_id(r"USB\VID_2357&REV_0150"), None);
         assert_eq!(try_parse_usb_id(r"PCI\VEN_8086&DEV_43F0"), None);
+    }
+
+    #[test]
+    fn be213_requires_the_exact_board_including_for_plugins_and_manual_selection() {
+        let profiles = builtin_profiles();
+        let id = r"pci\ven_8086&dev_e340&subsys_03148086&rev_00\3&1";
+        let board = match_active(id).unwrap();
+        assert_eq!(board.hardware_id(), BE213_SUBSYS_ID);
+        assert_eq!(match_active(BE213_SUBSYS_ID).as_ref(), Some(&board));
+        assert_eq!(match_profile(&profiles, id), Some(&board));
+        assert!(is_sc_wh(&board));
+        assert_eq!(board.capabilities, AdapterCapabilities::BE213);
+        assert_eq!(effective_mode(NetMode::Concurrent, &board.capabilities), NetMode::Concurrent);
+        assert!(manual_profile(id, "be200").is_none());
+        for other in [
+            r"PCI\VEN_8086&DEV_E340",
+            r"PCI\VEN_8086&DEV_E340\3&1",
+            r"PCI\VEN_8086&DEV_E340&SUBSYS_03108086&REV_00\3&1",
+            r"PCI\VEN_8086&DEV_E340&SUBSYS_031480860",
+            r"PCI\VEN_8086&DEV_E340&SUBSYS_03141028",
+            r"PCI\VEN_8086&DEV_E3401&SUBSYS_03148086",
+        ] {
+            assert!(match_active(other).is_none(), "{other}");
+            assert!(match_profile(&profiles, other).is_none(), "{other}");
+            assert!(classify_instance_id_with_plugins(other, &profiles).is_none(), "{other}");
+            assert!(manual_profile(other, "be200").is_none(), "{other}");
+        }
+    }
+
+    #[test]
+    fn be213_manifest_and_proxy_inf_are_board_specific() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let source = std::fs::read_to_string(root.join("iwxradio/radio.json")).unwrap();
+        let manifest = RadioPluginManifest::parse(&source).unwrap();
+        let matches = |subsys| manifest.hardware.iter().any(|hw| {
+            hw.matches(RadioBus::Pci, "8086", "E340", subsys, None)
+        });
+        assert!(matches(Some("03148086")));
+        assert!(!matches(Some("03108086")));
+        assert!(!matches(None));
+
+        // verify-manifests checks VID/PID pairs, but a bare E340 in the INF would
+        // also match unported boards. Compare the actual binding ID as well.
+        let inf = std::fs::read_to_string(root.join("driver/regproxy").join(PROXY_INF)).unwrap();
+        let ids: Vec<_> = inf.lines()
+            .filter_map(|line| line.split(';').next())
+            .flat_map(|line| line.split(','))
+            .map(|part| part.trim().to_ascii_uppercase())
+            .filter(|part| part.starts_with(r"PCI\VEN_8086&DEV_E340"))
+            .collect();
+        assert_eq!(ids, [BE213_SUBSYS_ID]);
     }
 
     #[test]

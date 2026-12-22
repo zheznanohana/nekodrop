@@ -107,6 +107,11 @@ impl SupervisorInner {
         }
         Some(std::borrow::Cow::Borrowed(line))
     }
+    fn board_mismatch(&self, event: &RadioControlEvent) -> bool {
+        matches!(event, RadioControlEvent::Fault { kind, detail }
+            if kind == "bringup_failed"
+                && self.rt.card.as_ref().is_some_and(|c| c.profile.rejects_board(detail)))
+    }
     fn fault(&mut self, detail: String, now: Instant) {
         self.state = RadioState::Error;
         self.detail = detail;
@@ -542,6 +547,9 @@ impl Supervisor {
                 }
                 Fault { kind, detail } => {
                     let mut msg = detail.clone();
+                    if s.board_mismatch(ev) {
+                        s.rt.hold = true;
+                    }
                     if kind == "off_bus" {
                         s.config.card_off_bus = true;
                         save = true;
@@ -610,8 +618,12 @@ impl Supervisor {
                 if output.generation != s.rt.generation {
                     continue;
                 }
+                // The process exit may reach the watchdog before its last log
+                // line. Let a confirmed board mismatch cancel that pending retry.
                 if !s.rt.wanted
-                    || s.rt.retry_at.is_some()
+                    || (s.rt.retry_at.is_some()
+                        && !(output.radio
+                            && parse_radio_line(&output.line).iter().any(|ev| s.board_mismatch(ev))))
                     || matches!(s.rt.pending, Some(Work::Launch(_) | Work::Return))
                 {
                     if output.radio

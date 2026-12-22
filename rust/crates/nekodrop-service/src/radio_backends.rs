@@ -2,7 +2,7 @@
 //! Radio vendor backends, per-chip runtime traits, experimental option support,
 //! and daemon launch-argument planning matching `app/service/Radio/{RadioBackends,IntelBackend,MediaTekBackend,RealtekBackend}.cs`.
 
-use crate::card_catalog::{is_ax201_sof_hr, is_be200, is_be211, AdapterProfile, ChipKind};
+use crate::card_catalog::{is_ax201_sof_hr, is_be200, is_sc_wh, AdapterProfile, ChipKind};
 use serde::{Deserialize, Serialize};
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};
 use std::path::Path;
@@ -422,9 +422,9 @@ pub fn supported_options(profile: &AdapterProfile) -> RadioOptions {
                     | RadioOptions::DATA_PLANE_ACCEL
                     | RadioOptions::STATION_WIFI6;
             }
-            // The BE211 and BE200 send A-MPDUs on a VHT80 MLD listener; HE80 is the
+            // Sc/WH and BE200 send A-MPDUs on a VHT80 MLD listener; HE80 is the
             // 22000/AX210 listener's mode and was not measured there.
-            if caps.supports_aggregate && !is_be211(profile) && !is_be200(profile) {
+            if caps.supports_aggregate && !is_sc_wh(profile) && !is_be200(profile) {
                 opts |= RadioOptions::HIGH_THROUGHPUT;
             }
             opts
@@ -526,11 +526,11 @@ pub fn build_radio_launch_with_width(start: &RadioStart, width: i32) -> RadioLau
                 args.push("--country".to_string());
                 args.push(adapted.country.clone());
             }
-            if let Some(sta) = &adapted.sta_conf {
+            let caps = &adapted.profile.capabilities;
+            if let Some(sta) = adapted.sta_conf.as_ref().filter(|_| caps.supports_concurrent_wifi) {
                 args.push("--sta-config".to_string());
                 args.push(sta.clone());
             }
-            let caps = &adapted.profile.capabilities;
             if caps.supports_fast_send {
                 args.push("--tx-window".to_string());
                 args.push("64".to_string());
@@ -551,7 +551,7 @@ pub fn build_radio_launch_with_width(start: &RadioStart, width: i32) -> RadioLau
             if adapted.high_throughput && supported.contains(RadioOptions::HIGH_THROUGHPUT) {
                 args.push("--he80".to_string());
             }
-            if adapted.profile.device_id.eq_ignore_ascii_case("272B") || is_be211(&adapted.profile)
+            if adapted.profile.device_id.eq_ignore_ascii_case("272B") || is_sc_wh(&adapted.profile)
             {
                 args.push("--bz-block-ack".to_string());
             }
@@ -1182,6 +1182,13 @@ mod tests {
             &plan(be211, 149, "", None, true, false, false, false, true, false),
             "nekodrop-radio.exe",
             &["149", "--width", "80", "--tx-window", "64", "--aggregate", "--bz-block-ack"],
+        );
+        let be213 = match_active(r"PCI\VEN_8086&DEV_E340&SUBSYS_03148086&REV_00\3&1").unwrap();
+        assert!(!supported_options(&be213).contains(RadioOptions::HIGH_THROUGHPUT));
+        assert_launch(
+            &plan(be213, 149, "", Some("sta.conf"), true, false, false, false, true, false),
+            "nekodrop-radio.exe",
+            &["149", "--width", "80", "--sta-config", "sta.conf", "--tx-window", "64", "--aggregate", "--bz-block-ack"],
         );
         let sc_gf = match_active(r"PCI\VEN_8086&DEV_E440&SUBSYS_00948086&REV_00\3&1").unwrap();
         assert_eq!(supported_options(&sc_gf), supported_options(&bz7740));

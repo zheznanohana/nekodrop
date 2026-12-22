@@ -174,6 +174,7 @@
 | **Intel** | `iwxradio` | BE200（Wi-Fi 7，MLD，`8086:272B`） | 同时连 Wi-Fi（实验性）/ 按需 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>跨信道并发接收峰值 25.8 MB/s，Wi-Fi 不掉线；A-MPDU 发送约 32 MB/s</sub> |
 | **Intel** | `iwxradio` | AX211（Panther Lake，Sc CNVi，`8086:E440` 子系统 `0094`，GF 射频） | 同时连 Wi-Fi / 按需 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>单机已测双向，暂无测速记录</sub> |
 | **Intel** | `iwxradio` | BE211（Wi-Fi 7，Panther Lake，Sc CNVi，`8086:E440`，WH 射频） | 同时连 Wi-Fi（实验性）/ 按需 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>发送峰值 24.6 MB/s，持续 18 MB/s 以上；接收 23.8 MB/s</sub> |
+| **Intel** | `iwxradio` | BE213 160 MHz（Sc/WH-B，`8086:E340`，仅 `SUBSYS_03148086`） | 同时连 Wi-Fi / 按需（实验性） | 单机并发模式已测双向小文件。[测试范围](../BE200.md#be213) |
 | **MediaTek / AMD** | `mtradio` | MT7925 / AMD RZ717 | 5 GHz 同时连 Wi-Fi / 按需 | <img src="../badges/tier-diamond.png" alt="Diamond" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7902 | 5 GHz 同时连 Wi-Fi / 按需 | <img src="../badges/tier-platinum.png" alt="Platinum" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7927 / AMD RZ738（`14C3:7927` / `6639` / `0738`，Wi-Fi 7） | 按需 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>实验性，单卡实测</sub> |
