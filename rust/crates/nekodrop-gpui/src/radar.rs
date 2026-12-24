@@ -583,11 +583,12 @@ impl Ui {
             win.request_animation_frame();
         }
         if mode == 0 {
-            if spinning {
-                win.request_animation_frame();
-            } else if breathing && self.scene.arm() {
+            if breathing && self.scene.arm() {
+                // Waiting for an answer can take a minute: the turning arc
+                // gets 30 frames a second, not every refresh of the display.
+                let tick = motion::Scene::TICK / if spinning { 2 } else { 1 };
                 cx.spawn(async move |weak, cx| {
-                    cx.background_executor().timer(motion::Scene::TICK).await;
+                    cx.background_executor().timer(tick).await;
                     let _ = weak.update(cx, |s, cx| {
                         s.scene.ticked();
                         cx.notify();

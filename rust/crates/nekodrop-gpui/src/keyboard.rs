@@ -26,9 +26,11 @@ pub fn stop(mut d: Stateful<Div>) -> Stateful<Div> {
 
 /// Window roots call this once.
 pub fn root(d: Div) -> Div {
-    d.capture_any_mouse_down(|_, w, _| {
+    // The mode is shared, so every window has to redraw when it changes.
+    // Otherwise the next one's first Tab would find no control to go to.
+    d.capture_any_mouse_down(|_, _, cx| {
         if ACTIVE.replace(false) {
-            w.refresh()
+            cx.refresh_windows()
         }
     })
     .on_key_down(|e: &KeyDownEvent, w: &mut Window, cx: &mut App| {
@@ -44,7 +46,7 @@ pub fn root(d: Div) -> Div {
         } else {
             // The controls join the tab order in the frame this refresh draws,
             // which is on screen by the second callback.
-            w.refresh();
+            cx.refresh_windows();
             w.on_next_frame(move |w, _| w.on_next_frame(move |w, _| step(w)));
         }
     })
