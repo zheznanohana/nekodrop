@@ -87,8 +87,12 @@ impl Ui {
         cx: &mut Context<Self>,
     ) -> Div {
         let wanted = self.flyout_wanted();
-        let native = material::blurred() && !self.still && !keyboard::active();
+        // A menu opened from the keyboard stays where it is when the mouse takes
+        // over: replacing it on the press would lose that click.
+        let inline = wanted.is_some() && self.inline_flyout == wanted;
+        let native = material::blurred() && !self.still && !keyboard::active() && !inline;
         let kind = wanted.filter(|_| native);
+        self.inline_flyout = wanted.filter(|_| !native);
         if self.flyout.as_ref().map(|h| h.kind) != kind {
             let old = self.flyout.take().and_then(|h| h.window);
             if let Some(kind) = kind {

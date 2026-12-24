@@ -523,12 +523,17 @@ impl Ui {
             let start = match change {
                 Some(Change { start, to: Some(_) }) => start,
                 other => {
+                    let gone = (1. - other.map_or(1., Change::alpha)) * Change::OUT;
+                    let now = Instant::now();
+                    let start = now.checked_sub(std::time::Duration::from_secs_f32(gone)).unwrap_or(now);
                     cx.spawn(async move |weak, cx| {
                         cx.background_executor()
-                            .timer(std::time::Duration::from_secs_f32(Change::OUT))
+                            .timer(std::time::Duration::from_secs_f32((Change::OUT - gone).max(0.)))
                             .await;
                         let _ = weak.update(cx, |s, cx| {
-                            if let Some(to) = s.nav.change.as_mut().and_then(|c| c.to.take()) {
+                            // Only the change this timer was started for.
+                            let own = s.nav.change.as_mut().filter(|c| c.start == start);
+                            if let Some(to) = own.and_then(|c| c.to.take()) {
                                 s.show_tab(Some(to), cx);
                                 s.nav.change = Some(Change { start: Instant::now(), to: None });
                                 cx.notify();
@@ -536,9 +541,7 @@ impl Ui {
                         });
                     })
                     .detach();
-                    let gone = (1. - other.map_or(1., Change::alpha)) * Change::OUT;
-                    let now = Instant::now();
-                    now.checked_sub(std::time::Duration::from_secs_f32(gone)).unwrap_or(now)
+                    start
                 }
             };
             self.nav.change = Some(Change { start, to });

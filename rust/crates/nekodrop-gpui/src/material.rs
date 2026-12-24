@@ -76,7 +76,6 @@ pub fn supported() -> bool {
         || !chrome::backdrop_allowed(
             chrome::windows_build_number(),
             chrome::transparency_enabled(),
-            chrome::accent_on_title_bars(),
         )
     {
         return false;

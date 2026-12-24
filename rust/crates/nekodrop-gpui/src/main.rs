@@ -231,6 +231,8 @@ struct Ui {
     plugin_peer:Option<(String,String,f32,f32)>,
     recv_popup: Option<Instant>,
     flyout: Option<flyout::Host>,
+    /// The status menu drawn in the panel itself; it stays there until closed.
+    inline_flyout: Option<flyout::Kind>,
     contacts: bool,
     accent: String,
     hub: usize,
@@ -300,6 +302,7 @@ impl Ui {
             plugin_peer:None,
             recv_popup: None,
             flyout: None,
+            inline_flyout: None,
             contacts: false,
             accent: if demo { "teal".into() } else { String::new() },
             hub: if has("--snapshot") { 2 } else { 0 },
@@ -475,6 +478,7 @@ impl Ui {
         if page!=Send{child.links_ui=Default::default();}
         child.recv_popup = None;
         child.flyout = None;
+        child.inline_flyout = None;
         child.quick_popup = None;
         child.language_open = None;
         child.tab = 0;

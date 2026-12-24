@@ -148,6 +148,7 @@ impl Ui {
                 s.flush_fields(cx);
                 s.prefs.general.look = i == 1;
                 s.prefs.general.recording = false;
+                s.prefs.general.targets.open = false;
                 s.language_open = None;
                 s.scroll = ScrollHandle::new();
                 s.glide = Default::default();

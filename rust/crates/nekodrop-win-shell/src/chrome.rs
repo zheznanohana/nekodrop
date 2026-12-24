@@ -76,8 +76,8 @@ pub fn mica_allowed(build: u32, transparency: bool, accent_on_title_bars: bool) 
 
 /// Blur behind a window works like it does for the system's own flyouts from Windows 11 on.
 /// On Windows 10 it makes every window drag lag, so those builds keep solid surfaces.
-pub fn backdrop_allowed(build: u32, transparency: bool, accent_on_title_bars: bool) -> bool {
-    build >= 22000 && transparency && !accent_on_title_bars
+pub fn backdrop_allowed(build: u32, transparency: bool) -> bool {
+    build >= 22000 && transparency
 }
 
 /// Tints the acrylic of a window with `[r, g, b, a]`; the alpha is how much of the blur it covers.

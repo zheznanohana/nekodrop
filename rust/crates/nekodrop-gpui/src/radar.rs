@@ -576,7 +576,14 @@ impl Ui {
                 && if p["ask"]["receiving"] == true { &p["ask"]["progress"] } else { &p["progress"] }
                     .as_f64().unwrap_or(0.) <= 0.
         });
-        let breathing = self.scene.breathing(self.state.devices.len(), animate) || transferring && animate;
+        // Which devices are here, whatever their order: one replacing another counts.
+        let roster = self.state.devices.iter().fold(0u64, |sum, p| {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            p["id"].as_str().hash(&mut h);
+            sum.wrapping_add(h.finish())
+        });
+        let breathing = self.scene.breathing(roster, animate) || transferring && animate;
         let (fade, clock) = self.scene.sample(now, mode, breathing, self.still);
         if fade < 1. {
             d = d.top(px(8. * (1. - fade))).opacity(fade);

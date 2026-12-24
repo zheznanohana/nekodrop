@@ -376,7 +376,7 @@ pub struct Scene {
     last_frame: Option<Instant>,
     phase: f32,
     breaths: u32,
-    roster: usize,
+    roster: u64,
     waiting: bool,
 }
 impl Scene {
@@ -385,7 +385,7 @@ impl Scene {
     /// the GPU awake. A new device or returning to the window starts it again.
     pub const TICK: std::time::Duration = std::time::Duration::from_millis(66);
     const BREATHS: u32 = 6;
-    pub fn breathing(&mut self, roster: usize, ready: bool) -> bool {
+    pub fn breathing(&mut self, roster: u64, ready: bool) -> bool {
         if !ready || self.roster != roster {
             self.breaths = 0;
         }

@@ -58,8 +58,9 @@ def pixels(hwnd, w, h):
     screen = C.c_void_p(user.GetWindowDC(W.HWND(hwnd)))
     dc = C.c_void_p(gdi.CreateCompatibleDC(screen))
     bitmap = C.c_void_p(gdi.CreateCompatibleBitmap(screen, w, h))
-    gdi.SelectObject(dc, bitmap)
+    previous = C.c_void_p(gdi.SelectObject(dc, bitmap))
     user.PrintWindow(W.HWND(hwnd), dc, 2)  # PW_RENDERFULLCONTENT
+    gdi.SelectObject(dc, previous)  # GetDIBits needs the bitmap deselected
     header = (C.c_uint32 * 10)(40, w, C.c_uint32(-h).value, 1 | 32 << 16)
     data = C.create_string_buffer(w * h * 4)
     gdi.GetDIBits(dc, bitmap, 0, h, data, header, 0)
