@@ -217,6 +217,24 @@ struct SupervisorRuntime {
     unicast: Option<u64>,
     unhandled_at: Option<Instant>,
     unhandled_count: u64,
+    /// Stop the radio without letting a scan finish: Windows shuts down or sleeps.
+    fast: bool,
+    /// The Windows driver had its turn on a `safe_hand_back` card since boot or wake.
+    driver_ran: bool,
+    /// The card this and `driver_until` are about.
+    driver_card: String,
+    /// When that turn is over. None: the card is not back yet.
+    driver_until: Option<Instant>,
+    driver_wait: Duration,
+    /// Start the radio after that turn; `look_at` is when to check next.
+    waiting: bool,
+    look_at: Option<Instant>,
+    /// Hand-backs that failed in a row while waiting.
+    returns_failed: u32,
+    /// Resets after an unclean stop that Windows refused in a row.
+    resets_refused: u32,
+    /// Restarts in a row that stopped the radio badly and gave the card back.
+    unclean_relaunches: u32,
 }
 impl SupervisorRuntime {
     fn new(known: KnownNetworks, now: Instant) -> Self {
@@ -281,9 +299,25 @@ impl SupervisorRuntime {
             unicast: None,
             unhandled_at: None,
             unhandled_count: 0,
+            fast: false,
+            driver_ran: false,
+            driver_card: String::new(),
+            driver_until: None,
+            driver_wait: BOOT_SETTLE,
+            waiting: false,
+            look_at: None,
+            returns_failed: 0,
+            resets_refused: 0,
+            unclean_relaunches: 0,
         }
     }
 }
+/// How long the Windows driver runs on a `safe_hand_back` card before Concurrent starts:
+/// after the service starts, and after a wake.
+const BOOT_SETTLE: Duration = Duration::from_secs(30);
+const WAKE_SETTLE: Duration = Duration::from_secs(10);
+/// Until the service hears of the wake: it notices a sleep of 30 s or more by itself.
+const SLEEP_HOLD: Duration = Duration::from_secs(60);
 fn should_resume_after_quit(m: NetMode, wake: bool) -> bool {
     m == NetMode::Concurrent || m == NetMode::OnDemand && wake
 }
@@ -346,6 +380,7 @@ impl SupervisorInner {
     fn card(&mut self, c: &CardInfo) {
         self.active_profile = Some(c.profile.clone());
         self.caps = c.profile.capabilities.clone();
+        self.driver_is_for(c);
         self.card_name = format!("{} {}", c.profile.vendor_name, c.profile.family_name)
     }
     fn mode_selection_noop(&self, m: NetMode) -> bool {
@@ -395,6 +430,13 @@ impl SupervisorInner {
             self.rt.resume = true;
             return;
         }
+        if self.driver_first() {
+            if !self.rt.waiting {
+                self.wait_for_windows_driver()
+            }
+            return;
+        }
+        self.rt.waiting = false;
         if can_skip_start(
             restart,
             self.rt.wanted,
@@ -412,6 +454,10 @@ impl SupervisorInner {
     }
     fn stop(&mut self) {
         self.rt.resume = false;
+        self.rt.waiting = false;
+        self.rt.returns_failed = 0;
+        self.rt.resets_refused = 0;
+        self.rt.unclean_relaunches = 0;
         self.rt.quick = None;
         self.rt.pending_join = None;
         self.rt.pending_scan = None;
@@ -429,6 +475,7 @@ impl SupervisorInner {
         let prev = self.effective_mode();
         self.config.mode = m;
         self.rt.hold = false;
+        self.rt.unclean_relaunches = 0;
         self.concurrent_fallback.clear();
         self.config.unsupported_networks.clear();
         self.rt.user_off = keep_user_wifi_off(m, self.rt.user_off);
@@ -723,13 +770,37 @@ impl Supervisor {
         if let Some(c) = card {
             s.card(&c)
         }
-        if !s.config.paused_after_quit && s.effective_mode() == NetMode::Concurrent {
-            s.start(false)
-        } else {
+        if s.config.paused_after_quit || s.effective_mode() != NetMode::Concurrent {
             s.stop()
+        } else {
+            s.start(false)
         }
         drop(s);
         self.publish()
+    }
+    /// Windows is about to sleep: a `safe_hand_back` card goes back now, and Concurrent
+    /// starts again once the Windows driver runs after the wake.
+    pub fn suspend(&self, now: Instant) {
+        {
+            let mut s = self.lock();
+            if s.rt.shutdown || !s.caps.safe_hand_back {
+                return;
+            }
+            s.rt.driver_ran = false;
+            s.rt.driver_wait = SLEEP_HOLD;
+            if s.rt.vendor_returned && !s.rt.wanted {
+                s.rt.driver_until = s.rt.driver_until.map(|_| now + SLEEP_HOLD);
+                return;
+            }
+            s.note("Windows is going to sleep; giving the card back");
+            let again = s.rt.waiting || s.rt.wanted && s.effective_mode() == NetMode::Concurrent;
+            s.stop();
+            s.rt.driver_until = None;
+            s.rt.waiting = again;
+            s.rt.look_at = None;
+            s.rt.fast = true
+        }
+        self.tick(now)
     }
     fn wait_restore(&self) {
         let task = self
@@ -742,6 +813,17 @@ impl Supervisor {
         }
     }
     pub fn shutdown(&self) {
+        self.finish(false)
+    }
+    /// Windows shuts down or restarts, so a `safe_hand_back` card is only reset.
+    pub fn shutdown_with_windows(&self) {
+        self.finish(true)
+    }
+    /// Whether Windows has to give the card more time at a shutdown and before sleep.
+    pub fn safe_hand_back(&self) -> bool {
+        self.lock().caps.safe_hand_back
+    }
+    fn finish(&self, with_windows: bool) {
         {
             let mut s = self.lock();
             if s.rt.shutdown {
@@ -750,6 +832,8 @@ impl Supervisor {
             s.rt.shutdown = true;
             s.rt.quit_return = false;
             s.rt.resume = false;
+            s.rt.waiting = false;
+            s.rt.fast = with_windows && s.caps.safe_hand_back;
             s.queue(Work::Return)
         }
         self.tick(Instant::now());
@@ -993,6 +1077,12 @@ impl Supervisor {
                 }
                 if !ble {
                     s.rt.quick = None
+                }
+                if retry {
+                    s.rt.look_at = None;
+                    s.rt.returns_failed = 0;
+                    s.rt.resets_refused = 0;
+                    s.rt.unclean_relaunches = 0
                 }
                 s.start(false)
             }

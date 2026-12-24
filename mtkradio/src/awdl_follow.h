@@ -7,6 +7,10 @@
  * sequence says the phone is and sends in both places. awdld (OWL) sends unicast to a peer
  * only in the entries where the peer's sequence names awdld's own channel. It therefore gets
  * the phone's frames with the second channel written as AWDL's.
+ *
+ * Beside a station the second channel is the router's, and the plan follows the phone while
+ * AirDrop is idle too: with a fixed phase of its own it can miss the phone's few entries on
+ * AWDL's channel for good.
  */
 #pragma once
 
@@ -21,6 +25,7 @@
 #include <utility>
 
 #include "awdl_tx_window.h"
+#include "coex_plan.h"
 
 namespace awdl_follow {
 
@@ -100,6 +105,11 @@ struct Phone {
   awdl::PeerTxWindow window;
   TransferDetector transfer;
   uint64_t frames = 0;
+
+  /* The phone's channel at `at`, or 0 when unknown. */
+  uint8_t channel(Clock::time_point at) const {
+    return window.valid(at) ? window.channels[entry(at)] : uint8_t{0};
+  }
 
   /* Its channels in our own 16 entries; `window` must be valid. `our_entry` gives ours a
    * number of microseconds from `at`. The two are compared in the middle of the phone's
@@ -257,6 +267,84 @@ inline uint8_t second_channel(const Phone &p, uint8_t awdl_ch, uint8_t current,
   const uint8_t ch = w.secondary_5g_channel(awdl_ch, away);
   if (ch) return ch;
   return current && usable(current) ? current : uint8_t{0};
+}
+
+/* A plan with one router entry gets a second one half a sequence away. */
+inline void keep_two_router_entries(uint8_t away[16]) {
+  unsigned n = 0, last = 0;
+  for (unsigned k = 0; k < 16; k++) {
+    if (!away[k]) continue;
+    n++;
+    last = k;
+  }
+  if (n == 1) away[(last + 8) % 16] = 1;
+}
+
+/* A visit to the router outlasts its entry until the frames for the AP are out. */
+class RouterStay {
+public:
+  static constexpr uint64_t kMaxUs = 15000;
+
+  /* `planned`: an entry of the router's. `here`: the station may send, so the sleep frame has
+   * not gone out. That frame is pending too: staying for it would wake the AP and start over. */
+  bool longer(bool planned, bool on_channel, bool here, bool pending, uint64_t now_us) {
+    if (planned || !on_channel) {
+      _since_us = 0;
+      return false;
+    }
+    if (!here || !pending) return false;
+    if (!_since_us) _since_us = now_us;
+    return now_us - _since_us < kMaxUs;
+  }
+
+private:
+  uint64_t _since_us = 0;
+};
+
+/* How often the card stays on AWDL's channel for a whole sequence beside a station, to find
+ * iPhones it does not follow: every 5 s for the first 30 s without one, then every 15 s, and
+ * every 30 s while it follows one. Each stay keeps Wi-Fi waiting for 1.2 s. */
+constexpr uint64_t kDwellUs = 1200000;
+inline uint64_t dwell_every_us(bool heard, uint64_t unheard_for_us) {
+  if (heard) return 30000000;
+  return unheard_for_us < 30000000 ? 5000000 : 15000000;
+}
+
+struct StationPlan {
+  std::array<uint8_t, 16> away{}; /* our entries on the router's channel */
+  std::array<uint8_t, 16> data{}; /* those where AWDL data goes out there */
+  bool following = false, data_there = false;
+};
+
+/* The plan beside a station: `plan`, or the followed phone's sequence (`phone`, its channels
+ * in our entries, or null). `moving`: AirDrop moves data. `second_ok`: AWDL data may use the
+ * router's channel, and `second_now` whether it does. */
+inline StationPlan station_plan(const uint8_t plan[16], const std::array<uint8_t, 16> *phone,
+                                uint8_t awdl_ch, uint8_t router_ch, bool moving, bool second_ok,
+                                bool second_now) {
+  StationPlan r;
+  std::memcpy(r.away.data(), plan, 16);
+  if (!phone || awdl_ch <= 14) return r;
+  unsigned on_awdl = 0, on_router = 0;
+  for (uint8_t ch : *phone) {
+    on_awdl += ch == awdl_ch;
+    on_router += ch == router_ch;
+  }
+  /* A phone that never comes to AWDL's channel would keep us off it, where other phones look. */
+  if (!on_awdl || on_awdl + on_router < 2) return r;
+  if (moving) {
+    /* Not on a radar channel. The router keeps two entries. */
+    if (!second_ok || !awdl_plan::fixed_channel(router_ch) || on_awdl > 14 ||
+        (on_router < 2 && !second_now))
+      return r;
+    r.data_there = true;
+    r.data = entries_on(*phone, router_ch);
+  } else if (on_awdl > 8) {
+    return r; /* the router keeps half */
+  }
+  r.following = true;
+  for (unsigned k = 0; k < 16; k++) r.away[k] = (*phone)[k] != awdl_ch;
+  return r;
 }
 
 } // namespace awdl_follow

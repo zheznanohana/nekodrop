@@ -44,7 +44,7 @@ TX / RX：竞速榜同时模式 AirDrop 累计均速各方向最高值，非峰�
 | MediaTek MT7925 / AMD RZ717 | 14C3:7925 14C3:0717 | 同时 / 按需 (5 GHz) | Diamond | 本次竞速来自 MT7925；钻石沿用历史实测，#547 尚未合入。 TX / RX: 40.25 / 14.85 MB/s. [#547](https://github.com/zheznanohana/nekodrop/issues/547) |
 | MediaTek MT7902 | 14C3:7902 | 同时 / 按需 (5 GHz) | Platinum | 并发仅限 5 GHz。 [#34](https://github.com/zheznanohana/nekodrop/issues/34) [#47](https://github.com/zheznanohana/nekodrop/issues/47) |
 | MediaTek MT7920 | 14C3:7920 | 同时 / 按需 (5 GHz) | Platinum | 两台 Acer Nitro 双向实测，另有 5 GHz 并发与驱动归还记录。 [#490](https://github.com/zheznanohana/nekodrop/issues/490) [#505](https://github.com/zheznanohana/nekodrop/issues/505) |
-| MediaTek MT7921 / AMD RZ608 | 14C3:7961 14C3:0608 | 按需 | Silver | 7961 实测发 41 / 收 49 MB/s；并发见 #644，尚未合入。 [#623](https://github.com/zheznanohana/nekodrop/issues/623) [#643](https://github.com/zheznanohana/nekodrop/issues/643) [#644](https://github.com/zheznanohana/nekodrop/issues/644) |
+| MediaTek MT7921 / AMD RZ608 | 14C3:7961 14C3:0608 | 同时 / 按需 🧪 | Silver | 7961 实测发 41 / 收 49 MB/s（#643）；5 GHz 同时模式为实验性，每个方向最高 38 MB/s；0608 与睡眠唤醒未测。 [#623](https://github.com/zheznanohana/nekodrop/issues/623) [#643](https://github.com/zheznanohana/nekodrop/issues/643) [#644](https://github.com/zheznanohana/nekodrop/issues/644) |
 | MediaTek MT7927 / AMD RZ738 | 14C3:7927 14C3:6639 14C3:0738 | 按需 | Silver | 实验性，单机双向。  |
 | Realtek RTL8852CE | 10EC:C852 | 按需 | Gold | 按需双向实测。  |
 | Realtek RTL8922AE | 10EC:8922 | 按需 | Gold | 双向 22–33 MB/s；不含 892B。 [#256](https://github.com/zheznanohana/nekodrop/issues/256) |

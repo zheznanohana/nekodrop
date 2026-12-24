@@ -49,7 +49,8 @@ inline bool chip_uses_late_rx_delivery(uint32_t chip_id) {
   return chip_id == 0x7961u;
 }
 
-/* The radio follows an iPhone between two channels (awdl_follow.h). */
+/* The radio follows an iPhone between two channels (awdl_follow.h), beside a station too, and
+ * keeps that station alive during a transfer. */
 inline bool chip_follows_phone(uint32_t chip_id) {
   return chip_id == 0x7961u;
 }

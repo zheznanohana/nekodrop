@@ -128,12 +128,10 @@ public static class CardCatalog
     static readonly AdapterCapabilities Rtl8821UsbCaps = new(false, false, false, 0, SupportsHotMacRotation: false);
     static readonly string[] MediaTekProviders = ["MediaTek"];
     /* Same Connac2 / mt7921 family as MT7902: 2.4 GHz ACKed TX is unverified on
-     * MT7922, so Concurrent Wi-Fi stays 5 GHz only. MT7921 (7961 / RZ608) runs
-     * On-Demand only until verified safe across Windows reboots (#72): Windows
-     * keeps the vendor driver at boot and when idle, and Dispose() always hands
-     * the card back on shutdown. */
+     * MT7922, so Concurrent Wi-Fi stays 5 GHz only. For MT7921 (7961 / RZ608) the
+     * Rust service lets the Windows driver run first after a restart (#72); this
+     * reference does not mirror that. */
     static readonly AdapterCapabilities MtkRadioCaps = new(true, false, false, 0x100000, StationOn24GHz: false);
-    static readonly AdapterCapabilities MtkRadioOnDemandCaps = new(false, false, false, 0x100000, StationOn24GHz: false);
     static readonly string[] MtkRadioProviders = ["MediaTek", "AMD"];
 
     static AdapterProfile Intel(string device, string family) =>
@@ -237,9 +235,9 @@ public static class CardCatalog
             ProxyInf, ProxyService, ProxyProvider, MtkRadioProviders, Active: true),
         new AdapterProfile("14C3", "7920", "MediaTek", "MT7920", ChipKind.Mt792x, MtkRadioCaps,
             ProxyInf, ProxyService, ProxyProvider, MtkRadioProviders, Active: true),
-        new AdapterProfile("14C3", "7961", "MediaTek", "MT7921", ChipKind.Mt792x, MtkRadioOnDemandCaps,
+        new AdapterProfile("14C3", "7961", "MediaTek", "MT7921", ChipKind.Mt792x, MtkRadioCaps,
             ProxyInf, ProxyService, ProxyProvider, MtkRadioProviders, Active: true),
-        new AdapterProfile("14C3", "0608", "MediaTek", "MT7921 (RZ608)", ChipKind.Mt792x, MtkRadioOnDemandCaps,
+        new AdapterProfile("14C3", "0608", "MediaTek", "MT7921 (RZ608)", ChipKind.Mt792x, MtkRadioCaps,
             ProxyInf, ProxyService, ProxyProvider, MtkRadioProviders, Active: true),
         // TP-Link RTL8832CU (USB, C8852C die): the RTL8852 devourer radio over WinUSB
         // (nekodrop-radio-rtl.exe --usb 2357:0150). On demand only, and no BAR to map.
@@ -481,7 +479,6 @@ public static class CardCatalog
         var chip = m.Chip == ChipKind.Mt7902 && d is "7925" or "0717" ? ChipKind.Mt7925
                  : m.Chip == ChipKind.Mt7902 && d is "7927" or "6639" or "0738" ? ChipKind.Mt7927 : m.Chip;
         var caps = chip == ChipKind.Mt7927 ? Mt7927Caps
-                 : chip == ChipKind.Mt792x && d is "7961" or "0608" ? MtkRadioOnDemandCaps
                  : m.Capabilities;
         var vendorName = m.VendorName != "" ? m.VendorName : v switch { "8086" => "Intel", "14C3" => "MediaTek", _ => "Realtek" };
         var (inf, service) = bus == UsbBus ? (UsbProxyInf, UsbProxyService) : (ProxyInf, ProxyService);
@@ -1024,9 +1021,9 @@ public static class CardCatalog
               "Supervisor radio line normalization");
 
         // Built-in MediaTek MT7922 / MT7921 / MT7920: active, MtkRadio backend, 1 MiB BAR.
-        // MT7922 keeps Concurrent (5 GHz only); MT7921 (7961/0608) is forced to OnDemand (#72).
-        foreach (var (dev, family, concurrent) in new[] { ("0616", "MT7922 (RZ616)", true), ("7922", "MT7922", true),
-                                                          ("7920", "MT7920", true), ("7961", "MT7921", false), ("0608", "MT7921 (RZ608)", false) })
+        // Concurrent joins 5 GHz networks only.
+        foreach (var (dev, family) in new[] { ("0616", "MT7922 (RZ616)"), ("7922", "MT7922"),
+                                              ("7920", "MT7920"), ("7961", "MT7921"), ("0608", "MT7921 (RZ608)") })
         {
             var id = $"PCI\\VEN_14C3&DEV_{dev}&SUBSYS_E0CD1A3B&REV_00\\4&1";
             var mtk = MatchActive(id);
@@ -1037,12 +1034,12 @@ public static class CardCatalog
             Check(mtk.HardwareId == $"PCI\\VEN_14C3&DEV_{dev}", $"14C3:{dev} hardware ID {mtk.HardwareId}");
             Check(mtk.VendorName == "MediaTek" && mtk.FamilyName == family && mtk.Chip == ChipKind.Mt792x,
                   $"14C3:{dev} vendor {mtk.VendorName} family {mtk.FamilyName} backend {mtk.Chip}");
-            Check(mtk.Capabilities.SupportsConcurrentWifi == concurrent && !mtk.Capabilities.SupportsFastSend &&
+            Check(mtk.Capabilities.SupportsConcurrentWifi && !mtk.Capabilities.SupportsFastSend &&
                   !mtk.Capabilities.SupportsAggregate &&
                   !mtk.Capabilities.StationOn24GHz,
                   $"14C3:{dev} capabilities");
             Check(mtk.Capabilities.MinBarBytes == 0x100000, $"14C3:{dev} BAR {mtk.Capabilities.MinBarBytes:x}");
-            Check(EffectiveMode(NetMode.Concurrent, mtk.Capabilities) == (concurrent ? NetMode.Concurrent : NetMode.OnDemand),
+            Check(EffectiveMode(NetMode.Concurrent, mtk.Capabilities) == NetMode.Concurrent,
                   $"14C3:{dev} Concurrent mode mismatch");
             Check(EffectiveMode(NetMode.OnDemand, mtk.Capabilities) == NetMode.OnDemand, $"14C3:{dev} OnDemand changed");
             Check(EffectiveMode(NetMode.Off, mtk.Capabilities) == NetMode.Off, $"14C3:{dev} Off changed");

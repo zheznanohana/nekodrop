@@ -53,11 +53,11 @@ nekodrop drives the card itself and runs two "virtual interfaces" on it: one for
 
 ### Why some cards join only 5 GHz
 
-MediaTek **MT7902**, **MT7925 / RZ717**, **MT7922 / RZ616** (Diamond tier, verified up to 47.8 MB/s send / 41.5 MB/s receive in Concurrent mode), and **MT7920** (5 GHz Concurrent verified in [#505](https://github.com/zheznanohana/nekodrop/pull/505)) can **only join a router's 5 GHz band** in Concurrent mode (see [Supported cards](Supported-Cards-en)). If your Wi-Fi is 2.4 GHz only, Concurrent can't connect; nekodrop falls back to On demand and tells you why ([#162](https://github.com/zheznanohana/nekodrop/issues/162)). Turn on the router's 5 GHz band, or use On demand. Intel cards don't have this limit.
+MediaTek **MT7902**, **MT7925 / RZ717**, **MT7922 / RZ616** (Diamond tier, verified up to 47.8 MB/s send / 41.5 MB/s receive in Concurrent mode), **MT7920** (5 GHz Concurrent verified in [#505](https://github.com/zheznanohana/nekodrop/pull/505)) and **MT7921 / RZ608** (experimental) can **only join a router's 5 GHz band** in Concurrent mode (see [Supported cards](Supported-Cards-en)). If your Wi-Fi is 2.4 GHz only, Concurrent can't connect; nekodrop falls back to On demand and tells you why ([#162](https://github.com/zheznanohana/nekodrop/issues/162)). Turn on the router's 5 GHz band, or use On demand. Intel cards don't have this limit.
 
 ### Cards without Concurrent mode
 
-- **MediaTek MT7921 / RZ608 and MT7927 / RZ738**: On demand only.
+- **MediaTek MT7927 / RZ738**: On demand only.
 - **All Realtek PCIe cards** (RTL8852CE, RTL8852BE, RTL8822CE, RTL8821CE, RTL8922AE, RTL8922AE-VS): On demand only.
 - **Supported Realtek USB adapters** (**RTL8832CU** Gold, **RTL8821CU** / **RTL8811CU** Silver): On demand only via WinUSB, handed back to the vendor driver after each transfer.
 
@@ -91,7 +91,7 @@ While the card is borrowed, **Windows loses Wi-Fi** and the taskbar Wi-Fi icon d
 | Card supports Concurrent, you mostly use Wi-Fi, you AirDrop often | **Wi-Fi and AirDrop together** |
 | You need a hotspot, enterprise / campus 802.1X, or an app that wants a wireless adapter | **Take the card when sharing** |
 | You rarely AirDrop and want the vendor driver's full Wi-Fi speed | **Take the card when sharing** |
-| Card is MT7921, MT7927 or Realtek (PCIe or USB) | On demand only; either choice runs the same |
+| Card is MT7927 or Realtek (PCIe or USB) | On demand only; either choice runs the same |
 | PC is on Ethernet | Concurrent is fine; Ethernet isn't affected. You can also disconnect nekodrop's Wi-Fi in the bottom-left **Wi-Fi** view for faster AirDrop |
 | You don't want to be visible for now | **Pause AirDrop** |
 

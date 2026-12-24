@@ -148,7 +148,15 @@ impl SupervisorInner {
     }
     /// Looks after the card once Windows has woken; true when that queued work.
     fn wake_up(&mut self, at: Instant) -> bool {
-        if self.rt.shutdown || self.rt.stopping {
+        if self.rt.shutdown {
+            return false;
+        }
+        if self.caps.safe_hand_back {
+            // Whoever had the card, the Windows driver runs on it again before a radio does.
+            self.rt.driver_ran = false;
+            self.rt.driver_until = self.rt.driver_until.map(|_| at + WAKE_SETTLE)
+        }
+        if self.rt.stopping {
             return false;
         }
         if !self.rt.wanted {
@@ -162,6 +170,8 @@ impl SupervisorInner {
         if self.state == RadioState::Off || at < self.started_at + seconds(5) {
             return false;
         }
+        // The card went through the sleep with the radio on it.
+        self.driver_lost();
         if self.rt.retained {
             self.stop()
         } else {
@@ -271,7 +281,8 @@ impl SupervisorInner {
             return;
         }
         if age(now, self.started_at) > seconds(120) {
-            self.rt.retries = 0
+            self.rt.retries = 0;
+            self.rt.unclean_relaunches = 0
         }
         if self.scanning
             && self
@@ -698,6 +709,7 @@ impl Supervisor {
             s.rt.wanted && s.state == RadioState::On && s.auto_scan_ready(now)
         };
         let wired = should_scan && self.hw.wired();
+        self.settle(now);
         let woke = self.lock().rt.woke.is_some();
         self.lock().watch(now, radio, awdl, tap, wired);
         if woke && self.lock().rt.pending.is_some() {
@@ -740,7 +752,11 @@ impl Supervisor {
                     s.rt.stopping = false;
                     s.rt.quit_return = false;
                     s.mode_changing = false;
-                    s.detail = e
+                    s.detail = e;
+                    s.driver_lost();
+                    if s.rt.waiting {
+                        s.return_failed(now)
+                    }
                 } else {
                     s.fault(e, now)
                 }

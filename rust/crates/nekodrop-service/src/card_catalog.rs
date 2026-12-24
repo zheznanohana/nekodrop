@@ -86,6 +86,10 @@ pub struct AdapterCapabilities {
     pub supports_aggregate: bool,
     pub min_bar_bytes: u32,
     pub station_on_24ghz: bool,
+    /// The Windows driver has to run on the card before the radio does, and the card goes
+    /// back to it before Windows sleeps. At shutdown the radio only resets the card.
+    #[serde(default)]
+    pub safe_hand_back: bool,
 }
 
 impl AdapterCapabilities {
@@ -95,6 +99,7 @@ impl AdapterCapabilities {
         supports_aggregate: true,
         min_bar_bytes: 0x2000,
         station_on_24ghz: true,
+        safe_hand_back: false,
     };
     /// Intel BE200 (Bz/Gl, Wi-Fi 7, FM radio): concurrent Wi-Fi via late_listener
     /// (matching BE201) + fast-send window (`--tx-window 64`). It takes
@@ -106,6 +111,7 @@ impl AdapterCapabilities {
         supports_aggregate: true,
         min_bar_bytes: 0x2000,
         station_on_24ghz: true,
+        safe_hand_back: false,
     };
     /// Intel BE201 (FM radio, integrated CNVi): late_listener concurrent Wi-Fi, no fast-send/A-MPDU.
     pub const BE201: Self = Self {
@@ -114,6 +120,7 @@ impl AdapterCapabilities {
         supports_aggregate: false,
         min_bar_bytes: 0x2000,
         station_on_24ghz: true,
+        safe_hand_back: false,
     };
     /// Intel BE211 (Sc/WH radio, 8086:E440): the WH image needs the listener after
     /// association (late_listener, like BE200/BE201, which also gives it the
@@ -127,6 +134,7 @@ impl AdapterCapabilities {
         supports_aggregate: true,
         min_bar_bytes: 0x2000,
         station_on_24ghz: true,
+        safe_hand_back: false,
     };
     /// Intel 9000-series (Wireless-AC 9560, 8086:A370): monitor and inject only (on-demand),
     /// 8 KiB BAR0, no Wi-Fi 6 / HE80.
@@ -143,6 +151,7 @@ impl AdapterCapabilities {
         supports_aggregate: false,
         min_bar_bytes: 0x10000,
         station_on_24ghz: true,
+        safe_hand_back: false,
     };
     /// RTL8821CE (PCIe, Jaguar2 C8821C): 64 KiB BAR2, on demand only, no HE80 and 1T1R.
     pub const RTL8821: Self = Self {
@@ -151,6 +160,7 @@ impl AdapterCapabilities {
         supports_aggregate: false,
         min_bar_bytes: 0x10000,
         station_on_24ghz: true,
+        safe_hand_back: false,
     };
     /// RTL8832CU (USB): monitor and inject only, and WinUSB maps no register BAR.
     pub const RTL8852_USB: Self = Self {
@@ -159,6 +169,7 @@ impl AdapterCapabilities {
         supports_aggregate: false,
         min_bar_bytes: 0,
         station_on_24ghz: true,
+        safe_hand_back: false,
     };
     /// RTL8821CU (USB, Jaguar2 C8821C): the same devourer radio over WinUSB, monitor/inject only,
     /// 1T1R, no HE80, and WinUSB maps no register BAR.
@@ -168,6 +179,7 @@ impl AdapterCapabilities {
         supports_aggregate: false,
         min_bar_bytes: 0,
         station_on_24ghz: true,
+        safe_hand_back: false,
     };
     pub const RTW89: Self = Self {
         supports_concurrent_wifi: false,
@@ -175,6 +187,7 @@ impl AdapterCapabilities {
         supports_aggregate: false,
         min_bar_bytes: 0x100000,
         station_on_24ghz: true,
+        safe_hand_back: false,
     };
     pub const MT7902: Self = Self {
         supports_concurrent_wifi: true,
@@ -182,6 +195,7 @@ impl AdapterCapabilities {
         supports_aggregate: false,
         min_bar_bytes: 0x10000,
         station_on_24ghz: false,
+        safe_hand_back: false,
     };
     pub const MT7925: Self = Self {
         supports_concurrent_wifi: true,
@@ -189,6 +203,7 @@ impl AdapterCapabilities {
         supports_aggregate: false,
         min_bar_bytes: 0x200000,
         station_on_24ghz: false,
+        safe_hand_back: false,
     };
     pub const MT7927: Self = Self {
         supports_concurrent_wifi: false,
@@ -196,6 +211,7 @@ impl AdapterCapabilities {
         supports_aggregate: false,
         min_bar_bytes: 0x200000,
         station_on_24ghz: false,
+        safe_hand_back: false,
     };
     pub const MTK_CONCURRENT: Self = Self {
         supports_concurrent_wifi: true,
@@ -203,13 +219,16 @@ impl AdapterCapabilities {
         supports_aggregate: false,
         min_bar_bytes: 0x100000,
         station_on_24ghz: false,
+        safe_hand_back: false,
     };
-    pub const MTK_ONDEMAND: Self = Self {
-        supports_concurrent_wifi: false,
+    /// MT7921 / RZ608: its DMA can outlive a warm restart (#72).
+    pub const MT7921: Self = Self {
+        supports_concurrent_wifi: true,
         supports_fast_send: false,
         supports_aggregate: false,
         min_bar_bytes: 0x100000,
         station_on_24ghz: false,
+        safe_hand_back: true,
     };
 }
 
@@ -736,7 +755,7 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             "MediaTek",
             "MT7921",
             ChipKind::Mt792x,
-            AdapterCapabilities::MTK_ONDEMAND,
+            AdapterCapabilities::MT7921,
             MTK_RADIO_PROVIDERS,
             None,
         ),
@@ -746,7 +765,7 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             "MediaTek",
             "MT7921 (RZ608)",
             ChipKind::Mt792x,
-            AdapterCapabilities::MTK_ONDEMAND,
+            AdapterCapabilities::MT7921,
             MTK_RADIO_PROVIDERS,
             None,
         ),
@@ -850,6 +869,7 @@ pub fn profiles_from_radio_plugin(manifest: &RadioPluginManifest) -> Vec<Adapter
                     supports_aggregate: false,
                     min_bar_bytes,
                     station_on_24ghz: manifest.capabilities.band_24ghz,
+                    safe_hand_back: false,
                 },
                 bus: hw.bus,
                 active: true,
@@ -1145,7 +1165,7 @@ pub fn manual_profile(instance_or_hw_id: &str, model_key: &str) -> Option<Adapte
     let caps = if chip == ChipKind::Mt7927 {
         AdapterCapabilities::MT7927
     } else if chip == ChipKind::Mt792x && matches!(d.as_str(), "7961" | "0608") {
-        AdapterCapabilities::MTK_ONDEMAND
+        AdapterCapabilities::MT7921
     } else {
         m.capabilities
     };
@@ -1559,10 +1579,10 @@ mod tests {
         let m7920 = manual_profile(r"PCI\VEN_14C3&DEV_7920", "mt7922").unwrap();
         assert_eq!(m7920.capabilities, AdapterCapabilities::MTK_CONCURRENT);
 
-        // MT7921 on-demand downgrade when chosen via mt7922 model
+        // MT7921 keeps its hand-back when chosen via mt7922 model
         let m7961 = manual_profile(r"PCI\VEN_14C3&DEV_7961", "mt7922").unwrap();
         assert_eq!(m7961.chip, ChipKind::Mt792x);
-        assert_eq!(m7961.capabilities, AdapterCapabilities::MTK_ONDEMAND);
+        assert_eq!(m7961.capabilities, AdapterCapabilities::MT7921);
         let m7922 = manual_profile(r"PCI\VEN_14C3&DEV_7922", "mt7922").unwrap();
         assert_eq!(m7922.capabilities, AdapterCapabilities::MTK_CONCURRENT);
 

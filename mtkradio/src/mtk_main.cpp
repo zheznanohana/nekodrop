@@ -65,6 +65,7 @@ using Clock = std::chrono::steady_clock;
 
 std::atomic<bool> g_stop{false};
 std::atomic<bool> g_quit_requested{false};
+std::atomic<bool> g_quit_now{false}; /* Windows shuts down or sleeps: reset the card at once */
 bool stopping() { return g_stop.load(); }
 
 BOOL WINAPI on_console(DWORD) {
@@ -526,11 +527,12 @@ int main(int argc, char **argv) {
     }
   }
 
-  /* Service commands on stdin: "scan[-bg] [SSID hex]", "rejoin", and "quit". */
+  /* Service commands on stdin: "scan[-bg] [SSID hex]", "rejoin", "quit" and "quit-now". */
   std::thread([&push_cmd] {
     char line[128];
     while (!stopping() && std::fgets(line, sizeof(line), stdin)) {
       if (std::strncmp(line, "quit", 4) == 0) {
+        g_quit_now = std::strncmp(line, "quit-now", 8) == 0;
         g_quit_requested = true;
         break;
       }
@@ -597,12 +599,28 @@ int main(int argc, char **argv) {
   awdl_follow::RefusedChannels alt_refused;
   std::array<uint8_t, 16> alt_entry{};
   std::array<uint8_t, 6> alt_mac{}; /* the phone followed there */
-  /* What the card may hold of a transfer that uses two channels, and how long it may finish
+  /* What the card may hold of a transfer that it leaves the channel in, and how long it may finish
    * before it moves: what is left would go out where the phone is not. */
   constexpr unsigned kMaxInFlight = 96;
   constexpr uint64_t kDrainUs = 8000;
   uint64_t drain_since_us = 0;
   std::vector<uint8_t> mapped;
+
+  /* The station beside an AirDrop transfer on the same chips. The plan's table leaves an
+   * idle router one entry of 16, about 50 ms a second: too little for the service's gateway
+   * check, whose rejoin then lost the phone in mid-transfer. So the router gets two entries,
+   * AWDL data stops shortly before one, and a visit lasts until the frames for the AP are out. */
+  constexpr uint64_t kSessionHoldUs = 20000000; /* data plan kept while the user is asked */
+  constexpr uint64_t kYieldRepeatUs = 20000000; /* the service holds its check 30 s per event */
+  bool sharing = false;
+  awdl_follow::RouterStay router_stay;
+  uint64_t yield_said_us = 0;
+
+  /* While AirDrop is idle, the card stays on AWDL's channel for one whole sequence every few
+   * seconds until an iPhone is heard, and now and then after that: the plan's own AWDL entries
+   * can fall outside those of a phone it does not follow. */
+  uint64_t dwell_us = 0, unheard_since_us = 0, last_awdl_rx_us = 0;
+  bool dwell_said = false, plan_moving = false, plan_following = false;
   unsigned move_fail_logged = 0;
   bool move_failed = false;
   Clock::time_point move_retry_at{};
@@ -773,7 +791,8 @@ int main(int argc, char **argv) {
     // for 15 s after AWDL data or while an active peer sync is fresh (#66, #87).
     const uint64_t t = now_us();
     if (scan.background && (scan.next == 0 || scan.home) &&
-        ((last_awdl_data_us && t - last_awdl_data_us < 15000000u) || peers.any_fresh(t))) {
+        ((last_awdl_data_us && t - last_awdl_data_us < 15000000u) || peers.any_fresh(t) ||
+         (follow_phone && last_awdl_rx_us && t - last_awdl_rx_us < 15000000u))) {
       if (finish_scan()) {
         log_line("scan: yielded to AirDrop traffic");
         log_line("event: scan-interrupted air-drop");
@@ -892,20 +911,45 @@ int main(int argc, char **argv) {
   };
 
   auto update_plan = [&](uint64_t t, uint8_t s) {
-    const bool moving = last_awdl_data_us && t - last_awdl_data_us < awdl_plan::kDataHoldUS;
+    const uint64_t hold = follow_phone ? kSessionHoldUs : awdl_plan::kDataHoldUS;
+    const bool moving = last_awdl_data_us && t - last_awdl_data_us < hold;
     infra_meter.note(t, sta->rx_packets() + sta->tx_packets(), sta->rx_bytes() + sta->tx_bytes());
     uint8_t next_away[16];
     if (!moving ||
         !awdl_plan::plan_entries(true, s, sta_dev->width(), awdl_channel, true, infra_meter.cls,
                                  next_away)) {
       std::memcpy(next_away, kNoPeerAway, 16);
+    } else if (follow_phone) {
+      awdl_follow::keep_two_router_entries(next_away);
+    }
+    sharing = follow_phone && moving;
+    bool following = false;
+    if (follow_phone) {
+      const Clock::time_point at = Clock::now();
+      const awdl_follow::Phone *p = aw_clock.valid ? phones.followed(at) : nullptr;
+      std::array<uint8_t, 16> phone{};
+      if (p) phone = phone_channels(*p, at, t);
+      const auto plan = awdl_follow::station_plan(
+          next_away, p ? &phone : nullptr, awdl_channel, s, moving,
+          p && p->transfer.active() && sta_dev->width() >= width, alt_ch == s);
+      std::memcpy(next_away, plan.away.data(), 16);
+      following = plan.following;
+      set_alt(plan.data_there ? s : uint8_t{0});
+      alt_entry = plan.data;
+      if (p) alt_mac = p->mac;
     }
     if (std::memcmp(next_away, away, 16) != 0) {
       std::memcpy(away, next_away, 16);
       unsigned n = 0;
       for (uint8_t a : away) n += a;
-      log_fmt("timeshare: %u of 16 entries on the router's channel %u (%s)", n, s,
-              moving ? "AirDrop moving data" : "AirDrop idle");
+      /* A followed sequence changes often: only starting and stopping is news. */
+      if (!following || !plan_following || moving != plan_moving) {
+        log_fmt("timeshare: %u of 16 entries on the router's channel %u (%s%s)", n, s,
+                moving ? "AirDrop moving data" : "AirDrop idle",
+                following ? ", following the iPhone" : "");
+      }
+      plan_moving = moving;
+      plan_following = following;
     }
   };
 
@@ -919,6 +963,11 @@ int main(int argc, char **argv) {
     }
     here_last_us = t;
     if (want == at && w == dev.width_mhz() && !move_failed) {
+      if (follow_phone && ps_asked && at_router) {
+        /* Told the AP we sleep, but stay after all. */
+        ps_asked = false;
+        sta_dev->send_null(false);
+      }
       if (sta_dev) sta_dev->on_channel(at_router);
       return false;
     }
@@ -931,6 +980,8 @@ int main(int argc, char **argv) {
         sta_dev->send_null(true);
         ps_asked = true;
         ps_at = Clock::now();
+        /* A frame sent after this one would tell the AP we are awake again. */
+        if (follow_phone) sta_dev->on_channel(false);
         return true;
       }
       if (sta_dev->null_pending() && Clock::now() - ps_at < std::chrono::milliseconds(8)) {
@@ -965,13 +1016,18 @@ int main(int argc, char **argv) {
     }
     const bool to_router = ok && station_on_air() && want == sta_dev->channel();
     if (to_router) {
+      const bool wake = sta_dev->associated() && running && want != awdl_channel;
+      /* The wake frame first, so the AP starts on what it buffered behind our held frames. */
+      if (wake && follow_phone) sta_dev->send_null(false);
       sta_dev->on_channel(true);
-      if (sta_dev->associated() && running && want != awdl_channel) sta_dev->send_null(false);
+      if (wake && !follow_phone) sta_dev->send_null(false);
     }
     return true;
   };
 
   auto schedule = [&]() -> bool {
+    sharing = false;
+    bool dwelling = false;
     if (follow_phone) phones.tick(Clock::now(), now_us());
     if (scan.active) {
       timeshare = false;
@@ -986,7 +1042,6 @@ int main(int argc, char **argv) {
       update_alt(t);
       if (alt_ch && alt_entry[aw_clock.entry(t + 2000)]) want = alt_ch;
     } else if (station_on_air()) {
-      set_alt(0);
       const uint8_t s = sta_dev->channel();
       const WifiStation::State st = sta->state();
       const bool joining = station_joining();
@@ -1003,18 +1058,39 @@ int main(int argc, char **argv) {
         timeshare = true;
         const uint64_t t = now_us();
         update_plan(t, s);
-        if (away[aw_clock.entry(t + 2000)]) {
+        bool to_router = away[aw_clock.entry(t + 2000)] != 0;
+        if (follow_phone && !sharing) {
+          dwelling = true;
+          const bool heard = phones.followed(Clock::now()) != nullptr;
+          if (heard) unheard_since_us = 0;
+          else if (!unheard_since_us) unheard_since_us = t;
+          if (t - dwell_us >= awdl_follow::dwell_every_us(heard, t - unheard_since_us)) dwell_us = t;
+          if (t - dwell_us < awdl_follow::kDwellUs) to_router = false;
+          if (!heard && !dwell_said) {
+            log_fmt("timeshare: no iPhone heard; staying on channel %u for 1.2 s every 5 s, after "
+                    "30 s every 15 s",
+                    awdl_channel);
+          }
+          dwell_said = !heard;
+        }
+        if (router_stay.longer(to_router, dev.channel() == s, sta_dev->here(),
+                               sta_dev->tx_pending(), t))
+          to_router = sharing;
+        if (to_router) {
           want = s;
           want_w = sta_dev->width();
         }
       }
+      if (!timeshare) set_alt(0);
     }
-    if (alt_ch && want != dev.channel() && dev.tx_ba_in_flight()) {
+    if (!dwelling) unheard_since_us = 0; /* the short interval again next time */
+    if ((alt_ch || sharing) && want != dev.channel() && dev.tx_ba_in_flight()) {
       const uint64_t t = now_us();
-      if (!drain_since_us) drain_since_us = t;
+      if (!drain_since_us) drain_since_us = t; /* once per departure, sleep frame included */
       if (t - drain_since_us < kDrainUs) return false;
+    } else {
+      drain_since_us = 0;
     }
-    drain_since_us = 0;
     return move_to(want, want > 14 ? want_w : 20u);
   };
 
@@ -1027,6 +1103,7 @@ int main(int argc, char **argv) {
   std::deque<QueuedTx> unicast_q;
   std::deque<PendingCmd> awdl_tx_q;
   awdl_follow::SetAside<PendingCmd> set_aside;
+  bool aside_at_router = false; /* some of them while no data went out there */
 
   std::vector<uint8_t> rx_batch;
   rx_batch.reserve(128 * 1024);
@@ -1081,7 +1158,10 @@ int main(int argc, char **argv) {
         held_scan.background = c.type == kBackgroundScan;
         held_scan.ssid = c.payload;
       } else if (c.type == kRejoinRequest) {
-        if (sta) {
+        if (sta && sharing) {
+          /* It takes the card to the router for seconds; the service asks again if need be. */
+          log_line("wifi: not rejoining during an AirDrop transfer");
+        } else if (sta) {
           log_line("event: wifi-stall");
           sta->rejoin("the gateway stopped answering");
         }
@@ -1139,6 +1219,11 @@ int main(int argc, char **argv) {
     start_held_scan();
     if (schedule()) did_local = true;
     if (g_quit_requested) break;
+    /* The service holds its gateway check while the station has only a few entries. */
+    if (sharing != (yield_said_us != 0) || (sharing && now_us() - yield_said_us > kYieldRepeatUs)) {
+      yield_said_us = sharing ? now_us() : 0;
+      log_line(std::string("event: wifi-yield ") + (sharing ? "on" : "off"));
+    }
 
     static constexpr uint8_t kAwdlBssid[6] = {0x00, 0x25, 0x00, 0xff, 0x94, 0x73};
     std::vector<uint8_t> qos_buf;
@@ -1152,24 +1237,42 @@ int main(int argc, char **argv) {
                             alt_entry[aw_clock.entry(now_us() + 3000)]);
     const bool awdl_data_here = on_awdl_ch || on_alt_ch;
     /* Unicast data stops a little before the card leaves, or its A-MPDUs would go out on the
-     * other channel. */
-    const bool leaving_soon =
-        alt_ch && awdl_data_here &&
-        (alt_entry[aw_clock.entry(now_us() + kLeaveLeadUs)] != 0) != on_alt_ch;
+     * other channel, ahead of the frames for the AP. */
+    bool leaving_soon = false;
+    if ((sharing || alt_ch) && awdl_data_here) {
+      const unsigned next = aw_clock.entry(now_us() + kLeaveLeadUs);
+      leaving_soon = on_awdl_ch ? (timeshare ? away[next] : alt_entry[next]) != 0 : !alt_entry[next];
+    }
     /* Only the followed phone is known to be on the second channel. */
     const auto elsewhere = [&](const uint8_t *dst) {
       return on_alt_ch && std::memcmp(dst, alt_mac.data(), 6) != 0;
     };
     /* Room in the card for the phone's data: less and less towards the end of its entries. */
     const auto tx_room = [&]() {
-      if (!alt_ch) return true;
+      if (!alt_ch) return !sharing || dev.tx_ba_in_flight() < kMaxInFlight;
       const Clock::time_point at = Clock::now();
       const awdl_follow::Phone *p = phones.followed(at);
       return !p || dev.tx_ba_in_flight() <
                        p->window.recommended_inflight(at, dev.channel(), kMaxInFlight);
     };
-    if (on_awdl_ch) set_aside.give_back(awdl_tx_q);
-    if (awdl_data_here) {
+    const bool at_router = follow_phone && timeshare && !awdl_data_here && !move_failed &&
+                           dev.channel() == sta_dev->channel();
+    /* The phone listens for AWDL on the router's channel too while its sequence names it, so
+     * sync frames and Bonjour go out there as well. Not on a radar channel. */
+    bool meets_at_router = false;
+    if (at_router && awdl_plan::fixed_channel(dev.channel()) && away[aw_clock.entry(now_us())]) {
+      const Clock::time_point at = Clock::now();
+      const awdl_follow::Phone *p = phones.followed(at);
+      meets_at_router = p && p->channel(at) == dev.channel() &&
+                        p->channel(at + std::chrono::milliseconds(3)) == dev.channel();
+    }
+    /* Block Ack handshakes and reordering count wherever the phone may be. */
+    const bool awdl_rx_here = awdl_data_here || at_router;
+    if (on_awdl_ch || (on_alt_ch && aside_at_router)) {
+      set_aside.give_back(awdl_tx_q);
+      aside_at_router = false;
+    }
+    if (awdl_data_here || meets_at_router) {
       const uint64_t now = now_us();
       while (!awdl_tx_q.empty()) {
         const PendingCmd &c = awdl_tx_q.front();
@@ -1199,10 +1302,12 @@ int main(int argc, char **argv) {
             awdl_tx_q.pop_front();
             continue;
           }
-          if (is_unicast && elsewhere(frame + 4)) {
-            if (set_aside.take_front(awdl_tx_q, kUnicastQueueMax)) tx_stale++;
+          if (is_unicast && (!awdl_data_here || elsewhere(frame + 4))) {
+            aside_at_router |= !awdl_data_here;
+            if (set_aside.take_front(awdl_tx_q, awdl_data_here ? kUnicastQueueMax : 1024u)) tx_stale++;
             continue;
           }
+          if (!awdl_data_here) tx_params = mtk::TxParams{}; /* 6 Mb/s */
           if (is_unicast && is_data &&
               (leaving_soon || (!peers.has_known_schedule(frame + 4, now) && !tx_room())))
             break;
@@ -1416,6 +1521,7 @@ int main(int argc, char **argv) {
       }
       if (awdl::is_awdl_action(f.data, f.len)) {
         rx_awdl++;
+        last_awdl_rx_us = heard;
         if (follow_phone) phones.note_action(f.data + 10, f.data, f.len, Clock::now(), heard);
         uint8_t seq[16];
         if (awdl::peer_sequence(f.data, f.len, seq) && std::memcmp(seq, peer_seq, 16) != 0) {
@@ -1442,7 +1548,7 @@ int main(int argc, char **argv) {
 
       /* Auto-answer 802.11 ADDBA Request (awdld/OWL does not send ADDBA Response,
        * so without this MT7922 never activates HW RX BlockAck / A-MPDU). */
-      if (!no_block_ack && awdl_data_here && f.len >= 33 && (f.data[0] & 0xfcu) == 0xd0u &&
+      if (!no_block_ack && awdl_rx_here && f.len >= 33 && (f.data[0] & 0xfcu) == 0xd0u &&
           std::memcmp(f.data + 4, own_mac.data(), 6) == 0 && f.data[24] == 3u &&
           f.data[25] == 0u) {
         const uint8_t token = f.data[26];
@@ -1479,7 +1585,7 @@ int main(int argc, char **argv) {
           addba_responses.push_back(resp);
         }
         return;
-      } else if (!no_block_ack && awdl_data_here && f.len >= 28 && (f.data[0] & 0xfcu) == 0xd0u &&
+      } else if (!no_block_ack && awdl_rx_here && f.len >= 28 && (f.data[0] & 0xfcu) == 0xd0u &&
                  std::memcmp(f.data + 4, own_mac.data(), 6) == 0 && f.data[24] == 3u &&
                  f.data[25] == 2u) {
         const uint16_t params = static_cast<uint16_t>(f.data[26] | (f.data[27] << 8));
@@ -1491,7 +1597,7 @@ int main(int argc, char **argv) {
                               });
         }
         return;
-      } else if (!no_block_ack && awdl_data_here && f.len >= 20 && f.data[0] == 0x84u &&
+      } else if (!no_block_ack && awdl_rx_here && f.len >= 20 && f.data[0] == 0x84u &&
                  std::memcmp(f.data + 4, own_mac.data(), 6) == 0) {
         ba_reorder.on_bar(f.data, f.len, heard,
                           [&](const uint8_t *d, size_t n, uint8_t ch, int8_t rssi) {
@@ -1504,7 +1610,7 @@ int main(int argc, char **argv) {
       if (filter_active && f.len >= 22 && std::memcmp(f.data + 16, bssid_filter.data(), 6) != 0) {
         return;
       }
-      if (!no_block_ack && awdl_data_here && f.len >= 26 && (f.data[0] & 0x8cu) == 0x88u &&
+      if (!no_block_ack && awdl_rx_here && f.len >= 26 && (f.data[0] & 0x8cu) == 0x88u &&
           std::memcmp(f.data + 4, own_mac.data(), 6) == 0) {
         /* If the peer is reusing a stale RX BA session across a radio restart,
          * send a recipient DELBA so it immediately re-sends ADDBA Request.
@@ -1566,7 +1672,7 @@ int main(int argc, char **argv) {
     }
 
     if (!rx_batch.empty()) pipe.send_raw(rx_batch);
-    if (awdl_data_here && (!addba_responses.empty() || !delba_frames.empty())) {
+    if (awdl_rx_here && (!addba_responses.empty() || !delba_frames.empty())) {
       const uint64_t mgmt_now = now_us();
       bool kicked_any = false;
       for (const auto &resp : addba_responses) {
@@ -1799,8 +1905,11 @@ int main(int argc, char **argv) {
   }
 
   // Finish a scan or an unsuccessful channel move at a command boundary.
-  // MCU waits still run here, even though the service has sent quit.
-  const bool channel_restored = scan.active ? finish_scan() : !move_failed || restore_awdl_channel();
+  // MCU waits still run here, even though the service has sent quit. After quit-now
+  // the WFSYS reset below ends either.
+  const bool channel_restored = g_quit_now    ? true
+                                : scan.active ? finish_scan()
+                                              : !move_failed || restore_awdl_channel();
   g_stop = true;
   /* Halt WFDMA and reset WFSYS immediately on shutdown (before joining worker
    * threads) so DMA is guaranteed idle well before process exit frees AWE pages (#72). */

@@ -39,7 +39,7 @@ The default mode is **Wi-Fi and AirDrop together (recommended)**. On cards that 
 - **The Windows taskbar Wi-Fi icon disappears.** This is expected. Use the **Wi-Fi** panel at the bottom of nekodrop's sidebar or from the tray menu to manage Wi-Fi.
 - Your connection pauses for a few seconds during the handoff.
 
-If your card [supports On demand only](Supported-Cards-en) (BE200, MT7921, MT7927, and all Realtek PCIe / USB cards), or your current network isn't supported in Concurrent mode (802.1X enterprise, WEP/TKIP, etc.), nekodrop automatically switches to **Take the card when sharing** and leaves Windows Wi-Fi untouched.
+If your card [supports On demand only](Supported-Cards-en) (BE200, MT7927, and all Realtek PCIe / USB cards), or your current network isn't supported in Concurrent mode (802.1X enterprise, WEP/TKIP, etc.), nekodrop automatically switches to **Take the card when sharing** and leaves Windows Wi-Fi untouched.
 
 Not sure which mode fits best? See [Modes](Modes-Concurrent-vs-On-Demand-en).
 

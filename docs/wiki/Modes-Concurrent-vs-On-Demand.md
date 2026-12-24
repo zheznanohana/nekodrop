@@ -53,11 +53,11 @@ nekodrop 自己驱动网卡，在同一张卡上开两个“虚拟接口”：�
 
 ### 为什么有的网卡只能连 5 GHz
 
-MediaTek 的 **MT7902**、**MT7925 / RZ717**、**MT7922 / RZ616**（钻石级，同时模式实测发送 47.8 MB/s、接收 41.5 MB/s）以及 **MT7920**（[#505](https://github.com/zheznanohana/nekodrop/pull/505) 起支持 5 GHz 同时上网）在同时模式下**只能连路由器的 5 GHz**（详见 [支持的网卡](Supported-Cards)）。如果你家 Wi-Fi 只有 2.4 GHz，同时模式就连不上，nekodrop 会自动改用按需并提示原因（[#162](https://github.com/zheznanohana/nekodrop/issues/162)）。打开路由器的 5 GHz 或直接用按需就行。Intel 网卡没有这个限制。
+MediaTek 的 **MT7902**、**MT7925 / RZ717**、**MT7922 / RZ616**（钻石级，同时模式实测发送 47.8 MB/s、接收 41.5 MB/s）、**MT7920**（[#505](https://github.com/zheznanohana/nekodrop/pull/505) 起支持 5 GHz 同时上网）以及 **MT7921 / RZ608**（实验性）在同时模式下**只能连路由器的 5 GHz**（详见 [支持的网卡](Supported-Cards)）。如果你家 Wi-Fi 只有 2.4 GHz，同时模式就连不上，nekodrop 会自动改用按需并提示原因（[#162](https://github.com/zheznanohana/nekodrop/issues/162)）。打开路由器的 5 GHz 或直接用按需就行。Intel 网卡没有这个限制。
 
 ### 哪些网卡没有同时模式
 
-- **MediaTek MT7921 / RZ608、MT7927 / RZ738**：仅按需运行。
+- **MediaTek MT7927 / RZ738**：仅按需运行。
 - **所有 Realtek PCIe 网卡**（RTL8852CE、RTL8852BE、RTL8822CE、RTL8821CE、RTL8922AE、RTL8922AE-VS）：仅按需运行。
 - **受支持的 Realtek USB 网卡**（**RTL8832CU** Gold、**RTL8821CU** / **RTL8811CU** Silver）：通过 WinUSB 按需接管，传完交还厂商驱动。
 
@@ -91,7 +91,7 @@ MediaTek 的 **MT7902**、**MT7925 / RZ717**、**MT7922 / RZ616**（钻石级，
 | 网卡支持同时模式，主要用 Wi-Fi 上网，经常 AirDrop | **同时上网和 AirDrop** |
 | 需要开热点、用企业网 / 校园 802.1X、某些软件要求无线网卡 | **传文件时临时接管网卡** |
 | 很少用 AirDrop，想要原厂驱动的全速 Wi-Fi | **传文件时临时接管网卡** |
-| 网卡是 MT7921、MT7927 或 Realtek（含 USB） | 只能按需，选哪个都一样 |
+| 网卡是 MT7927 或 Realtek（含 USB） | 只能按需，选哪个都一样 |
 | 电脑插着网线 | 同时模式也行；网线上网不受影响，也可以在左侧栏 **Wi-Fi** 页面里断开 nekodrop 的 Wi-Fi，AirDrop 会更快 |
 | 暂时不想被附近设备看到 | **暂停 AirDrop** |
 

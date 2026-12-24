@@ -13,7 +13,7 @@ nekodrop 通过模块化底层驱动后端（`CardCatalog` + `radio_backend.h`�
 - **Realtek RTL8922AE**（[`nekodrop-radio-rtw89.exe`](RTL8922AE.md)）：实验性，仅按需接管。
 - **Realtek RTL8832CU**（USB，`nekodrop-radio-rtl.exe --usb 2357:0150`，经 WinUSB 绑定）：实验性，仅按需接管。
 - **Realtek RTL8821CU**（USB，`0BDA:C820`，无线功能 `MI_02`，`nekodrop-radio-rtl.exe --usb 0bda:c820`，经 WinUSB 绑定，5 GHz 40 MHz HT MCS7/40 / 2.4 GHz 20 MHz，单空间流）：实验性，仅按需接管。**必须禁用内置 `MI_00` 蓝牙并搭配支持 LE 外设角色的外置 BLE 适配器。**
-- **MediaTek MT7902 / MT7925 / MT7927**（`nekodrop-radio-mt.exe`）和 **MT7921 / MT7922**（`nekodrop-radio-mtk.exe`），从 Linux mt76 移植到用户态：同时连 Wi-Fi（仅 5 GHz）或按需接管（MT7921、MT7927 只能按需）。
+- **MediaTek MT7902 / MT7925 / MT7927**（`nekodrop-radio-mt.exe`）和 **MT7921 / MT7922**（`nekodrop-radio-mtk.exe`），从 Linux mt76 移植到用户态：同时连 Wi-Fi（仅 5 GHz）或按需接管（MT7921 的同时模式为实验性；MT7927 只能按需）。
 
 哪些在真机上测过，见下表。表外的网卡见[适配新网卡](#适配新网卡)。
 
@@ -43,7 +43,7 @@ nekodrop 通过模块化底层驱动后端（`CardCatalog` + `radio_backend.h`�
 | **MediaTek MT7925** | `14C3:7925` | linux-firmware `WIFI_RAM_CODE_MT7925_1_1`（`mtradio --mt7925`，同时连 Wi-Fi（仅 5 GHz）与按需接管） | ✅ 已内置；双向 AirDrop（开启高吞吐模式发送均速约 37.5 MB/s / 峰值 52.5 MB/s，接收约 27.5 MB/s）与 5 GHz 同时连 Wi-Fi 均已真机实测（`SUBSYS_60001A3B`，[docs/MT7925.md](MT7925.md)） |
 | **MediaTek MT7927 / AMD RZ738**（Wi-Fi 7） | `14C3:7927` `14C3:6639` `14C3:0738` | linux-firmware `mediatek/mt7927/WIFI_*_MT6639*`（`mtradio --mt7927`，仅按需接管） | 🧪 实验性，已内置；一张卡与 iPhone 双向 AirDrop 可用，接收约 9 MB/s |
 | **MediaTek MT7922 / AMD RZ616** | \`14C3:0616\` \`14C3:7922\` | linux-firmware \`WIFI_RAM_CODE_MT7922_1\`（\`mtkradio\`，5 GHz 同时连 Wi-Fi / 按需） | **Diamond（钻石）**；5 GHz 并发和双向 AirDrop 已实测（[#387](../../../pull/387)，[MT7922.md](MT7922.md)） |
-| **MediaTek MT7921 / AMD RZ608** | `14C3:7961` `14C3:0608` | linux-firmware `WIFI_RAM_CODE_MT7961_1`（`mtkradio`，仅按需接管） | 白银 · 7961 实测发 41 / 收 49 MB/s；并发见 #644，尚未合入。 [#643](../../../pull/643) · [#644](../../../pull/644) |
+| **MediaTek MT7921 / AMD RZ608** | `14C3:7961` `14C3:0608` | linux-firmware `WIFI_RAM_CODE_MT7961_1`（`mtkradio`，5 GHz 同时连 Wi-Fi（实验性）/ 按需） | 白银 · 7961 实测发 41 / 收 49 MB/s（#643）；5 GHz 同时模式为实验性，每个方向最高 38 MB/s；0608 与睡眠唤醒未测。 [#643](../../../pull/643) · [#644](../../../pull/644) |
 | **MediaTek MT7920** | `14C3:7920` | linux-firmware `WIFI_RAM_CODE_MT7961_1a`（`mtkradio`，5 GHz 同时连 Wi-Fi / 按需） | 铂金 · 🧪 实验性，已内置；两台 Acer Nitro 双向传输成功，其中一台验证了 5 GHz 同时上网（[#490](https://github.com/zheznanohana/nekodrop/pull/490)、[#505](https://github.com/zheznanohana/nekodrop/pull/505)） |
 | **Intel Wi-Fi 6 AX203**（Arrow Lake，CNVi） | `8086:7740` | linux-firmware `bz-b0-hr-b0-100` + PNVM（`iwx` 的 Bz/MLD 路径，同时连 Wi-Fi / 按需） | ✅ 已在真机实测：Mac ↔ PC 双向 AirDrop，Mac 能看到本机 |
 | Meteor Lake 上的 Intel Wi-Fi 6E AX211（Ma，CNVi） | `8086:7E40` | linux-firmware `ma-b0-gf-a0-89` + PNVM（`iwx` 的 AX210 传输 + MLD 路径，同时连 Wi-Fi / 按需） | 🧪 实验性，已内置；在一台真机上双向 AirDrop 可用 |

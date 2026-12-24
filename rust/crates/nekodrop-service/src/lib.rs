@@ -218,7 +218,8 @@ pub fn run_from_args(args: Vec<String>) -> ExitCode {
 
     if args.iter().any(|a| a == "--console") {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-        return match rt.block_on(run_service_loop(None, tokio::sync::watch::channel(None).1)) {
+        let wake = tokio::sync::watch::channel(None).1;
+        return match rt.block_on(run_service_loop(None, wake, Default::default(), |_| ())) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 tracing::error!("console service failed: {e}");
@@ -247,14 +248,29 @@ pub fn run_from_args(args: Vec<String>) -> ExitCode {
     #[cfg(not(windows))]
     {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-        let _ = rt.block_on(run_service_loop(None, tokio::sync::watch::channel(None).1));
+        let wake = tokio::sync::watch::channel(None).1;
+        let _ = rt.block_on(run_service_loop(None, wake, Default::default(), |_| ()));
         ExitCode::SUCCESS
     }
+}
+
+/// Windows shutting down or going to sleep, from the service's control handler.
+#[derive(Default)]
+struct PowerDown {
+    windows: std::sync::atomic::AtomicBool,
+    /// The card goes back before Windows sleeps, so the sleep waits for it a little.
+    card_first: std::sync::atomic::AtomicBool,
+    /// Answered once the card is safe to sleep.
+    suspend: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    /// The service is stopping: it reports no other state any more.
+    stopping: std::sync::Mutex<bool>,
 }
 
 async fn run_service_loop(
     external_stop: Option<tokio::sync::watch::Receiver<bool>>,
     mut wake: tokio::sync::watch::Receiver<Option<std::time::Instant>>,
+    power: Arc<PowerDown>,
+    want_preshutdown: impl Fn(bool) + Send + 'static,
 ) -> std::io::Result<()> {
     let cfg_path = default_config_path();
     let cfg = ServiceConfig::load(&cfg_path);
@@ -318,6 +334,23 @@ async fn run_service_loop(
         let mut stop = stop_rx.clone();
         let worker = tokio::task::spawn_blocking(move || {
             while !finish.load(std::sync::atomic::Ordering::Acquire) && !*stop.borrow_and_update() {
+                // The card may turn up, or another one be chosen, long after the start.
+                let safe = driver.safe_hand_back();
+                if safe != power.card_first.load(std::sync::atomic::Ordering::Acquire) {
+                    power
+                        .card_first
+                        .store(safe, std::sync::atomic::Ordering::Release);
+                    want_preshutdown(safe)
+                }
+                let asked = power
+                    .suspend
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
+                if let Some(done) = asked {
+                    driver.suspend(std::time::Instant::now());
+                    let _ = done.send(());
+                }
                 driver.tick(std::time::Instant::now());
                 let rest = std::time::Instant::now();
                 std::thread::sleep(std::time::Duration::from_millis(200));
@@ -330,7 +363,11 @@ async fn run_service_loop(
                     }
                 }
             }
-            driver.shutdown()
+            if power.windows.load(std::sync::atomic::Ordering::Acquire) {
+                driver.shutdown_with_windows()
+            } else {
+                driver.shutdown()
+            }
         });
         let result = pipe
             .run(
@@ -349,7 +386,7 @@ async fn run_service_loop(
     }
     #[cfg(not(windows))]
     {
-        let _ = (sup, stop_rx);
+        let _ = (sup, stop_rx, power, want_preshutdown);
         Ok(())
     }
 }
@@ -370,13 +407,24 @@ fn run_windows_service() -> windows_service::Result<()> {
     fn my_service_main(_arguments: Vec<OsString>) {
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let (wake_tx, wake_rx) = tokio::sync::watch::channel(None);
+        let power = Arc::new(PowerDown::default());
+        let handler_power = power.clone();
         let stopping = Arc::new(std::sync::OnceLock::<
             service_control_handler::ServiceStatusHandle,
         >::new());
         let stop_status = stopping.clone();
         let status_handle =
             match service_control_handler::register(SERVICE_NAME, move |ev| match ev {
-                ServiceControl::Stop | ServiceControl::Shutdown => {
+                ServiceControl::Stop | ServiceControl::Shutdown | ServiceControl::Preshutdown => {
+                    if !matches!(ev, ServiceControl::Stop) {
+                        handler_power
+                            .windows
+                            .store(true, std::sync::atomic::Ordering::Release);
+                    }
+                    *handler_power
+                        .stopping
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = true;
                     if let Some(h) = stop_status.get() {
                         let _ = h.set_service_status(ServiceStatus {
                             service_type: ServiceType::OWN_PROCESS,
@@ -395,6 +443,20 @@ fn run_windows_service() -> windows_service::Result<()> {
                     if matches!(event, PowerEventParam::ResumeAutomatic) {
                         let _ = wake_tx.send(Some(std::time::Instant::now()));
                     }
+                    if matches!(event, PowerEventParam::Suspend)
+                        && handler_power
+                            .card_first
+                            .load(std::sync::atomic::Ordering::Acquire)
+                    {
+                        let (done, card_safe) = std::sync::mpsc::channel();
+                        *handler_power
+                            .suspend
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()) = Some(done);
+                        // Windows allows about 2 s here: enough to reset the card. Binding its
+                        // driver may finish after the wake.
+                        let _ = card_safe.recv_timeout(Duration::from_millis(1800));
+                    }
                     ServiceControlHandlerResult::NoError
                 }
                 ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
@@ -405,20 +467,35 @@ fn run_windows_service() -> windows_service::Result<()> {
             };
         let _ = stopping.set(status_handle);
 
-        let _ = status_handle.set_service_status(ServiceStatus {
-            service_type: ServiceType::OWN_PROCESS,
-            current_state: ServiceState::Running,
-            controls_accepted: ServiceControlAccept::STOP
-                | ServiceControlAccept::SHUTDOWN
-                | ServiceControlAccept::POWER_EVENT,
-            exit_code: ServiceExitCode::Win32(0),
-            checkpoint: 0,
-            wait_hint: Duration::default(),
-            process_id: None,
-        });
+        let running = move |shutdown| {
+            let _ = status_handle.set_service_status(ServiceStatus {
+                service_type: ServiceType::OWN_PROCESS,
+                current_state: ServiceState::Running,
+                controls_accepted: ServiceControlAccept::STOP
+                    | shutdown
+                    | ServiceControlAccept::POWER_EVENT,
+                exit_code: ServiceExitCode::Win32(0),
+                checkpoint: 0,
+                wait_hint: Duration::default(),
+                process_id: None,
+            });
+        };
+        running(ServiceControlAccept::SHUTDOWN);
 
         if let Ok(rt) = tokio::runtime::Runtime::new() {
-            let _ = rt.block_on(run_service_loop(Some(stop_rx), wake_rx));
+            // Before the shutdown proper Windows gives a service 10 s, not the 5 s it has then.
+            let states = power.clone();
+            let preshutdown = move |on| {
+                let stopping = states.stopping.lock().unwrap_or_else(|e| e.into_inner());
+                if !*stopping {
+                    running(if on {
+                        ServiceControlAccept::PRESHUTDOWN
+                    } else {
+                        ServiceControlAccept::SHUTDOWN
+                    })
+                }
+            };
+            let _ = rt.block_on(run_service_loop(Some(stop_rx), wake_rx, power, preshutdown));
         }
 
         let _ = status_handle.set_service_status(ServiceStatus {

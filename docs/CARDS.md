@@ -13,7 +13,7 @@ nekodrop talks to the Wi-Fi chip directly through modular backends (`CardCatalog
 - **Realtek RTL8922AE** ([`nekodrop-radio-rtw89.exe`](RTL8922AE.md)): experimental, on demand only.
 - **Realtek RTL8832CU** (USB, `nekodrop-radio-rtl.exe --usb 2357:0150`, WinUSB binding): experimental, on demand only.
 - **Realtek RTL8821CU** (USB, `0BDA:C820`, WLAN function `MI_02`, `nekodrop-radio-rtl.exe --usb 0bda:c820`, WinUSB binding, 40 MHz HT MCS7/40 on 5 GHz / 20 MHz on 2.4 GHz, one spatial stream): experimental, on demand only. **Requires disabling the built-in `MI_00` Bluetooth and an external BLE adapter with the LE peripheral role.**
-- **MediaTek MT7902 / MT7925 / MT7927** (`nekodrop-radio-mt.exe`) and **MT7921 / MT7922** (`nekodrop-radio-mtk.exe`), user-mode ports of Linux mt76: Concurrent (5 GHz) or on demand (MT7921 and MT7927: on demand only).
+- **MediaTek MT7902 / MT7925 / MT7927** (`nekodrop-radio-mt.exe`) and **MT7921 / MT7922** (`nekodrop-radio-mtk.exe`), user-mode ports of Linux mt76: Concurrent (5 GHz) or on demand (MT7921: Concurrent is experimental; MT7927: on demand only).
 
 The table says which have been tested on real hardware. Cards outside it: see [Supporting a new card](#supporting-a-new-card).
 
@@ -52,7 +52,7 @@ Quick summary of currently active cards:
 | **MediaTek MT7925** | `14C3:7925` | linux-firmware `WIFI_RAM_CODE_MT7925_1_1` (`mtradio --mt7925`, Concurrent (5 GHz Wi-Fi) & On-Demand) | ✅ built in; two-way AirDrop (~37.5 MB/s send / 52.5 MB/s peak with HE80 + MTU 1500, ~27.5 MB/s receive) and 5 GHz Concurrent tested on hardware (`SUBSYS_60001A3B`, [docs/MT7925.md](MT7925.md)) |
 | **MediaTek MT7927 / AMD RZ738** (Wi-Fi 7) | `14C3:7927` `14C3:6639` `14C3:0738` | linux-firmware `mediatek/mt7927/WIFI_*_MT6639*` (`mtradio --mt7927`, On-Demand only) | 🧪 experimental, built in; two-way AirDrop with an iPhone works on one card, about 9 MB/s receive |
 | **MediaTek MT7922 / AMD RZ616** | \`14C3:0616\` \`14C3:7922\` | linux-firmware \`WIFI_RAM_CODE_MT7922_1\` (\`mtkradio\`, 5 GHz Concurrent / On-Demand) | **Diamond**; 5 GHz Concurrent and two-way AirDrop verified ([#387](../../../pull/387), [MT7922.md](MT7922.md)) |
-| **MediaTek MT7921 / AMD RZ608** | `14C3:7961` `14C3:0608` | linux-firmware `WIFI_RAM_CODE_MT7961_1` (`mtkradio`, On-Demand only) | Silver · 7961: 41 TX / 49 RX MB/s in #643. Concurrent #644 not merged. [#643](../../../pull/643) · [#644](../../../pull/644) |
+| **MediaTek MT7921 / AMD RZ608** | `14C3:7961` `14C3:0608` | linux-firmware `WIFI_RAM_CODE_MT7961_1` (`mtkradio`, 5 GHz Concurrent (experimental) / On-Demand) | Silver · 7961: 41 TX / 49 RX MB/s in #643. Experimental 5 GHz Concurrent, up to 38 MB/s each way; 0608 and sleep/wake untested. [#643](../../../pull/643) · [#644](../../../pull/644) |
 | **MediaTek MT7920** | `14C3:7920` | linux-firmware `WIFI_RAM_CODE_MT7961_1a` (`mtkradio`, 5 GHz Concurrent / On-Demand) | Platinum · 🧪 experimental, built in; two-way AirDrop on two Acer Nitro laptops, 5 GHz Concurrent on one of them ([#490](https://github.com/zheznanohana/nekodrop/pull/490), [#505](https://github.com/zheznanohana/nekodrop/pull/505)) |
 | Other Realtek, MediaTek, Qualcomm, Broadcom | | | ❌ |
 

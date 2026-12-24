@@ -67,6 +67,9 @@ public:
   int send_null(bool sleep);
   bool null_pending() const { return _null_token >= 0; }
 
+  /* Frames for the AP held here or not yet reported sent. */
+  bool tx_pending() const { return !_held.empty() || !_inflight.empty(); }
+
   /* Frame from the AP. Frames for WifiStation come out of take(), in order:
    * protected ones opened with CCMP header in place and no MIC, status
    * kStaRxDecDone | kStaRxMicOk. Repeats, replays, frames to other clients,

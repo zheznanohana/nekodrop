@@ -9,10 +9,18 @@ struct Sim {
     radio: bool,
     awdl: bool,
     proxy: bool,
+    /// Windows has not enumerated the card yet.
+    missing: bool,
     /// The next radio stop is unclean.
     dirty: bool,
     /// Device restarts until the Windows driver starts.
     code10: u32,
+    /// What the next device restart makes of `code10`.
+    code10_after_restart: u32,
+    /// Windows refuses to restart the device.
+    restart_fails: bool,
+    /// Runs while the next radio stop is under way.
+    on_stop: Option<Box<dyn FnOnce() + Send>>,
     busy: bool,
     current: Option<WlanNetwork>,
     silent: bool,
@@ -93,8 +101,11 @@ impl HardwareBackend for MockHardwareBackend {
     }
     fn find(&self, _: Option<&str>) -> Option<CardInfo> {
         self.record("find");
-        let proxy = self.state().proxy;
-        Some(CardInfo {
+        let (proxy, missing) = {
+            let m = self.state();
+            (m.proxy, m.missing)
+        };
+        (!missing).then(|| CardInfo {
             instance_id: "PCI\\mock".into(),
             hardware_id: self.profile.hardware_id(),
             profile: self.profile.clone(),
@@ -107,7 +118,7 @@ impl HardwareBackend for MockHardwareBackend {
             provider: "vendor".into(),
             network_interface_id: Some(Uuid::nil()),
             problem: 0,
-            started: true,
+            started: proxy || self.state().code10 == 0,
         })
     }
     fn candidates(&self) -> Vec<CardCandidate> {
@@ -177,7 +188,13 @@ impl HardwareBackend for MockHardwareBackend {
     fn restart(&self, _: &CardInfo) -> bool {
         self.record("restart");
         let mut m = self.state();
-        m.code10 = m.code10.saturating_sub(1);
+        if m.restart_fails {
+            return false;
+        }
+        m.code10 = match std::mem::take(&mut m.code10_after_restart) {
+            0 => m.code10.saturating_sub(1),
+            n => n,
+        };
         true
     }
     fn vendor_running(&self, _: &CardInfo) -> bool {
@@ -257,6 +274,10 @@ impl HardwareBackend for MockHardwareBackend {
         Ok(())
     }
     fn stop(&self, _: ChipTraits, only: bool) -> bool {
+        let meanwhile = self.state().on_stop.take();
+        if let Some(f) = meanwhile {
+            f()
+        }
         let mut m = self.state();
         let mut clean = true;
         if only {
@@ -1056,6 +1077,362 @@ fn clean_handback_code10_restarts_device() {
         assert_eq!(restored, works, "code10={code10}");
     }
 }
+/// A Concurrent service on a `safe_hand_back` card (#72).
+fn safe_card() -> (Supervisor, Arc<MockHardwareBackend>, Instant) {
+    let mut profile = builtin_profiles()
+        .into_iter()
+        .find(|p| p.chip == ChipKind::Mt792x)
+        .unwrap();
+    profile.capabilities.supports_concurrent_wifi = true;
+    profile.capabilities.safe_hand_back = true;
+    let h = Arc::new(MockHardwareBackend::with_profile(profile));
+    h.state().proxy = true; // where the last Windows session left it
+    let s = safe_service(&h);
+    (s, h, Instant::now())
+}
+fn safe_service(h: &Arc<MockHardwareBackend>) -> Supervisor {
+    let cfg = ServiceConfig {
+        mode: NetMode::Concurrent,
+        ..Default::default()
+    };
+    h.state().ops.clear();
+    Supervisor::with_backend(cfg, &RadioPluginHost::default(), h.clone())
+}
+fn count(h: &MockHardwareBackend, op: &str) -> usize {
+    h.state().ops.iter().filter(|o| *o == op).count()
+}
+/// The Windows driver runs before Concurrent does, at boot and after sleep, and a Windows
+/// shutdown binds no driver.
+#[cfg_attr(test, test)]
+fn safe_hand_back() {
+    let (s, h, t) = safe_card();
+    s.boot();
+    s.tick(t);
+    // Nobody knows whether the radio of the last session stopped.
+    h.ordered(&["vendor", "restart", "restore-wlan"]);
+    s.handle_command(1, &json!({"do":"wake"}));
+    s.tick(t + sec(5));
+    assert_eq!(count(&h, "radio"), 0);
+    s.tick(t + BOOT_SETTLE + sec(5));
+    s.tick(t + BOOT_SETTLE + sec(6));
+    assert_eq!(count(&h, "radio"), 1);
+
+    // Sleep: stopped at once and given back. The Windows driver gets its time after the
+    // wake, however long the sleep was.
+    let t = t + sec(100);
+    h.state().ops.clear();
+    s.suspend(t);
+    h.ordered(&["quit-now", "kill", "vendor"]);
+    let t = t + sec(8 * 3600);
+    s.woke(t);
+    s.tick(t + sec(1));
+    s.tick(t + sec(5));
+    assert_eq!(count(&h, "radio"), 0);
+    s.tick(t + WAKE_SETTLE + sec(2));
+    s.tick(t + WAKE_SETTLE + sec(3));
+    assert_eq!(count(&h, "radio"), 1);
+
+    // Windows shuts down: the radio resets the card and nothing is bound.
+    h.state().ops.clear();
+    s.shutdown_with_windows();
+    h.ordered(&["quit-now", "kill"]);
+    assert!(h.state().proxy && count(&h, "vendor") == 0);
+}
+/// The card can turn up after the service: the launch that finds it gives it back first.
+#[cfg_attr(test, test)]
+fn safe_hand_back_of_a_late_card() {
+    let (s, h, t) = safe_card();
+    h.state().missing = true;
+    s.boot();
+    s.tick(t);
+    assert!(!s.safe_hand_back());
+    h.state().missing = false;
+    for i in 5..30 {
+        s.tick(t + sec(i))
+    }
+    assert!(s.safe_hand_back());
+    h.ordered(&["vendor", "restart"]);
+    assert_eq!(count(&h, "radio"), 0);
+    s.tick(t + BOOT_SETTLE * 2);
+    s.tick(t + BOOT_SETTLE * 2 + sec(1));
+    assert_eq!(count(&h, "radio"), 1);
+}
+/// Stopping and starting again does not cut the Windows driver's turn short.
+#[cfg_attr(test, test)]
+fn safe_hand_back_outlasts_quit_and_mode_changes() {
+    let off_on = [
+        json!({"do":"mode","mode":"off"}),
+        json!({"do":"mode","mode":"concurrent"}),
+    ];
+    let reopen = [json!({"do":"client-quit"}), json!({"do":"client-open"})];
+    let on_demand = [
+        json!({"do":"mode","mode":"ondemand"}),
+        json!({"do":"mode","mode":"concurrent"}),
+    ];
+    for commands in [off_on, reopen, on_demand] {
+        // Before the card went back, and after it.
+        for early in [true, false] {
+            let (s, h, t) = safe_card();
+            s.boot();
+            if !early {
+                s.tick(t)
+            }
+            for c in &commands {
+                s.handle_command(1, c);
+            }
+            for i in 0..20 {
+                s.tick(t + sec(i))
+            }
+            assert_eq!(count(&h, "radio"), 0, "{commands:?} early={early}");
+            h.ordered(&["vendor", "restart"]);
+            assert_eq!(count(&h, "vendor"), 1, "{commands:?} early={early}");
+            s.tick(t + BOOT_SETTLE * 2);
+            s.tick(t + BOOT_SETTLE * 2 + sec(1));
+            assert_eq!(count(&h, "radio"), 1, "{commands:?} early={early}");
+        }
+    }
+}
+/// The Windows driver does not start: Concurrent waits and says why, and the device is not
+/// restarted over and over.
+#[cfg_attr(test, test)]
+fn safe_hand_back_that_fails() {
+    let (s, h, t) = safe_card();
+    h.state().code10 = 100;
+    s.boot();
+    for i in 0..3600 {
+        // Something puts the card back on the proxy each time: the worst case.
+        h.state().proxy = true;
+        s.tick(t + sec(i))
+    }
+    assert_eq!(count(&h, "radio"), 0);
+    assert!(
+        count(&h, "vendor") <= 18,
+        "{} hand-backs",
+        count(&h, "vendor")
+    );
+    assert!(
+        count(&h, "restart") <= 4,
+        "{} restarts",
+        count(&h, "restart")
+    );
+    assert_eq!(s.snapshot()["detail"], "driver did not start");
+    h.state().code10 = 0;
+    for i in 3600..4000 {
+        s.tick(t + sec(i))
+    }
+    assert!(count(&h, "radio") > 0);
+
+    // The user turns AirDrop off while Concurrent waits: it stays off.
+    let (s, h, t) = safe_card();
+    s.boot();
+    s.tick(t);
+    s.handle_command(1, &json!({"do":"mode","mode":"off"}));
+    s.tick(t + BOOT_SETTLE + sec(5));
+    s.tick(t + BOOT_SETTLE + sec(6));
+    assert_eq!(count(&h, "radio"), 0);
+}
+/// The Windows driver is on the card but does not start (Code 10): the card is still owed to
+/// Windows, so the service keeps trying, and quitting repairs Wi-Fi.
+#[cfg_attr(test, test)]
+fn safe_hand_back_with_code10() {
+    let (s, h, t) = safe_card();
+    h.state().code10 = 100;
+    s.boot();
+    for i in 0..1200 {
+        s.tick(t + sec(i))
+    }
+    assert!(count(&h, "vendor") > 3 && count(&h, "restart") <= 5);
+    assert_eq!(count(&h, "radio"), 0);
+    assert_eq!(s.snapshot()["radio"], "error");
+    h.state().code10 = 0;
+    // An explicit retry does not wait for the next attempt.
+    s.handle_command(1, &json!({"do":"wake","retry":true}));
+    s.tick(t + sec(1201));
+    s.tick(t + sec(1202));
+    h.ordered(&["restore-wlan"]);
+    assert_eq!(count(&h, "radio"), 0);
+    s.tick(t + sec(1300));
+    s.tick(t + sec(1301));
+    assert_eq!(count(&h, "radio"), 1);
+
+    let (s, h, t) = safe_card();
+    h.state().code10 = 100;
+    s.boot();
+    s.tick(t);
+    assert_eq!(count(&h, "restore-wlan"), 0);
+    h.state().code10 = 1;
+    s.handle_command(1, &json!({"do":"client-quit"}));
+    s.tick(t + sec(1));
+    assert_eq!(count(&h, "restore-wlan"), 1);
+
+    // The driver was bound, but the reset at boot leaves it dead.
+    let (s, h, t) = safe_card();
+    h.state().code10_after_restart = 50;
+    s.boot();
+    s.tick(t);
+    assert_eq!(s.snapshot()["radio"], "error");
+    assert_eq!(count(&h, "restore-wlan"), 0);
+
+    // The driver runs, but Windows refuses the reset: a few tries, then only on request.
+    let (s, h, t) = safe_card();
+    h.state().restart_fails = true;
+    s.boot();
+    for i in 0..7200 {
+        s.tick(t + sec(i))
+    }
+    assert!(count(&h, "restart") <= 7, "{}", count(&h, "restart"));
+    assert_eq!(count(&h, "radio"), 0);
+    h.state().restart_fails = false;
+    s.handle_command(1, &json!({"do":"wake","retry":true}));
+    for i in 7200..7300 {
+        s.tick(t + sec(i))
+    }
+    assert!(count(&h, "radio") > 0);
+
+    // A bind that Windows finishes later: the reset still follows.
+    let (s, h, t) = safe_card();
+    h.state().busy = true;
+    s.boot();
+    s.tick(t);
+    assert_eq!(count(&h, "restart"), 0);
+    h.state().proxy = false;
+    s.tick(t + sec(3));
+    s.tick(t + sec(4));
+    assert_eq!(count(&h, "restart"), 1);
+}
+/// Off and on again while the radio is being stopped, and it did not stop cleanly: the card
+/// goes back and is reset first.
+#[cfg_attr(test, test)]
+fn safe_hand_back_after_an_unclean_stop() {
+    let (s, h, t) = safe_card();
+    let s = Arc::new(s);
+    s.boot();
+    for i in [0, 40, 41] {
+        s.tick(t + sec(i))
+    }
+    assert_eq!(count(&h, "radio"), 1);
+    let again = s.clone();
+    {
+        let mut m = h.state();
+        m.ops.clear();
+        m.dirty = true;
+        m.on_stop = Some(Box::new(move || {
+            again.handle_command(1, &json!({"do":"mode","mode":"concurrent"}));
+        }));
+    }
+    s.handle_command(1, &json!({"do":"mode","mode":"off"}));
+    for i in 50..70 {
+        s.tick(t + sec(i))
+    }
+    h.ordered(&["kill", "vendor", "restart"]);
+    assert_eq!(count(&h, "radio"), 0);
+    s.tick(t + sec(120));
+    s.tick(t + sec(121));
+    assert_eq!(count(&h, "radio"), 1);
+}
+/// The gateway check restarts the radio, which stops badly (2026-12-21): the card is reset
+/// on its way back, and Concurrent returns once the Windows driver has run, a few times.
+#[cfg_attr(test, test)]
+fn safe_hand_back_relaunch_that_stops_badly() {
+    let (s, h, t) = safe_card();
+    s.boot();
+    for i in [0, 40, 41] {
+        s.tick(t + sec(i))
+    }
+    assert_eq!(count(&h, "radio"), 1);
+    h.state().ops.clear();
+    h.state().dirty = true;
+    s.lock().relaunch();
+    for i in 50..70 {
+        s.tick(t + sec(i))
+    }
+    h.ordered(&["kill", "vendor", "restart"]);
+    for i in 70..200 {
+        s.tick(t + sec(i))
+    }
+    assert!(count(&h, "radio") > 0);
+    assert_ne!(s.snapshot()["detail"], "unclean station radio shutdown");
+    // It keeps happening: the radio comes back three times in all, then waits for the user.
+    let (mut at, mut restarts) = (200, 1);
+    for _ in 0..20 {
+        h.state().dirty = true;
+        s.lock().relaunch();
+        let n = count(&h, "radio");
+        for _ in 0..300 {
+            s.tick(t + sec(at));
+            at += 1
+        }
+        if count(&h, "radio") == n {
+            break;
+        }
+        restarts += 1
+    }
+    assert_eq!(restarts, 3);
+    assert_eq!(s.snapshot()["radio"], "error");
+}
+/// A sleep while the card was with Windows and Concurrent off: Concurrent chosen after the
+/// wake still waits for the Windows driver.
+#[cfg_attr(test, test)]
+fn safe_hand_back_wake_while_off() {
+    let (s, h, t) = safe_card();
+    s.boot();
+    for i in [0, 40, 41] {
+        s.tick(t + sec(i))
+    }
+    s.handle_command(1, &json!({"do":"mode","mode":"off"}));
+    for i in 50..60 {
+        s.tick(t + sec(i))
+    }
+    assert!(s.lock().rt.driver_ran);
+    s.woke(t + sec(100));
+    s.tick(t + sec(100));
+    h.state().ops.clear();
+    s.handle_command(1, &json!({"do":"mode","mode":"concurrent"}));
+    s.tick(t + sec(101));
+    s.tick(t + sec(102));
+    assert_eq!(count(&h, "radio"), 0);
+    for i in 103..160 {
+        s.tick(t + sec(i))
+    }
+    assert!(count(&h, "radio") > 0);
+}
+/// A radio started by another path while Concurrent waited for the Windows driver: the wait
+/// is over, and the running radio is not handed back.
+#[cfg_attr(test, test)]
+fn safe_hand_back_wait_ends_with_a_start() {
+    let (s, h, t) = safe_card();
+    s.boot();
+    for i in [0, 40, 41] {
+        s.tick(t + sec(i))
+    }
+    assert_eq!(count(&h, "radio"), 1);
+    {
+        let mut m = s.lock();
+        m.rt.waiting = true;
+        m.rt.look_at = None;
+    }
+    h.state().ops.clear();
+    for i in 42..60 {
+        s.tick(t + sec(i))
+    }
+    assert_eq!(count(&h, "kill"), 0, "{:?}", h.state().ops);
+    assert!(!s.lock().rt.waiting);
+}
+/// Another card has not had its Windows driver yet.
+#[cfg(test)]
+#[test]
+fn safe_hand_back_is_per_card() {
+    let (s, h, _) = safe_card();
+    let mut card = h.find(None).unwrap();
+    let mut s = s.lock();
+    s.card(&card);
+    s.rt.driver_ran = true;
+    s.card(&card);
+    assert!(!s.driver_first());
+    card.instance_id = "PCI\\other".into();
+    s.card(&card);
+    assert!(s.driver_first());
+}
 /// AX201 SoF/HR2: 7A70 starts at 80 MHz and persists 20 MHz only if 5 GHz TX
 /// actually stalls (#478), while 7AF0 still starts at 20 MHz and explicit false stays 80 MHz.
 #[cfg_attr(test, test)]
@@ -1267,6 +1644,15 @@ pub fn selftest() {
     hold_radio_blocks_ondemand_wake_until_released_or_disconnected();
     sleep_and_wake();
     sleep_wipes_the_card();
+    safe_hand_back();
+    safe_hand_back_of_a_late_card();
+    safe_hand_back_outlasts_quit_and_mode_changes();
+    safe_hand_back_that_fails();
+    safe_hand_back_with_code10();
+    safe_hand_back_after_an_unclean_stop();
+    safe_hand_back_relaunch_that_stops_badly();
+    safe_hand_back_wake_while_off();
+    safe_hand_back_wait_ends_with_a_start();
     awdl_ipv6_is_mended_once();
     concurrent();
     demand();

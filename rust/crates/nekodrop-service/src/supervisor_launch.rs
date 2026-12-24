@@ -57,6 +57,14 @@ impl Supervisor {
             // hand_back stops again, finds no radio left, and must still know (#474).
             let mut s = self.lock();
             s.rt.unclean = true;
+            s.driver_lost();
+            if s.caps.safe_hand_back && s.rt.unclean_relaunches < 3 {
+                // The card is reset on its way back; the radio starts after its driver ran.
+                s.rt.unclean_relaunches += 1;
+                s.note("unclean station radio shutdown; starting again after the Windows driver");
+                s.wait_for_windows_driver();
+                return Ok(());
+            }
             s.rt.hold = true;
             return Err("unclean station radio shutdown".into());
         }
@@ -79,6 +87,11 @@ impl Supervisor {
                 return Ok(());
             }
             s.card(&c);
+            if s.driver_first() {
+                // The card was not known, or Windows slept, when this launch was asked for.
+                s.wait_for_windows_driver();
+                return Ok(());
+            }
 
             s.effective_mode() == NetMode::Concurrent
         };

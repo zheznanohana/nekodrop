@@ -39,7 +39,7 @@ The Rust service selects a profile and constructs the daemon launch in [radio_ba
 | Intel | `Iwx` | `nekodrop-radio.exe` (`iwxradio/`) | Intel 22000 / AX210 / Bz families | yes |
 | MediaTek | `Mt7902` | `nekodrop-radio-mt.exe` (`mtradio/`) | MT7902 | 5 GHz |
 | MediaTek | `Mt7925` | `nekodrop-radio-mt.exe --mt7925` | MT7925, RZ717 | 5 GHz |
-| MediaTek | `Mt792x` | `nekodrop-radio-mtk.exe` (`mtkradio/`) | MT7922 / MT7921 / MT7920 | 5 GHz (MT7921 on demand) |
+| MediaTek | `Mt792x` | `nekodrop-radio-mtk.exe` (`mtkradio/`) | MT7922 / MT7921 / MT7920 | 5 GHz (MT7921 experimental) |
 | Realtek | `Rtl8852` | `nekodrop-radio-rtl.exe` (winawdl / devourer) | RTL8852CE, RTL8852BE | no: on demand |
 | Realtek | `Rtl8821` | `nekodrop-radio-rtl.exe` (winawdl / devourer) | RTL8821CE | no: on demand, 1T1R |
 | Realtek | `Rtw89` | `nekodrop-radio-rtw89.exe` (`rtw89radio/`) | RTL8922AE / VS | no: on demand |
