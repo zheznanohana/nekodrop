@@ -6,7 +6,7 @@
 
 ---
 
-## Unreleased
+## v3.6.4 (Preview / 预览版)
 
 ### 中文
 - **接收请求**：请求卡改在雷达中央显示，带缩略图、大小和更大的「接受／拒绝」按钮，不再挤在设备旁边盖住「本机」。同时有多个请求时显示序号。
@@ -15,6 +15,17 @@
 - **毛玻璃**：主窗口、历史等窗口统一使用亚克力，透出更多背景；状态菜单和接收菜单有自己的背景模糊。Windows 11 21H2 也支持。Windows 10 和关闭透明效果时改用带层次的纯色。主题包指定的材质不变。
 - **键盘**：可以用 Tab／Shift+Tab 在按钮之间移动，Enter 或空格触发，当前按钮有清晰的边框。
 - **侧栏与设置**：首页侧栏只留首页、设置和 Wi-Fi，其余页面在设置里；去掉选中项旁的色条；字体、主题、圆角和图标移到「常规」里的「外观」。
+- **小米互传**：新增「所有人」模式，不登录小米账号也能接收；连续接收时，第二次不再被上一次的残留数据挡住。感谢 @cute-aaa（#671）。同账号手机收完一次后不再从列表消失（#616）。
+- **互传联盟 v1/v2**：蓝牙扫描被系统中断后自动恢复；手机暂时连不上时重新建立蓝牙连接再查，不重复发送文件（#629、#633）。
+- **MT7925**：改善扫描卡住和重连。感谢 @Futaoj（#668）。
+- **MT7922 / RZ616**：扫描模式切换未得到网卡确认时会重试（#638、#576）；退出 AirDrop 后检查网卡是否真正恢复，没有恢复时给出断电提示，不再误报已归还（#620）。
+- **Intel AX210 与 BE201**：修正 WPA3 / PMF 网络的密钥命令（#667）；BE201 在 AirDrop 传输期间更及时地响应其他网络操作（#695）。
+- **Realtek**：修复部分电脑启动无线组件时的异常（#696）。
+- **AirDrop 发现**：iPhone 能看到电脑、电脑却看不到 iPhone 时，会直接向刚联系过的手机查询（#694）。TPM 保护的身份不完整时暂停 AirDrop 并说明恢复方法，感谢 @gavinzhangth（#669）。
+- **安装与升级**：修复升级时停在「签名驱动包」一步的问题；升级失败会保留原有驱动信任（#666）。
+- **历史与通讯录**：历史里的照片和文件夹可以正常打开（#687）；导入含中文姓名的 .vcf 不再崩溃，感谢 @xfurqan0（#677）。
+- **泰语界面**：新增泰语，并修正泰文换行和声调符号显示。感谢 @ffe111（#676）。
+- **托盘与诊断**：资源管理器不可用时丢失的托盘更新会重试（#626）；Wi-Fi 正常但蓝牙控制器启动失败时，诊断报告会单独指出（#662）。
 
 ### English
 - **Receive requests** now appear in the centre of the radar with a thumbnail, the size and larger Accept and Decline buttons, instead of squeezing in beside the device and covering "This PC". Several waiting requests are numbered.
@@ -23,6 +34,17 @@
 - **Blur:** The main window, history and dialogs all use acrylic and let more of the background through. The status and receive menus have a blurred backdrop of their own. Windows 11 21H2 is included. Windows 10, or transparency switched off, gets shaded solid surfaces. Theme packs that name a material keep it.
 - **Keyboard:** Tab and Shift+Tab move between buttons, Enter or Space presses them, and the current one has a clear outline.
 - **Rail and Settings:** Home keeps Home, Settings and Wi-Fi; the other pages are inside Settings. The coloured bar beside the selected item is gone. Fonts, themes, corner radius and icons moved to Appearance under General.
+- **Xiaomi Share:** A new Everyone mode receives without a Xiaomi account, and leftover packets no longer block the next transfer. Thanks @cute-aaa (#671). A phone on the same account stays listed after a transfer (#616).
+- **MTA v1/v2:** Bluetooth scans interrupted by Windows resume by themselves. If a phone is briefly unreachable, the Bluetooth link is reopened before asking again; files are not sent twice (#629, #633).
+- **MT7925:** Fewer scan stalls and better reconnection. Thanks @Futaoj (#668).
+- **MT7922 / RZ616:** Scan mode changes the card did not confirm are retried (#638, #576). After AirDrop exits, the card is checked for a real recovery; if it failed, power-off guidance appears instead of a false success (#620).
+- **Intel AX210 and BE201:** Corrected key command for WPA3 / PMF networks (#667). BE201 responds sooner to other network use during AirDrop transfers (#695).
+- **Realtek:** Fixed a fault while starting the radio component on some PCs (#696).
+- **AirDrop discovery:** When an iPhone sees the PC but not the reverse, the PC asks the phone that just contacted it (#694). An incomplete TPM-protected identity pauses AirDrop and explains how to recover. Thanks @gavinzhangth (#669).
+- **Install and update:** Updates no longer stop at "signing the driver package", and a failed update keeps the existing driver trust (#666).
+- **History and contacts:** Photos and folders open from History again (#687). Importing a .vcf with non-ASCII names no longer crashes. Thanks @xfurqan0 (#677).
+- **Thai:** New interface language, with correct line breaks and tone marks. Thanks @ffe111 (#676).
+- **Tray and diagnostics:** Tray updates lost while Explorer is unavailable are retried (#626). Reports point out a failed Bluetooth controller even when Wi-Fi works (#662).
 
 ---
 
