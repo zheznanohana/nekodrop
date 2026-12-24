@@ -110,17 +110,24 @@ impl Ui {
                 // A new window draws at once and asks the panel for its menu,
                 // so the panel must not be borrowed here.
                 let window = plan.and_then(|plan| open(&parent, kind, plan, cx));
-                parent.update(cx, |s, cx| {
+                let orphan = parent.update(cx, |s, cx| {
                     // Without a window there is nothing to click: put the menu
                     // away rather than leave the panel covered.
                     if window.is_none() {
                         s.close_menus(cx)
                     }
-                    if let Some(host) = &mut s.flyout {
-                        host.window = window;
-                    }
                     cx.notify();
+                    match &mut s.flyout {
+                        Some(host) if host.kind == kind => {
+                            host.window = window;
+                            None
+                        }
+                        _ => window,
+                    }
                 });
+                if let Some(orphan) = orphan {
+                    let _ = orphan.update(cx, |_, w, _| w.remove_window());
+                }
             });
         }
         if kind.is_some() {
