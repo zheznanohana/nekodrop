@@ -26,7 +26,6 @@ PAGES = {
     "send": ["--send"],
     "history": ["--history"],
     "settings-general": ["--settings"],
-    "settings-appearance": ["--settings", "--look"],
     "wifi": ["--wifi"],
 }
 LOOKS = {"zh-light": ["--locale=zh"], "en-dark": ["--locale=en", "--dark"]}

@@ -464,7 +464,6 @@ impl Ui {
         editor.glide = Default::default();
         editor.thumb_drag = None;
         editor.prefs = Default::default();
-        editor.prefs.general.look = self.demo && std::env::args().any(|a| a == "--look");
         editor.edit.init(cx, editor.name.clone());
         editor.start = Instant::now();
         self.nav.editor = Some(cx.new(move |cx| {
@@ -731,10 +730,6 @@ impl Ui {
             .nav
             .pages
             .map_or(if wide { 1. } else { 0. }, |p| p.progress(width));
-        // Home needs three ways out. The other pages belong to settings and
-        // join the rail as it opens.
-        let short = |i: usize| i == 0 || i == 1 || i == WIFI + 1;
-        let others = motion::smooth((expansion - 0.5) / 0.5);
         let dark = skin::style().dark;
         let mut wash = rgb(PANEL);
         // Over blur the cards alone separate from the backdrop.
@@ -753,7 +748,7 @@ impl Ui {
             self.nav.bar_h = bar_h;
             let bar_y = layout.horizontal_bar_y(height, bar_h);
             let (top_inset, bottom_inset) = layout.vertical_insets(bar_h);
-            let mut positions: Vec<(usize, f32)> = Vec::with_capacity(3);
+            let mut positions: Vec<(usize, f32)> = Vec::with_capacity(order.len());
             let mut seps = Vec::new();
             let mut cx_pos = 10.;
             for (rank, &i) in order.iter().enumerate() {
@@ -761,25 +756,31 @@ impl Ui {
                     seps.push(cx_pos + 2.);
                     cx_pos += 7.;
                 }
-                let home_x = match i { 0 => 10., 1 => 55., _ => 93. };
-                if short(i) {
-                    positions.push((i, home_x + (cx_pos - home_x) * expansion));
-                } else if others > 0. {
-                    positions.push((i, cx_pos));
-                }
+                positions.push((i, cx_pos));
                 cx_pos += 38.;
             }
-            if expansion == 0. { cx_pos = 131.; }
             let total_w = (cx_pos + 6.).max(width);
             let active_target = positions
                 .iter()
                 .find(|(i, _)| *i == current)
                 .map_or(10., |(_, x)| *x);
-            let ax = motion::slide(w, cx, "rail-active-x", active_target, self.still);
-            let mut bar = div().child(at(ax, 6., 34., 32.).rounded(px(9.)).bg(rgb(TINT)));
-            for (n, sx) in seps.into_iter().enumerate() {
-                bar = bar.child(at(sx, 12., 1., 20.).bg(rgb(EDGE))
-                    .opacity(if n == 0 { 1. } else { others }));
+            let ax = motion::glide_to(w, cx, "rail-active-x", active_target, self.still, 0.22);
+            let trailing = motion::glide_to(w, cx, "rail-tail-x", active_target, self.still, 0.28);
+            let length = (trailing - ax).clamp(-12., 12.);
+            let mut bar = div()
+                .child(at(ax, 6., 34., 32.).rounded(px(9.)).bg(rgb(TINT)))
+                .child(
+                    at(
+                        ax + 9. + length.min(0.),
+                        35.,
+                        16. + length.abs(),
+                        3.,
+                    )
+                    .rounded_full()
+                    .bg(rgb(TEAL)),
+                );
+            for sx in seps {
+                bar = bar.child(at(sx, 12., 1., 20.).bg(rgb(EDGE)));
             }
             for (i, item_x) in positions {
                 let (label, glyph) = if let Some((_, name, glyph)) = app_tabs.iter().find(|t| t.0 == i) {
@@ -799,8 +800,7 @@ impl Ui {
                     self.still,
                 );
                 let lift = if self.still { 0. } else { t };
-                let mut row = at(item_x, 6., 34., 32.).rounded(px(9.)).overflow_hidden()
-                    .opacity(if short(i) { 1. } else { others });
+                let mut row = at(item_x, 6., 34., 32.).rounded(px(9.)).overflow_hidden();
                 let covered = (1. - (ax - item_x).abs() / 34.).clamp(0., 1.);
                 let hover_a = 0.68 * t * (1. - covered);
                 if hover_a > 0.005 {
@@ -909,8 +909,16 @@ impl Ui {
                 48.
             };
             let item_w = (rail - 12.).max(36.);
-            // Labels come in with the page they belong to, once there is room.
-            let text = if rail < 120. { 0. } else { others };
+            let reveal = motion::glide_to(
+                w,
+                cx,
+                "rail-labels",
+                if wide { 1. } else { 0. },
+                self.still,
+                0.19,
+            );
+            let text = ((rail - 80.) / 96.).clamp(0., 1.)
+                * if self.nav.pages.is_some() { 1. } else { reveal };
             let (rail_y, rail_span_h) = layout.side_rail_band(height);
             let rows = 10. + (show_mcp as u8 as f32) + app_tabs.len() as f32;
             let rail_height = (rail_span_h + 40.).max(88. + 19. * rows);
@@ -924,27 +932,37 @@ impl Ui {
                     50. + step * rank as f32 + if rank >= 5 { 2. * gap } else if rank > 0 { gap } else { 0. }
                 }
             };
-            // On home the three entries sit at the top and bottom whatever order
-            // the user gave the full list, and travel to their own rows from there.
-            let pos = |i: usize| {
-                let own = rank_y(order.iter().position(|id| *id == i).unwrap_or(0));
-                if !short(i) || expansion >= 1. { return own; }
-                let home = rank_y(match i { 0 => 0, 1 => 1, _ => order.len() - 1 });
-                home + (own - home) * expansion
-            };
+            let pos = |i: usize| rank_y(order.iter().position(|id|*id==i).unwrap_or(0));
+            let y = motion::glide_to(w, cx, "rail-active", pos(current), self.still, 0.22);
             // Keep hit targets fixed while the active marker travels.
-            let y = motion::slide(w, cx, "rail-active", pos(current), self.still);
+            let trailing = motion::glide_to(w, cx, "rail-tail", pos(current), self.still, 0.28);
+            let length = (trailing - y).clamp(-12., 12.);
             let pill_x = if right_rail { 4. } else { 8. };
-            let mut bar = div().child(at(pill_x, y, item_w, h).rounded(px(9.)).bg(rgb(TINT)));
+            let accent_x = if right_rail {
+                pill_x + item_w - 3.
+            } else {
+                pill_x
+            };
+            let mut bar = div()
+                .child(at(pill_x, y, item_w, h).rounded(px(9.)).bg(rgb(TINT)))
+                .child(
+                    at(
+                        accent_x,
+                        y + h / 2. - 8. + length.min(0.),
+                        3.,
+                        16. + length.abs(),
+                    )
+                    .rounded_full()
+                    .bg(rgb(TEAL)),
+                );
             if gap >= 6. {
                 for i in [1, 5, order.len()-2] {
                     bar = bar.child(
-                        at(16., rank_y(i) - gap / 2. - 3., (rail - 32.).max(24.), 1.).bg(rgb(EDGE))
-                            .opacity(if i == 1 { 1. } else { others }),
+                        at(16., rank_y(i) - gap / 2. - 3., (rail - 32.).max(24.), 1.).bg(rgb(EDGE)),
                     )
                 }
             }
-            for &i in order.iter().filter(|i| short(**i) || others > 0.) {
+            for &i in &order {
                 let (label, glyph) =
                     if let Some((_, name, icon)) = app_tabs.iter().find(|t| t.0 == i) {
                         (name.clone(), *icon)
@@ -963,8 +981,7 @@ impl Ui {
                     self.still,
                 );
                 let lift = if self.still { 0. } else { t };
-                let mut row = at(pill_x, pos(i), item_w, h).rounded(px(9.)).overflow_hidden()
-                    .opacity(if short(i) { 1. } else { others });
+                let mut row = at(pill_x, pos(i), item_w, h).rounded(px(9.)).overflow_hidden();
                 // Crossfade the hover fill out smoothly as the sliding active pill arrives
                 // instead of dropping it on the click frame before the pill gets here.
                 let covered = (1. - (y - pos(i)).abs() / h.max(1.)).clamp(0., 1.);

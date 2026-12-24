@@ -13,7 +13,6 @@
 - **省电**：空闲雷达的呼吸光晕降低刷新率，几次之后停下；有新设备或重新打开窗口时再继续。
 - **毛玻璃**：主窗口、历史等窗口统一使用亚克力，透出更多背景；状态菜单和接收菜单有自己的背景模糊。Windows 11 21H2 也支持。Windows 10 和关闭透明效果时改用带层次的纯色。主题包指定的材质不变。
 - **键盘**：可以用 Tab／Shift+Tab 在按钮之间移动，Enter 或空格触发，当前按钮有清晰的边框。
-- **侧栏与设置**：首页侧栏只留首页、设置和 Wi-Fi，其余页面在设置里；去掉选中项旁的色条；字体、主题、圆角和图标移到「常规」里的「外观」。
 - **小米互传**：新增「所有人」模式，不登录小米账号也能接收；连续接收时，第二次不再被上一次的残留数据挡住。感谢 @cute-aaa（#671）。同账号手机收完一次后不再从列表消失（#616）。
 - **互传联盟 v1/v2**：蓝牙扫描被系统中断后自动恢复；手机暂时连不上时重新建立蓝牙连接再查，不重复发送文件（#629、#633）。
 - **MT7925**：改善扫描卡住和重连。感谢 @Futaoj（#668）。
@@ -31,7 +30,6 @@
 - **Power:** The idle radar's halo redraws less often and rests after a few breaths. A new device or returning to the window starts it again.
 - **Blur:** The main window, history and dialogs all use acrylic and let more of the background through. The status and receive menus have a blurred backdrop of their own. Windows 11 21H2 is included. Windows 10, or transparency switched off, gets shaded solid surfaces. Theme packs that name a material keep it.
 - **Keyboard:** Tab and Shift+Tab move between buttons, Enter or Space presses them, and the current one has a clear outline.
-- **Rail and Settings:** Home keeps Home, Settings and Wi-Fi; the other pages are inside Settings. The coloured bar beside the selected item is gone. Fonts, themes, corner radius and icons moved to Appearance under General.
 - **Xiaomi Share:** A new Everyone mode receives without a Xiaomi account, and leftover packets no longer block the next transfer. Thanks @cute-aaa (#671). A phone on the same account stays listed after a transfer (#616).
 - **MTA v1/v2:** Bluetooth scans interrupted by Windows resume by themselves. If a phone is briefly unreachable, the Bluetooth link is reopened before asking again; files are not sent twice (#629, #633).
 - **MT7925:** Fewer scan stalls and better reconnection. Thanks @Futaoj (#668).
