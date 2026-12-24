@@ -74,6 +74,56 @@ pub fn mica_allowed(build: u32, transparency: bool, accent_on_title_bars: bool) 
     build >= 22621 && transparency && !accent_on_title_bars
 }
 
+/// Blur behind a window works like it does for the system's own flyouts from Windows 11 on.
+/// On Windows 10 it makes every window drag lag, so those builds keep solid surfaces.
+pub fn backdrop_allowed(build: u32, transparency: bool, accent_on_title_bars: bool) -> bool {
+    build >= 22000 && transparency && !accent_on_title_bars
+}
+
+/// Tints the acrylic of a window with `[r, g, b, a]`; the alpha is how much of the blur it covers.
+pub fn set_acrylic_tint(hwnd_raw: isize, tint: [u8; 4]) -> bool {
+    use windows::core::s;
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    #[repr(C)]
+    struct AccentPolicy {
+        state: u32,
+        flags: u32,
+        gradient: u32,
+        animation: u32,
+    }
+    #[repr(C)]
+    struct AttributeData {
+        attribute: u32,
+        data: *mut core::ffi::c_void,
+        size: usize,
+    }
+    type SetAttribute = unsafe extern "system" fn(HWND, *mut AttributeData) -> BOOL;
+    if hwnd_raw == 0 {
+        return false;
+    }
+    let mut policy = AccentPolicy {
+        state: 4, // ACCENT_ENABLE_ACRYLICBLURBEHIND
+        flags: 0,
+        gradient: u32::from_le_bytes(tint),
+        animation: 0,
+    };
+    let mut data = AttributeData {
+        attribute: 19, // WCA_ACCENT_POLICY
+        data: (&mut policy as *mut AccentPolicy).cast(),
+        size: size_of::<AccentPolicy>(),
+    };
+    unsafe {
+        let Ok(user32) = GetModuleHandleA(s!("user32.dll")) else {
+            return false;
+        };
+        let Some(address) = GetProcAddress(user32, s!("SetWindowCompositionAttribute")) else {
+            return false;
+        };
+        let set: SetAttribute = std::mem::transmute(address);
+        set(HWND(hwnd_raw as *mut _), &mut data).as_bool()
+    }
+}
+
 fn read_hkcu_dword(subkey: &str, name: &str) -> Option<u32> {
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,

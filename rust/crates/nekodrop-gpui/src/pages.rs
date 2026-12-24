@@ -797,7 +797,8 @@ impl Ui {
                 cx.notify()
             }),
         );
-        d.child(scrim).child(menu)
+        d.child(scrim).child(motion::unfold(menu, ("settings-menu-open", which as usize),
+            y, h, y < trigger_top, self.still))
     }
 }
 

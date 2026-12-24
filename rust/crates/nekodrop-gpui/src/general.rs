@@ -16,6 +16,8 @@ pub struct General {
     pub radius: Option<Option<u8>>,
     pub dragging_radius: Option<f32>,
     pub ui_font: Option<String>,
+    // The page shows how the app looks instead of what it does.
+    pub look: bool,
 }
 
 fn combo(key: &str, m: Modifiers) -> Option<String> {
@@ -132,6 +134,30 @@ impl Ui {
         use forms::{END, GAP, Group};
         let mut root = div().relative().w_full();
         let mut top = 16.;
+        let look = self.prefs.general.look;
+        root = root.child(panel(16., top, 520., 36., 9., skin::DIALOG));
+        for (i, key) in ["set.tab.general", "nav.appearance"].into_iter().enumerate() {
+            let on = look == (i == 1);
+            let item = at(20. + i as f32 * 256., top + 4., 256., 28.)
+                .rounded(px(6.))
+                .when(on, |d| d.bg(rgb(TINT)))
+                .when(!on, |d| d.hover(|s| s.bg(rgb(BG))))
+                .child(center(128., 14., 240., L::t(key), 12.5, if on { TEAL } else { SUB })
+                    .when(on, strong));
+            root = root.child(press(item, 94540 + i, cx, move |s, _, cx| {
+                s.flush_fields(cx);
+                s.prefs.general.look = i == 1;
+                s.prefs.general.recording = false;
+                s.language_open = None;
+                s.scroll = ScrollHandle::new();
+                s.glide = Default::default();
+            }));
+        }
+        top += 36. + GAP;
+        if look {
+            let (root, font_anchor) = self.look_page(root, top, cx);
+            return (root, [0., 0., font_anchor]);
+        }
         if nekodrop_win_platform::uac::is_elevated() {
             let note = thai::wrap(cx, L::t("set.adminDrag"), 456., 12.);
             let admin = forms::height(cx, &note, 456.).max(18.) + 24.;
@@ -227,6 +253,58 @@ impl Ui {
         let cy = look.row(cx, L::t("set.language"), String::new(), 160., false);
         let lang_anchor = top + cy - 16.;
         look.child(self.language_button(cy - 16., 0, cx));
+        root = look.place(root, &mut top);
+        root = self.launch_controls(root, &mut top, cx);
+
+        let show_float = self.demo || self.state.available.contains(&"dragfloat");
+        if show_float {
+            let mut float = Group::new();
+            let mid = float.row(
+                cx,
+                L::t("set.dragFloat"),
+                L::t("set.dragFloatHint"),
+                40.,
+                false,
+            );
+            float.child(self.switch(13, mid - 10., cx));
+            if self.options.get(13) == Some(&true) {
+                let edge = self.float_choice.unwrap_or(&self.state.float_dock);
+                let mid = float.row(
+                    cx,
+                    L::t("set.dragFloatDock"),
+                    L::t("set.dragFloatDockHint"),
+                    232.,
+                    true,
+                );
+                float.child(panel(288., mid - 16., 232., 32., 8., skin::DIALOG));
+                for (i, side) in ["right", "left", "top", "bottom"].into_iter().enumerate() {
+                    let active = edge == side || (edge.is_empty() && i == 0);
+                    float.child(click(
+                        at(292. + i as f32 * 56., mid - 12., 56., 24.)
+                            .rounded(px(5.))
+                            .when(active, |s| strong(s.bg(rgb(TINT))))
+                            .child(center(
+                                28.,
+                                12.,
+                                56.,
+                                L::t(&format!("set.dragFloatDock.{side}")),
+                                12.,
+                                if active { TEAL } else { SUB },
+                            )),
+                        86500 + i,
+                        cx,
+                        move |s, _, _| s.float_choice = Some(side),
+                    ));
+                }
+            }
+            root = float.place(root, &mut top);
+        }
+        (self.target_card(root, top, cx), [lang_anchor, sort_anchor, 0.])
+    }
+    /// 外观：字体、主题、圆角和图标。
+    fn look_page(&self, mut root: Div, mut top: f32, cx: &mut Context<Self>) -> (Div, f32) {
+        use forms::{END, Group};
+        let mut look = Group::new();
         let cy = look.row(cx, L::t("set.uiFont"), String::new(), 264., false);
         let font_anchor = top + cy - 16.;
         let saved = self.prefs.general.ui_font.as_deref().unwrap_or(&self.state.ui_font);
@@ -352,51 +430,6 @@ impl Ui {
         }
         root = look.place(root, &mut top);
 
-        root = self.launch_controls(root, &mut top, cx);
-
-        let show_float = self.demo || self.state.available.contains(&"dragfloat");
-        if show_float {
-            let mut float = Group::new();
-            let mid = float.row(
-                cx,
-                L::t("set.dragFloat"),
-                L::t("set.dragFloatHint"),
-                40.,
-                false,
-            );
-            float.child(self.switch(13, mid - 10., cx));
-            if self.options.get(13) == Some(&true) {
-                let edge = self.float_choice.unwrap_or(&self.state.float_dock);
-                let mid = float.row(
-                    cx,
-                    L::t("set.dragFloatDock"),
-                    L::t("set.dragFloatDockHint"),
-                    232.,
-                    true,
-                );
-                float.child(panel(288., mid - 16., 232., 32., 8., skin::DIALOG));
-                for (i, side) in ["right", "left", "top", "bottom"].into_iter().enumerate() {
-                    let active = edge == side || (edge.is_empty() && i == 0);
-                    float.child(click(
-                        at(292. + i as f32 * 56., mid - 12., 56., 24.)
-                            .rounded(px(5.))
-                            .when(active, |s| strong(s.bg(rgb(TINT))))
-                            .child(center(
-                                28.,
-                                12.,
-                                56.,
-                                L::t(&format!("set.dragFloatDock.{side}")),
-                                12.,
-                                if active { TEAL } else { SUB },
-                            )),
-                        86500 + i,
-                        cx,
-                        move |s, _, _| s.float_choice = Some(side),
-                    ));
-                }
-            }
-            root = float.place(root, &mut top);
-        }
         if self.state.finder_installed {
             let mut finder = Group::new();
             let mid = finder.row(
@@ -414,7 +447,7 @@ impl Ui {
             ));
             root = finder.place(root, &mut top);
         }
-        (self.target_card(root, top, cx), [lang_anchor, sort_anchor, font_anchor])
+        (root.h(px(top + 12.)), font_anchor)
     }
     fn launch_controls(&self, root: Div, top: &mut f32, cx: &mut Context<Self>) -> Div {
         let g = &self.prefs.general;

@@ -498,37 +498,6 @@ fn dashed(x: f32, y: f32, r: f32, turn: f32, spinner: bool) -> Div {
         .size_full(),
     )
 }
-pub(super) fn pointer(x: f32, base: f32, below: bool, side: bool) -> Div {
-    at(x - 7., base - 7., 14., 14.).child(
-        canvas(
-            |_, _, _| (),
-            move |b, _, win, _| {
-                let sign = if below { 1. } else { -1. };
-                for fill in [true, false] {
-                    let mut path = if fill {
-                        PathBuilder::fill()
-                    } else {
-                        PathBuilder::stroke(px(1.))
-                    };
-                    let at = |x: f32, y: f32| {
-                        let tip = px(7. + sign * y);
-                        b.origin + if side { point(tip, px(x)) } else { point(px(x), tip) }
-                    };
-                    path.move_to(at(0., -1.));
-                    path.line_to(at(7., 6.));
-                    path.line_to(at(14., -1.));
-                    if fill {
-                        path.close()
-                    }
-                    if let Ok(p) = path.build() {
-                        win.paint_path(p, rgb(if fill { BG } else { 0x45958f }))
-                    }
-                }
-            },
-        )
-        .size_full(),
-    )
-}
 impl Ui {
     // Snapshot fixtures use exactly the same renderer as live protocol events.
     pub fn fixture(&mut self, response: usize) {
@@ -544,13 +513,14 @@ impl Ui {
                 r"C:\Users\me\Documents\Plan.pdf".into(),
             ];
         }
+        let preview = std::env::var("NEKODROP_DEMO_PREVIEW").unwrap_or_default();
         self.state.version = 1;
         self.state.online = !self.offline;
         self.state.devices = if self.offline {
             Vec::new()
         } else {
             vec![
-                json!({"id":"phone","name":"iPhone","deviceKind":"phone","state":if response==3{"sent"}else{""},"status":match response{2=>L::t("req.declined"),3=>L::t("req.received"),_=>String::new()},"ask":if response<2{json!({"id":"demo","wants":L::f("ask.wants",&[&L::f("what.photos",&[&3])]),"receiving":response==1,"progress":0.6,"status":format!("{} · 46.2 MB/s",L::f("req.receivingPct",&[&0.6]))})}else{serde_json::Value::Null}}),
+                json!({"id":"phone","name":"iPhone","deviceKind":"phone","state":if response==3{"sent"}else{""},"status":match response{2=>L::t("req.declined"),3=>L::t("req.received"),_=>String::new()},"ask":if response<2{json!({"id":"demo","wants":L::f("ask.wants",&[&L::f("what.photos",&[&3])]),"receiving":response==1,"totalBytes":12_845_056,"icon":preview,"progress":0.6,"status":format!("{} · 46.2 MB/s",L::f("req.receivingPct",&[&0.6]))})}else{serde_json::Value::Null}}),
                 json!({"id":"mac","name":"MacBook Air","deviceKind":"laptop","busy":true,"progress":0.42,"status":format!("{} · 48.5 MB/s",L::f("send.sending",&[&0.42]))}),
                 json!({"id":"pad","name":"iPad Pro","deviceKind":"tablet","state":"sent","status":L::t("send.sent")}),
                 json!({"id":"pro","name":"iPhone 15 Pro Max","state":"declined","status":L::t("send.declined")}),
@@ -599,14 +569,32 @@ impl Ui {
             let hwnd = placement::handle(win) as _;
             unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }
         };
-        let (fade, clock) = self.scene.sample(now, mode, animate, self.still);
+        // An indeterminate ring turns; everything else about a transfer
+        // follows its progress packets and is fine at the halo's rate.
+        let spinning = animate && self.state.devices.iter().any(|p| {
+            nearby::transferring(p)
+                && if p["ask"]["receiving"] == true { &p["ask"]["progress"] } else { &p["progress"] }
+                    .as_f64().unwrap_or(0.) <= 0.
+        });
+        let breathing = self.scene.breathing(self.state.devices.len(), animate) || transferring && animate;
+        let (fade, clock) = self.scene.sample(now, mode, breathing, self.still);
         if fade < 1. {
             d = d.top(px(8. * (1. - fade))).opacity(fade);
             win.request_animation_frame();
         }
         if mode == 0 {
-            // Use GPUI's frame callback, not an independent 28/36 ms timer.
-            if animate { win.request_animation_frame(); }
+            if spinning {
+                win.request_animation_frame();
+            } else if breathing && self.scene.arm() {
+                cx.spawn(async move |weak, cx| {
+                    cx.background_executor().timer(motion::Scene::TICK).await;
+                    let _ = weak.update(cx, |s, cx| {
+                        s.scene.ticked();
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
             let labels = self.radar_captions(width, r, cx);
             let breath = clock.filter(|_| ready || transferring)
                 .map(|t| motion::hub_breath(t, skin::style().dark));
@@ -1034,7 +1022,7 @@ impl Ui {
             } else {
                 stage_height_for(self.mode, n, width - 2. * side, layout)
             };
-            motion::slide(win,cx,"stage-height",target,self.still).round()
+            motion::reflow(win,cx,"stage-height",target,self.still).round()
         };
         let (root, top) = if send {
             (root, top)
@@ -1102,7 +1090,7 @@ impl Ui {
             chip_y + 32.
         };
         let tray_extra=extra;
-        let extra=motion::slide(win,cx,"tray-height",extra,self.still).round();
+        let extra=motion::reflow(win,cx,"tray-height",extra,self.still).round();
         let recent_count = self.records.iter().filter(|r| r.sent == (self.tab == 1)).take(3).count();
         let nearby_h = stage_top + h;
         let files_h = 60. + extra;

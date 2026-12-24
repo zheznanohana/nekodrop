@@ -371,7 +371,9 @@ impl Ui {
             };
             let mut popup = panel(231., menu_y, 290., h, 8., CARD)
                 .shadow(motion::popup_shadow(1.))
-                .occlude();
+                .occlude()
+                .id("trusted-picker")
+                .overflow_hidden();
             if recent.is_empty() {
                 popup = popup.child(txt(12., 19., 268., L::t("set.trustedAddNone"), 12., SUB))
             }
@@ -407,7 +409,8 @@ impl Ui {
                         cx.notify()
                     }),
                 ))
-                .child(popup)
+                .child(motion::unfold(popup, "trusted-picker-open", menu_y, h,
+                    menu_y < trusted_top, self.still))
         }
         d
     }

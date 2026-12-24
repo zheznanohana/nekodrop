@@ -640,7 +640,7 @@ impl Ui {
                     }),
                 ),
         )
-        .child(popup)
+        .child(motion::rise(popup, "links-dialog", (h - height) / 2., self.still))
     }
 }
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 use super::*;
-use radar::{arc, disc, node, pointer};
+use radar::{arc, disc, node};
 fn default_badge(x:f32,y:f32)->Div{
     disc(x,y,8.,TEAL).border(px(1.5)).border_color(rgb(BG)).child(icon(6.5,6.5,"\u{e735}",8.,ON_ACCENT))
 }
@@ -18,34 +18,31 @@ pub(super) fn peer_status(peer: &serde_json::Value) -> std::borrow::Cow<'_, str>
     }
 }
 
-// Place side offers outside the central computer's 80px exclusion zone.
-fn offer_span(w:f32, h:f32, x:f32, top:f32, height:f32, wide:bool) -> (f32,f32) {
-    let mid = w * 0.5;
-    let hub = super::radar::hub_y(h);
-    let near_hub = top < hub + 54. && top + height > hub - 40.;
-    let width = if wide { 224. } else { 140. };
-    if !near_hub || mid < 180. {
-        return ((x - width * 0.5).clamp(4., (w - width - 4.).max(4.)),width);
-    }
-    let width = width.min(mid - 47.);
-    let left = if x >= mid - 6. {
-        (x - width*0.5).max(mid + 40.).min(w - width - 7.)
-    } else {
-        (x - width*0.5).min(mid - 40. - width).max(7.)
-    };
-    (left,width)
+// A request is the one thing on this page that waits for the person. It takes
+// the centre of the radar, over the hub, and fits every stage the page can have.
+const REQUEST_W: f32 = 300.;
+const REQUEST_H: f32 = 196.;
+fn request_box(w: f32, h: f32) -> (f32, f32, f32, f32) {
+    let (bw, bh) = (REQUEST_W.min(w - 24.), REQUEST_H.min(h - 16.));
+    ((w - bw) * 0.5, (h - bh) * 0.5, bw, bh)
 }
 
 #[cfg(test)]
 #[::core::prelude::v1::test]
-fn radar_request_clears_hub_and_panel_edges() {
-    for x in [56.,108.,189.,275.,328.] {
-        for wide in [false,true] {
-            let (left,width) = offer_span(386.,376.,x,151.,94.,wide);
-            assert!(left >= 7. && left + width <= 379.);
-            assert!(left >= 233. || left + width <= 153.);
+fn request_is_centred_and_inside_every_stage() {
+    for w in [340., 394., 406., 514.] {
+        for h in [274., 328., 332., 376., 428.] {
+            let (x, y, bw, bh) = request_box(w, h);
+            assert!((x * 2. + bw - w).abs() < 0.01 && (y * 2. + bh - h).abs() < 0.01);
+            assert!(x >= 12. && y >= 8. && bh >= 190.);
         }
     }
+}
+
+/// "12.3 MB", or nothing when the sender did not say.
+fn offer_size(ask: &serde_json::Value) -> String {
+    ask["totalBytes"].as_u64().filter(|n| *n > 0)
+        .map(nekodrop_core::history::TransferRecord::format_bytes).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -86,7 +83,110 @@ pub(super) fn transferring(p: &serde_json::Value) -> bool {
         || (p["busy"] == true && (incoming || p["state"] != "sent"))
 }
 
+fn device_glyph(p: &serde_json::Value) -> &'static str {
+    match field(p, "deviceKind") {
+        "laptop" => "\u{e7f8}",
+        "desktop" => "\u{e7f4}",
+        "tablet" => "\u{e70a}",
+        _ => "\u{e8ea}",
+    }
+}
+fn mix(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
 impl Ui {
+    // A device that has just left: a still picture of it, without a control.
+    fn departed(&self, mut d: Div, w: f32, h: f32, r: f32, radar: bool, win: &Window) -> Div {
+        let layout = skin::layout();
+        for t in self.tracks.values() {
+            let Some(alpha) = t.leaving(self.still) else { continue };
+            win.request_animation_frame();
+            let name = field(&t.last, "name").to_owned();
+            let glyph = device_glyph(&t.last);
+            let scale = 0.88 + 0.12 * alpha;
+            d = d.child(if radar {
+                let (dx, dy) = t.position(r, false);
+                at(w / 2. + dx - 56., super::radar::hub_y(h) + dy - 29., 112., 93.)
+                    .opacity(alpha)
+                    .child(disc(56., 29., 25. * scale, 0xffffff).border_1().border_color(rgb(0xd1d1d1)))
+                    .child(icon(56., 29., glyph, 19. * scale, INK))
+                    .child(center(56., 67., 112., name, 12.5, INK).font_weight(FontWeight::MEDIUM))
+            } else {
+                let (x, y, width, height) = self.cell(t.slot(true).1, w, layout);
+                let grid = self.mode == 2;
+                let (a, ay) = if grid { (width / 2., 29.) } else { (30., height * 0.5 - 1.) };
+                panel(x, y, width, height, 8., CARD)
+                    .opacity(alpha)
+                    .child(disc(a, ay, 18. * scale, TINT))
+                    .child(icon(a, ay, glyph, 15. * scale, TEAL))
+                    .child(strong(if grid { center(a, ay + 33., width - 8., name, 13., INK) }
+                        else { txt(60., height * 0.5 - 11., width - 184., name, 13., INK) }))
+            });
+        }
+        d
+    }
+    fn cell(&self, i: usize, w: f32, layout: skin::Layout) -> (f32, f32, f32, f32) {
+        if self.mode == 2 {
+            let cols = layout.resolve_grid_columns(w);
+            let (height, gap) = layout.grid_metrics();
+            let width = (w - gap * (cols - 1) as f32) / cols as f32;
+            ((i % cols) as f32 * (width + gap), (i / cols) as f32 * (height + gap), width, height)
+        } else {
+            let (height, gap) = layout.list_metrics();
+            (0., i as f32 * (height + gap), w, height)
+        }
+    }
+    fn request(&self, w: f32, h: f32, win: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let asks = |p: &&serde_json::Value| !field(&p["ask"], "id").is_empty() && p["ask"]["receiving"] != true;
+        let waiting = self.state.devices.iter().filter(asks).count();
+        let (i, p) = self.state.devices.iter().enumerate().find(|(_, p)| asks(p))?;
+        let ask = &p["ask"];
+        let rid = field(ask, "id");
+        let age = self.tracks.get(field(p, "id")).map_or(1., |t| t.offer.elapsed().as_secs_f32());
+        let t = if self.still { 1. } else { motion::ease(age / motion::BASE) };
+        if t < 1. { win.request_animation_frame(); }
+        let (surface, content) = motion::popup_alphas(t);
+        let (x, y, bw, bh) = request_box(w, h);
+        let mut bg = rgb(BG);
+        bg.a = surface;
+        let mut edge = rgb(TEAL);
+        edge.a = 0.55 * surface;
+        let mut veil = rgb(PANEL);
+        veil.a = 0.62 * surface;
+        let size = offer_size(ask);
+        let text_x = 100.;
+        let text_w = bw - text_x - 16.;
+        let preview = field(ask, "icon");
+        let tile = at(16., 16., 72., 72.).rounded(px(10.)).overflow_hidden().bg(rgb(TINT));
+        let tile = if preview.is_empty() {
+            tile.child(icon(36., 36., "\u{e896}", 28., TEAL))
+        } else {
+            tile.child(img(std::path::PathBuf::from(preview)).size_full()
+                .rounded(px(10.)).object_fit(ObjectFit::Cover))
+        };
+        let half = (bw - 32. - 8.) * 0.5;
+        let by = bh - 48.;
+        let body = div().relative().size_full().opacity(content)
+            .child(tile)
+            .child(strong(txt(text_x, 27., text_w - if waiting > 1 { 34. } else { 0. },
+                field(p, "name").to_owned(), 15., INK)))
+            .when(waiting > 1, |d| d.child(numeric(txt(bw - 48., 27., 34.,
+                format!("1/{waiting}"), 12., SUB)).justify_end()))
+            .child(at(text_x, 40., text_w, 36.).overflow_hidden()
+                .text_size(px(13.)).line_height(px(18.)).text_color(rgb(INK))
+                .child(field(ask, "wants").to_owned()))
+            .when(!size.is_empty(), |d| d.child(numeric(txt(text_x, 86., text_w, size, 12., SUB))))
+            .child(txt(16., 116., bw - 32., field(p, "protocolLabel").to_owned(), 12., SUB))
+            .child(self.answer(i, rid, false, 16., by, half, 32. / 25., cx))
+            .child(self.answer(i, rid, true, 24. + half, by, half, 32. / 25., cx));
+        Some(div()
+            // Only quiets the radar behind it. A running transfer can still be cancelled.
+            .child(at(0., 0., w, h).rounded(px(skin::card_radius(12.))).bg(veil))
+            .child(at(x, y + 10. * (1. - t), bw, bh)
+                .bg(bg).rounded(px(12.)).border_1().border_color(edge)
+                .shadow(motion::popup_shadow(t)).occlude().child(body)))
+    }
     pub fn nearby(
         &self,
         mut d: Div,
@@ -99,6 +199,7 @@ impl Ui {
         let peers = &self.state.devices;
         let n = peers.len();
         if n == 0 {
+            d = self.departed(d, w, h, r, self.mode == 0, win);
             let (title, hint) = if self.live.is_none() && !self.demo {
                 (L::t("demo.readOnly"), String::new())
             } else if self.state.version == 0 {
@@ -138,7 +239,6 @@ impl Ui {
         } else {
             (n as f32 * list_stride - list_gap).max(0.)
         }));
-        let mut bubbles = vec![];
         for (i, p) in peers.iter().enumerate() {
             let id = field(p, "id");
             let ask = &p["ask"];
@@ -146,12 +246,7 @@ impl Ui {
             let incoming = !rid.is_empty();
             let waiting = incoming && ask["receiving"] != true;
             let name = field(p, "name").to_owned();
-            let glyph = match field(p, "deviceKind") {
-                "laptop" => "\u{e7f8}",
-                "desktop" => "\u{e7f4}",
-                "tablet" => "\u{e70a}",
-                _ => "\u{e8ea}",
-            };
+            let glyph = device_glyph(p);
             let receiving = incoming && !waiting;
             let done = !incoming && p["state"] == "sent";
             let busy = p["busy"] == true;
@@ -175,17 +270,16 @@ impl Ui {
             let age = track.map_or(1., |t| t.born.elapsed().as_secs_f32());
             let offer = track.map_or(1., |t| t.offer.elapsed().as_secs_f32());
             let enter = if animated {
-                motion::ease(age / 0.2)
-            } else {
-                1.
-            };
-            let fade = if animated {
-                motion::ease(offer / 0.2)
+                motion::ease(age / motion::BASE)
             } else {
                 1.
             };
             let progress = track.map_or(0., |t| t.value(receiving, !animated));
-            let status=peer_status(p).into_owned();
+            let mut status=peer_status(p).into_owned();
+            if waiting && !radar {
+                let size = offer_size(ask);
+                if !size.is_empty() { status = format!("{status} · {size}"); }
+            }
             if animated
                 && ((radar
                     && (waiting && offer < 2.4
@@ -275,98 +369,11 @@ impl Ui {
                 }
                 if p["isDefault"]==true {item=item.child(default_badge(56.+19.*scale,29.-19.*scale));}
                 d = d.child(self.device(item, i, p, cx));
-                if waiting {
-                    let k = 0.93 + 0.07 * fade;
-                    let alpha = if animated { (offer / 0.2).min(1.) } else { 1. };
-                    let text = field(ask, "wants");
-                    let wide = text.chars().count() > 11;
-                    let bh = if !wide { 70. } else if n == 4 { 76. } else { 94. };
-                    let below = y < bh + if self.page == Main { 55. } else { 35. };
-                    let top = if below { y + 55. } else { y - 36. - bh };
-                    let (left, bw) = offer_span(w, h, x, top, bh, wide);
-                    // With a single sender, point sideways at the avatar instead
-                    // of letting the tail float over an empty part of the orbit.
-                    let bw = if n == 1 { bw.min((w - x - 46.).max(116.)) } else { bw };
-                    let side = n == 1 && x + 39. + bw <= w - 5.;
-                    let left = if side { x + 39. } else { left + bw * (1. - k) * 0.5 };
-                    let top = if side {
-                        // End above the sender's name, including long names.
-                        (y + 24. - bh * k).max(8.)
-                    } else if below { top } else { top + bh * (1. - k) };
-                    let (bw, bh) = (bw * k, bh * k);
-                    let tip = x.clamp(left + 15., left + bw - 15.);
-                    let (surface, content) = motion::popup_alphas(alpha);
-                    let mut bg = rgb(BG);
-                    bg.a *= surface;
-                    let mut frame = rgb(0x45958f);
-                    frame.a *= surface;
-                    let bubble = at(left, top, bw, bh)
-                        .bg(bg)
-                        .rounded(px(10. * k))
-                        .border_1()
-                        .border_color(frame)
-                        .shadow(motion::popup_shadow(alpha))
-                        .child(
-                            div()
-                                .relative()
-                                .size_full()
-                                .opacity(content)
-                                .child(
-                                    at(
-                                        6. * k,
-                                        if wide && n == 4 { 3. * k } else if wide { 8. * k } else { 12. * k },
-                                        bw - 12. * k,
-                                        bh - 42. * k,
-                                    )
-                                    .overflow_hidden()
-                                    .text_center()
-                                    .text_color(rgb(INK))
-                                    .text_size(px(12. * k))
-                                    .line_height(px(17. * k))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(text.to_string()),
-                                )
-                                .child(self.answer(
-                                    i,
-                                    rid,
-                                    true,
-                                    8. * k,
-                                    bh - 38. * k,
-                                    bw / 2. - 12. * k,
-                                    k,
-                                    cx,
-                                ))
-                                .child(self.answer(
-                                    i,
-                                    rid,
-                                    false,
-                                    bw / 2. + 2. * k,
-                                    bh - 38. * k,
-                                    bw / 2. - 12. * k,
-                                    k,
-                                    cx,
-                                )),
-                        );
-                    bubbles.push(bubble);
-                    let arrow = if side {
-                        pointer(left, y.clamp(top + 15., top + bh - 15.), false, true)
-                    } else {
-                        pointer(tip, top + if below { 0. } else { bh }, !below, false)
-                    };
-                    bubbles.push(arrow.opacity(alpha));
-                }
             } else {
-                let (x, y, width, height) = if grid {
-                    let card_w = (w - grid_gap * (cols - 1) as f32) / cols as f32;
-                    (
-                        (i % cols) as f32 * (card_w + grid_gap),
-                        (i / cols) as f32 * grid_stride,
-                        card_w,
-                        grid_h,
-                    )
-                } else {
-                    (0., i as f32 * list_stride, w, list_h)
-                };
+                let (from, to, moved) = track.map_or((i, i, 1.), |t| t.slot(!animated));
+                let (fx, fy, ..) = self.cell(from, w, layout);
+                let (x, y, width, height) = self.cell(to, w, layout);
+                let (x, y) = (mix(fx, x, moved), mix(fy, y, moved));
                 let mut row = panel(x, y + 4.*(1.-enter), width, height, 8., if waiting { TINT } else { CARD })
                     .border_color(rgb(if waiting { TEAL } else { EDGE }))
                     .opacity(if unsupported && !incoming && !busy { 0.75 * enter } else { enter });
@@ -454,6 +461,7 @@ impl Ui {
             }
         }
         if !radar {
+            list = self.departed(list, w, h, r, false, win);
             return d.child(
                 at(0., 0., w, h)
                     .id("peers")
@@ -462,6 +470,7 @@ impl Ui {
                     .child(list.on_scroll_wheel(cx.listener(Self::wheel_peer))),
             );
         }
-        d.children(bubbles)
+        d = self.departed(d, w, h, r, true, win);
+        d.children(self.request(w, h, win, cx))
     }
 }

@@ -147,7 +147,7 @@ impl Render for Confirm {
         let title_x = PAD_X + pill_w + 8.;
         let title_w = (WIDTH - 40. - title_x - 8.).max(0.);
         let primary = self.primary.clone();
-        div()
+        keyboard::root(div())
             .size_full()
             .relative()
             .overflow_hidden()
@@ -156,7 +156,8 @@ impl Render for Confirm {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(
                 |s, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
-                    "enter" => s.accept(w, cx),
+                    // With a button focused, Enter presses that button.
+                    "enter" if s.focus.is_focused(w) => s.accept(w, cx),
                     "escape" => s.cancel(w),
                     _ => {}
                 },

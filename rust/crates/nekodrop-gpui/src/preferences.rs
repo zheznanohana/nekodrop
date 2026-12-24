@@ -413,7 +413,8 @@ impl Ui {
                     let mut menu = panel(360.,source_y-4.-mh,160.,mh,6.,CARD)
                         .shadow(motion::popup_shadow(1.))
                         .occlude()
-                        .id(("update-source-picker", 0usize));
+                        .id(("update-source-picker", 0usize))
+                        .overflow_hidden();
                     for (i, (value, name)) in choices.into_iter().enumerate() {
                         let sel = i == selected;
                         let mut row = at(4., 4. + i as f32 * 28., 152., 28.).rounded(px(5.));
@@ -441,7 +442,8 @@ impl Ui {
                                 cx.notify()
                             }),
                         ))
-                        .child(menu);
+                        .child(motion::unfold(menu, "update-source-open",
+                            source_y - 4. - mh, mh, true, self.still));
                 }
             }
             _ => {}
@@ -886,7 +888,8 @@ impl Ui {
                 body = body.child(entry.child(txt(10., 15., 179., e.label(), 12., INK)));
             }
             menu = menu.child(body);
-            list = list.child(menu);
+            list = list.child(motion::unfold(menu, ("relay-picker-open", which as usize),
+                pm, mh, !down, self.still));
         }
         (list, h)
     }

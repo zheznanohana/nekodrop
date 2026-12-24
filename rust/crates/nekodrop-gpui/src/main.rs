@@ -149,7 +149,7 @@ fn click<T: 'static>(
     cx: &mut Context<T>,
     f: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
 ) -> Stateful<Div> {
-    // Keep the label opaque; give filled controls a quiet edge on hover.
+    // Keep the label opaque while hovering; filled controls get a quiet edge.
     let mut d=d;
     let filled=d.style().background.is_some();
     let hover=if filled { d.hover(|s|s.border_color(rgb(SUB)).opacity(0.96)) }
@@ -160,9 +160,11 @@ fn press<T:'static>(
     d:Div,id:usize,cx:&mut Context<T>,
     f:impl Fn(&mut T,&mut Window,&mut Context<T>)+'static,
 )->Stateful<Div>{
-    d.id(("control", id))
+    // A press has to be seen under a fingertip as well: the control sinks to
+    // two thirds, against 0.8 while hovering.
+    keyboard::stop(d.id(("control", id)))
         .cursor_pointer()
-        .active(|s|s.opacity(0.82))
+        .active(|s|s.opacity(0.62))
         .on_click(cx.listener(move |s, _, w, c| {
             f(s, w, c);
             c.notify()
@@ -228,6 +230,7 @@ struct Ui {
     links_ui:linked::Panel,
     plugin_peer:Option<(String,String,f32,f32)>,
     recv_popup: Option<Instant>,
+    flyout: Option<flyout::Host>,
     contacts: bool,
     accent: String,
     hub: usize,
@@ -296,6 +299,7 @@ impl Ui {
             links_ui:Default::default(),
             plugin_peer:None,
             recv_popup: None,
+            flyout: None,
             contacts: false,
             accent: if demo { "teal".into() } else { String::new() },
             hub: if has("--snapshot") { 2 } else { 0 },
@@ -470,6 +474,7 @@ impl Ui {
         child.plugin_peer=None;
         if page!=Send{child.links_ui=Default::default();}
         child.recv_popup = None;
+        child.flyout = None;
         child.quick_popup = None;
         child.language_open = None;
         child.tab = 0;
@@ -685,7 +690,8 @@ impl Render for Ui {
         let content = if self.page == Main {
             let content=self.status_button(content,height,cx);
             let content=self.appearance_button(content,width,height,cx);
-            self.quick_menu(self.receive_menu(content, height, w, cx), height, w, cx)
+            let content=self.receive_button(content,height,cx);
+            self.status_menus(content, height, w, cx)
         } else {
             content
         };
@@ -697,9 +703,9 @@ impl Render for Ui {
         let content=self.peer_options(content,width,height,cx);
         let content = self.links_overlay(content,width,height,cx);
         let content = self.note(content, width, height, cx);
-        let background=material::root(w,cx,matches!(self.page,Main|Send));
+        let background=material::background(w,cx);
         let content=self.panel_frame(content,w).bg(background);
-        let content = self.track_thumb(content, cx);
+        let content = keyboard::root(self.track_thumb(content, cx));
         if self.nav.tab.is_none() && matches!(self.page, Main | Send) {
             // MainWindow.xaml.cs:352 / SendWindow.xaml.cs:74 bind Ctrl+V to paste.
             content.on_key_down(cx.listener(|s, e: &KeyDownEvent, _w, cx| {
@@ -827,6 +833,8 @@ mod input;
 mod live;
 mod mcp;
 mod apps;
+mod flyout;
+mod keyboard;
 mod race;
 mod motion;
 mod nearby;

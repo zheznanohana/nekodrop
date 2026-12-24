@@ -55,21 +55,8 @@ fn channel_tip(wifi: &serde_json::Value, demo: bool) -> String {
 }
 
 impl Ui {
-    pub fn quick_menu(&self, mut root: Div, height: f32, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let bottom_header = skin::layout().header == skin::HeaderPosition::Bottom;
-        let open = self.quick_popup.is_some();
-        let p = motion::glide_to(
-            w,
-            cx,
-            "quick-popup",
-            if open { 1. } else { 0. },
-            self.still,
-            if open { 0.21 } else { 0.15 },
-        );
-        if !open && p <= 0.005 {
-            return root;
-        }
-        let (surface, content) = motion::popup_alphas(p);
+    /// The status menu and its height.
+    pub fn quick_body(&self, cx: &mut Context<Self>) -> (Div, f32) {
         let allow = self.options.first() == Some(&true);
         let auto = self.state.auto_accept.as_str();
         let accept = matches!(auto, "contacts" | "everyone");
@@ -104,7 +91,7 @@ impl Ui {
                     } else if accept {
                         s.dispatch(live::Action::Settings(auto_patch(!accept)))
                     } else {
-                        confirm::open(
+                        s.on_panel(w, cx, move |_, w, cx| confirm::open(
                             cx,
                             w,
                             L::t("recv.autoAcceptAsk"),
@@ -112,7 +99,7 @@ impl Ui {
                             move |s, _cx| {
                                 s.dispatch(live::Action::Settings(auto_patch(!accept)))
                             },
-                        )
+                        ))
                     }
                 },
             ));
@@ -198,7 +185,7 @@ impl Ui {
                 .child(txt(4., 15., 231., L::t("aid.checkAccount"), 12., RED));
             menu = menu.child(click(account, 71126, cx, |s, w, cx| {
                 s.quick_popup = None;
-                s.navigate(Some(2), w, cx);
+                s.on_panel(w, cx, |s, w, cx| s.navigate(Some(2), w, cx));
             }));
             y += 30.;
         }
@@ -222,42 +209,7 @@ impl Ui {
                     s.dispatch(live::Action::Report)
                 },
             ));
-        if open {
-            root = root.child(div().absolute().size_full().occlude().on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, _, _, cx| {
-                    s.quick_popup = None;
-                    cx.notify()
-                }),
-            ));
-        }
-        let full_h = y + 54.;
-        let cur_h = full_h * (0.92 + 0.08 * p);
-        let mut bg = rgb(BG);
-        bg.a *= surface;
-        let mut edge = rgb(EDGE);
-        edge.a *= surface;
-        let popup_y = if bottom_header {
-            (height - 44. - cur_h + 8. * (1. - p)).max(6.)
-        } else {
-            44. - 8. * (1. - p)
-        };
-        root.child(
-            at(
-                if skin::mac() { 188. } else { 134. },
-                popup_y,
-                264.,
-                cur_h,
-            )
-            .bg(bg)
-            .rounded(px(12.))
-            .border_1()
-            .border_color(edge)
-            .overflow_hidden()
-            .shadow(motion::popup_shadow(p))
-            .when(open, |d| d.occlude())
-            .child(menu.opacity(content)),
-        )
+        (menu, y + 54.)
     }
 }
 #[cfg(test)]

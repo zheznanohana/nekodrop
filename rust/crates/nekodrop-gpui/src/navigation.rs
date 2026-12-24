@@ -189,43 +189,68 @@ pub struct Nav {
     pub client: Option<f32>,
     pages: Option<Pages>,
     leaving: Option<Entity<Ui>>,
-    change: Option<(Instant, f32)>,
+    change: Option<Change>,
     hot: Option<usize>,
     pub bar_h: f32,
     plugin_order: Option<Vec<String>>,
     rail_hold: Option<RailHold>,
 }
 
-// Slide two fixed-width pages across the seam. Neither one is ever
-// laid out at an intermediate width, even if a transition is reversed.
+// One settings page replacing another: the old one fades out in place, then
+// the new one fades in. `to` is the page still waiting for its turn.
+#[derive(Clone, Copy)]
+struct Change {
+    start: Instant,
+    to: Option<usize>,
+}
+impl Change {
+    const OUT: f32 = 0.08;
+    const IN: f32 = 0.16;
+    fn alpha(self) -> f32 {
+        let t = self.start.elapsed().as_secs_f32();
+        if self.to.is_some() {
+            1. - (t / Self::OUT).min(1.)
+        } else {
+            motion::smooth(t / Self::IN)
+        }
+    }
+    fn done(self) -> bool {
+        self.to.is_none() && self.start.elapsed().as_secs_f32() >= Self::IN
+    }
+}
+
+// The window grows around two pages that stand still on the screen. Neither
+// one is ever laid out at an intermediate width, even if a transition is
+// reversed: the page being left fades first, the other one after it.
 #[derive(Clone, Copy)]
 struct Pages {
     home: f32,
     full: f32,
+    // The right edge is the one that stays put.
     right: bool,
 }
 impl Pages {
     fn progress(self, width: f32) -> f32 {
         ((width - self.home) / (self.full - self.home)).clamp(0., 1.)
     }
-    fn positions(self, width: f32, rail: f32, hidden: bool) -> (f32, f32, f32) {
+    /// Opacity of the home page and of the settings page.
+    fn alphas(self, width: f32) -> (f32, f32) {
         let t = self.progress(width);
-        let home = self.home - if hidden { 0. } else { RAIL };
-        let settings = self.full
-            - if hidden {
-                0.
-            } else {
-                (self.full - forms::WIDTH).clamp(RAIL, 176.)
-            };
-        let viewport = width - rail;
-        let (x, y) = if self.right {
-            let seam = viewport - home * (1. - t);
-            (seam, seam - settings)
-        } else {
-            let seam = viewport - settings * t;
-            (seam - home, seam)
+        (1. - motion::smooth(t / 0.4), motion::smooth((t - 0.5) / 0.5))
+    }
+    /// Home width, then the left edge of each page inside the workspace. The
+    /// workspace itself starts after a rail on the left.
+    fn positions(self, width: f32, rail: f32, hidden: bool, right_rail: bool) -> (f32, f32, f32) {
+        let end = if hidden { 0. } else { (self.full - forms::WIDTH).clamp(RAIL, 176.) };
+        let start = if hidden { 0. } else { RAIL };
+        let (home, settings) = (self.home - start, self.full - end);
+        let rest = |page: f32, own: f32| match (self.right, right_rail) {
+            (true, false) => width - rail - page,
+            (true, true) => width - own - page,
+            (false, false) => own - rail,
+            (false, true) => 0.,
         };
-        (home, x, y + (settings - forms::WIDTH).max(0.) * 0.5)
+        (home, rest(home, start), rest(settings, end) + (settings - forms::WIDTH).max(0.) * 0.5)
     }
 }
 
@@ -331,13 +356,7 @@ impl Nav {
                     placement::surface_size(hwnd, backing, now.height());
                     placement::present(hwnd);
                     let start = Instant::now();
-                    let duration = if strip_only {
-                        0.24
-                    } else if wide {
-                        0.34
-                    } else {
-                        0.30
-                    };
+                    let duration = if strip_only { motion::BASE } else { motion::SLOW };
                     while last != rect {
                         if cancel.upgrade().is_none() {
                             return;
@@ -445,6 +464,7 @@ impl Ui {
         editor.glide = Default::default();
         editor.thumb_drag = None;
         editor.prefs = Default::default();
+        editor.prefs.general.look = self.demo && std::env::args().any(|a| a == "--look");
         editor.edit.init(cx, editor.name.clone());
         editor.start = Instant::now();
         self.nav.editor = Some(cx.new(move |cx| {
@@ -488,14 +508,47 @@ impl Ui {
         if old.is_none() != to.is_none() {
             self.nav.resize(w, to.is_some(), self.demo, self.still, cx)
         }
-        self.nav.change = (old.is_some() && to.is_some())
-            .then(|| (Instant::now(), if to > old { 1. } else { -1. }));
+        let swap = old.is_some() && to.is_some() && !self.still;
+        let change = self.nav.change.take();
         self.quick_popup = None;
         self.recv_popup = None;
         self.plugin_peer = None;
         self.thumb_drag = None;
         w.blur();
-        if old == Some(WIFI) {
+        if swap {
+            self.flush_editor(cx);
+            self.nav.tab = to;
+            // A second click while the old page is still fading only changes
+            // where the fade leads. During the fade in, go back from there.
+            let start = match change {
+                Some(Change { start, to: Some(_) }) => start,
+                other => {
+                    cx.spawn(async move |weak, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs_f32(Change::OUT))
+                            .await;
+                        let _ = weak.update(cx, |s, cx| {
+                            if let Some(to) = s.nav.change.as_mut().and_then(|c| c.to.take()) {
+                                s.show_tab(Some(to), cx);
+                                s.nav.change = Some(Change { start: Instant::now(), to: None });
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                    let gone = (1. - other.map_or(1., Change::alpha)) * Change::OUT;
+                    let now = Instant::now();
+                    now.checked_sub(std::time::Duration::from_secs_f32(gone)).unwrap_or(now)
+                }
+            };
+            self.nav.change = Some(Change { start, to });
+        } else {
+            self.show_tab(to, cx);
+        }
+        cx.notify()
+    }
+    fn show_tab(&mut self, to: Option<usize>, cx: &mut Context<Self>) {
+        if to != Some(WIFI) {
             self.nav.wireless = None;
         }
         if to == Some(WIFI) {
@@ -520,7 +573,6 @@ impl Ui {
             })
         }
         self.nav.tab = to;
-        cx.notify()
     }
     pub(super) fn nav_vertical_insets(&self, cx: &App) -> (f32, f32) {
         let layout = skin::layout();
@@ -617,7 +669,7 @@ impl Ui {
             "rail-visibility",
             if self.nav.hidden { 0. } else { 1. },
             self.still,
-            0.23,
+            motion::BASE,
         );
         // The actual native width is the clock for a rail-only reveal.
         // Growing the window and the rail by exactly the same amount keeps
@@ -663,24 +715,27 @@ impl Ui {
         let order = rail_indices(&self.state.apps, show_mcp, order);
         let app_tabs: Vec<_> = self.state.apps.items().map(|(i,p)|(i+1,p.name.clone(),p.glyph())).collect();
         let current = self.nav.tab.map_or(0, |i| i + 1);
-        let mut offset = 0.;
-        if let Some((start, dir)) = self.nav.change {
-            let t = (start.elapsed().as_secs_f32() / 0.24).min(1.);
-            if t < 1. && !self.still {
-                let eased = placement::bezier(t, (0.16, 1., 0.3, 1.));
-                offset = dir * 10. * (1. - eased);
-                w.request_animation_frame()
-            } else {
+        let mut page_alpha = 1.;
+        if let Some(change) = self.nav.change {
+            if change.done() {
                 self.nav.change = None
+            } else {
+                page_alpha = change.alpha();
+                w.request_animation_frame()
             }
         }
         let expansion = self
             .nav
             .pages
             .map_or(if wide { 1. } else { 0. }, |p| p.progress(width));
+        // Home needs three ways out. The other pages belong to settings and
+        // join the rail as it opens.
+        let short = |i: usize| i == 0 || i == 1 || i == WIFI + 1;
+        let others = motion::smooth((expansion - 0.5) / 0.5);
         let dark = skin::style().dark;
         let mut wash = rgb(PANEL);
-        wash.a = if dark { 0.36 } else { 0.46 };
+        // Over blur the cards alone separate from the backdrop.
+        wash.a = if material::blurred() { 0. } else if dark { 0.36 } else { 0.46 };
         let radius = skin::card_radius(15.);
         let scale = w.scale_factor();
         let snap = |v: f32| (v * scale).round() / scale;
@@ -695,7 +750,7 @@ impl Ui {
             self.nav.bar_h = bar_h;
             let bar_y = layout.horizontal_bar_y(height, bar_h);
             let (top_inset, bottom_inset) = layout.vertical_insets(bar_h);
-            let mut positions: Vec<(usize, f32)> = Vec::with_capacity(order.len());
+            let mut positions: Vec<(usize, f32)> = Vec::with_capacity(3);
             let mut seps = Vec::new();
             let mut cx_pos = 10.;
             for (rank, &i) in order.iter().enumerate() {
@@ -703,31 +758,25 @@ impl Ui {
                     seps.push(cx_pos + 2.);
                     cx_pos += 7.;
                 }
-                positions.push((i, cx_pos));
+                let home_x = match i { 0 => 10., 1 => 55., _ => 93. };
+                if short(i) {
+                    positions.push((i, home_x + (cx_pos - home_x) * expansion));
+                } else if others > 0. {
+                    positions.push((i, cx_pos));
+                }
                 cx_pos += 38.;
             }
+            if expansion == 0. { cx_pos = 131.; }
             let total_w = (cx_pos + 6.).max(width);
             let active_target = positions
                 .iter()
                 .find(|(i, _)| *i == current)
                 .map_or(10., |(_, x)| *x);
-            let ax = motion::glide_to(w, cx, "rail-active-x", active_target, self.still, 0.22);
-            let trailing = motion::glide_to(w, cx, "rail-tail-x", active_target, self.still, 0.28);
-            let length = (trailing - ax).clamp(-12., 12.);
-            let mut bar = div()
-                .child(at(ax, 6., 34., 32.).rounded(px(9.)).bg(rgb(TINT)))
-                .child(
-                    at(
-                        ax + 9. + length.min(0.),
-                        35.,
-                        16. + length.abs(),
-                        3.,
-                    )
-                    .rounded_full()
-                    .bg(rgb(TEAL)),
-                );
-            for sx in seps {
-                bar = bar.child(at(sx, 12., 1., 20.).bg(rgb(EDGE)));
+            let ax = motion::slide(w, cx, "rail-active-x", active_target, self.still);
+            let mut bar = div().child(at(ax, 6., 34., 32.).rounded(px(9.)).bg(rgb(TINT)));
+            for (n, sx) in seps.into_iter().enumerate() {
+                bar = bar.child(at(sx, 12., 1., 20.).bg(rgb(EDGE))
+                    .opacity(if n == 0 { 1. } else { others }));
             }
             for (i, item_x) in positions {
                 let (label, glyph) = if let Some((_, name, glyph)) = app_tabs.iter().find(|t| t.0 == i) {
@@ -747,7 +796,8 @@ impl Ui {
                     self.still,
                 );
                 let lift = if self.still { 0. } else { t };
-                let mut row = at(item_x, 6., 34., 32.).rounded(px(9.)).overflow_hidden();
+                let mut row = at(item_x, 6., 34., 32.).rounded(px(9.)).overflow_hidden()
+                    .opacity(if short(i) { 1. } else { others });
                 let covered = (1. - (ax - item_x).abs() / 34.).clamp(0., 1.);
                 let hover_a = 0.68 * t * (1. - covered);
                 if hover_a > 0.005 {
@@ -785,8 +835,7 @@ impl Ui {
                 }
                 let suppress_click = self.nav.rail_hold.as_ref().is_some_and(|h|
                     h.phase != HoldPhase::Waiting && rail_key(i, &self.state.apps).as_ref() == Some(&h.owner));
-                let button = row
-                    .id(("control", 124000 + i))
+                let button = keyboard::stop(row.id(("control", 124000 + i)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |s, _, w, cx| {
                         if suppress_click { return; }
@@ -857,16 +906,8 @@ impl Ui {
                 48.
             };
             let item_w = (rail - 12.).max(36.);
-            let reveal = motion::glide_to(
-                w,
-                cx,
-                "rail-labels",
-                if wide { 1. } else { 0. },
-                self.still,
-                0.19,
-            );
-            let text = ((rail - 80.) / 96.).clamp(0., 1.)
-                * if self.nav.pages.is_some() { 1. } else { reveal };
+            // Labels come in with the page they belong to, once there is room.
+            let text = if rail < 120. { 0. } else { others };
             let (rail_y, rail_span_h) = layout.side_rail_band(height);
             let rows = 10. + (show_mcp as u8 as f32) + app_tabs.len() as f32;
             let rail_height = (rail_span_h + 40.).max(88. + 19. * rows);
@@ -880,37 +921,27 @@ impl Ui {
                     50. + step * rank as f32 + if rank >= 5 { 2. * gap } else if rank > 0 { gap } else { 0. }
                 }
             };
-            let pos = |i: usize| rank_y(order.iter().position(|id|*id==i).unwrap_or(0));
-            let y = motion::glide_to(w, cx, "rail-active", pos(current), self.still, 0.22);
-            // Keep hit targets fixed while the active marker travels.
-            let trailing = motion::glide_to(w, cx, "rail-tail", pos(current), self.still, 0.28);
-            let length = (trailing - y).clamp(-12., 12.);
-            let pill_x = if right_rail { 4. } else { 8. };
-            let accent_x = if right_rail {
-                pill_x + item_w - 3.
-            } else {
-                pill_x
+            // On home the three entries sit at the top and bottom whatever order
+            // the user gave the full list, and travel to their own rows from there.
+            let pos = |i: usize| {
+                let own = rank_y(order.iter().position(|id| *id == i).unwrap_or(0));
+                if !short(i) || expansion >= 1. { return own; }
+                let home = rank_y(match i { 0 => 0, 1 => 1, _ => order.len() - 1 });
+                home + (own - home) * expansion
             };
-            let mut bar = div()
-                .child(at(pill_x, y, item_w, h).rounded(px(9.)).bg(rgb(TINT)))
-                .child(
-                    at(
-                        accent_x,
-                        y + h / 2. - 8. + length.min(0.),
-                        3.,
-                        16. + length.abs(),
-                    )
-                    .rounded_full()
-                    .bg(rgb(TEAL)),
-                );
+            // Keep hit targets fixed while the active marker travels.
+            let y = motion::slide(w, cx, "rail-active", pos(current), self.still);
+            let pill_x = if right_rail { 4. } else { 8. };
+            let mut bar = div().child(at(pill_x, y, item_w, h).rounded(px(9.)).bg(rgb(TINT)));
             if gap >= 6. {
                 for i in [1, 5, order.len()-2] {
                     bar = bar.child(
-                        at(16., rank_y(i) - gap / 2. - 3., (rail - 32.).max(24.), 1.).bg(rgb(EDGE)),
+                        at(16., rank_y(i) - gap / 2. - 3., (rail - 32.).max(24.), 1.).bg(rgb(EDGE))
+                            .opacity(if i == 1 { 1. } else { others }),
                     )
                 }
             }
-            for &i in &order {
+            for &i in order.iter().filter(|i| short(**i) || others > 0.) {
                 let (label, glyph) =
                     if let Some((_, name, icon)) = app_tabs.iter().find(|t| t.0 == i) {
                         (name.clone(), *icon)
@@ -929,7 +960,8 @@ impl Ui {
                     self.still,
                 );
                 let lift = if self.still { 0. } else { t };
-                let mut row = at(pill_x, pos(i), item_w, h).rounded(px(9.)).overflow_hidden();
+                let mut row = at(pill_x, pos(i), item_w, h).rounded(px(9.)).overflow_hidden()
+                    .opacity(if short(i) { 1. } else { others });
                 // Crossfade the hover fill out smoothly as the sliding active pill arrives
                 // instead of dropping it on the click frame before the pill gets here.
                 let covered = (1. - (y - pos(i)).abs() / h.max(1.)).clamp(0., 1.);
@@ -983,8 +1015,7 @@ impl Ui {
                 }
                 let suppress_click = self.nav.rail_hold.as_ref().is_some_and(|h|
                     h.phase != HoldPhase::Waiting && rail_key(i, &self.state.apps).as_ref() == Some(&h.owner));
-                let button = row
-                    .id(("control", 124000 + i))
+                let button = keyboard::stop(row.id(("control", 124000 + i)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |s, _, w, cx| {
                         if suppress_click { return; }
@@ -1058,20 +1089,23 @@ impl Ui {
                 .or_else(|| self.nav.wireless.clone())
                 .or_else(|| self.nav.editor.clone())
         {
-            let (home, hx, sx) = pages.positions(width, rail_for_pages, hide_for_pages);
-            let body = self.main_view(
-                at(snap(hx), 0., home.max(420.), height),
+            let (home, hx, sx) = pages.positions(width, rail_for_pages, hide_for_pages, right_rail);
+            let (home_alpha, pane_alpha) = pages.alphas(width);
+            let body = (home_alpha > 0.).then(|| self.main_view(
+                at(snap(hx), 0., home.max(420.), height).opacity(home_alpha),
                 home.max(420.),
                 height,
                 w,
                 cx,
-            );
+            ));
+            let pane = (pane_alpha > 0.).then(|| at(snap(sx), 0., forms::WIDTH, height)
+                .opacity(pane_alpha * page_alpha).child(pane));
             let (top_inset, bottom_inset) = self.nav_vertical_insets(cx);
             return root.child(
                 at(ws_x, 0., ws_w, height)
                     .overflow_hidden()
-                    .child(body)
-                    .child(at(snap(sx), 0., forms::WIDTH, height).child(pane))
+                    .children(body)
+                    .children(pane)
                     .child(at(0., top_inset, ws_w, (height - top_inset - bottom_inset).max(1.)).occlude()),
             );
         }
@@ -1081,7 +1115,7 @@ impl Ui {
             ws_w.max(420.)
         };
         let margin = ((ws_w - column) / 2.).max(0.);
-        let view = at(margin, offset, column, height).flex_shrink_0();
+        let view = at(margin, 0., column, height).flex_shrink_0().opacity(page_alpha);
         let content = if let Some(wifi) = self.nav.wireless.as_ref() {
             view.child(wifi.clone())
         } else if let Some(ed) = self.nav.editor.as_ref().filter(|_| wide) {
@@ -1104,26 +1138,46 @@ mod tests {
     use super::fit;
     use nekodrop_win_shell::chrome::PixelRect;
     #[test]
-    fn pages_keep_native_widths_and_share_one_seam() {
+    fn pages_stand_still_while_the_window_grows() {
         for right in [true, false] {
-            let pages = super::Pages {
-                home: 468.,
-                full: 728.,
-                right,
-            };
-            for i in 0..=260 {
-                let width = 468. + i as f32;
-                let rail = 48. + 128. * pages.progress(width);
-                let (home, x, y) = pages.positions(width, rail, false);
-                assert_eq!(home, 420.);
-                let (a, b, c) = if right {
-                    (y, y + 552. - x, x + home)
-                } else {
-                    (x, x + home - y, y + 552.)
-                };
-                assert!(a <= 0.001 && b.abs() < 0.001 && c >= width - rail - 0.001);
+            for right_rail in [true, false] {
+                let pages = super::Pages { home: 468., full: 728., right };
+                let mut seen: Option<(f32, f32)> = None;
+                for i in 0..=260 {
+                    let width = 468. + i as f32;
+                    let rail = 48. + 128. * pages.progress(width);
+                    let (home, x, y) = pages.positions(width, rail, false, right_rail);
+                    assert_eq!(home, 420.);
+                    // To screen coordinates: past a left rail, and with the
+                    // left edge moving when the right one is anchored.
+                    let origin = if right { 728. - width } else { 0. }
+                        + if right_rail { 0. } else { rail };
+                    let (x, y) = (x + origin, y + origin);
+                    let (a, b) = *seen.get_or_insert((x, y));
+                    assert!((x - a).abs() < 0.001 && (y - b).abs() < 0.001);
+                    if i == 0 || i == 260 {
+                        let rest = if i == 0 { x } else { y } - origin;
+                        assert!(rest.abs() < 0.001);
+                    }
+                    let (home, settings) = pages.alphas(width);
+                    assert!(home == 0. || settings == 0.);
+                }
+                assert_eq!(pages.alphas(468.), (1., 0.));
+                assert_eq!(pages.alphas(728.), (0., 1.));
             }
         }
+    }
+    #[test]
+    fn page_change_fades_out_then_in() {
+        let now = std::time::Instant::now();
+        let at = |ms, to| super::Change {
+            start: now.checked_sub(std::time::Duration::from_millis(ms)).unwrap(),
+            to,
+        };
+        assert!(at(0, Some(3)).alpha() > 0.8 && at(200, Some(3)).alpha() == 0.);
+        // Never finished while the next page has not been put in.
+        assert!(!at(500, Some(3)).done());
+        assert!(at(0, None).alpha() < 0.2 && at(200, None).alpha() == 1. && at(200, None).done());
     }
     #[test]
     fn anchored_motion_is_continuous_and_reversible() {

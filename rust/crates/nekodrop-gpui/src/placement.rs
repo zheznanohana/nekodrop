@@ -507,7 +507,7 @@ impl Ui {
             return content;
         }
         let (opacity, y) = if let Some(t) = self.panel.closing {
-            let progress = fluent(t.elapsed().as_secs_f32() / 0.14, false);
+            let progress = fluent(t.elapsed().as_secs_f32() / motion::FAST, false);
             if progress >= 1. {
                 w.remove_window();
             }
@@ -515,7 +515,7 @@ impl Ui {
         } else {
             let main = self.page == Main;
             let progress = fluent(
-                self.panel.shown.elapsed().as_secs_f32() / if main { 0.26 } else { 0.18 },
+                self.panel.shown.elapsed().as_secs_f32() / motion::BASE,
                 true,
             );
             if progress >= 1. {

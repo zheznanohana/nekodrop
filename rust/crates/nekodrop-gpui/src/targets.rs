@@ -191,7 +191,8 @@ impl Ui {
                         d.open = false;
                     }));
                 }
-                content = content.child(menu);
+                content = content.child(motion::unfold(menu, "nearby-targets-open",
+                    top, h, top < pick_y, self.still));
             }
         } else {
             content = content.child(select.opacity(0.5)).child(add.opacity(0.5));

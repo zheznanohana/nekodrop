@@ -17,7 +17,7 @@ impl Edit {
             text: value,
             secret: false,
             limit: None,
-            focus: Some(cx.focus_handle()),
+            focus: Some(cx.focus_handle().tab_index(0).tab_stop(true)),
             selection: end..end,
             marked: None,
         }

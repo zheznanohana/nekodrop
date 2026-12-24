@@ -55,20 +55,19 @@ fn change(mode: usize) -> serde_json::Value {
     }
 }
 impl Ui {
-    pub(super) fn receive_menu(&self, root: Div, height: f32, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let layout = skin::layout();
-        let header_y = layout.header_y(height);
-        let bottom_header = layout.header == skin::HeaderPosition::Bottom;
-        let enabled = self.options.get(10) == Some(&true);
-        let signed = self.state.apple_present;
-        let mode = if self.options.first() == Some(&false) {
+    fn receive_mode(&self) -> usize {
+        if self.options.first() == Some(&false) {
             0
-        } else if enabled && signed && self.contacts {
+        } else if self.options.get(10) == Some(&true) && self.state.apple_present && self.contacts {
             1
         } else {
             2
-        };
-        let mut root = root.child(click(
+        }
+    }
+    pub(super) fn receive_button(&self, root: Div, height: f32, cx: &mut Context<Self>) -> Div {
+        let header_y = skin::layout().header_y(height);
+        let mode = self.receive_mode();
+        root.child(click(
             at(if skin::mac(){96.}else{42.}, header_y + 5.5, 28., 28.).child(radar::mark(
                 14.,
                 14.,
@@ -82,20 +81,13 @@ impl Ui {
                     s.recv_popup = Some(Instant::now())
                 }
             },
-        ));
-        let open = self.recv_popup.is_some();
-        let p = motion::glide_to(
-            w,
-            cx,
-            "recv-popup",
-            if open { 1. } else { 0. },
-            self.still,
-            if open { 0.21 } else { 0.15 },
-        );
-        if !open && p <= 0.005 {
-            return root;
-        }
-        let (surface, content) = motion::popup_alphas(p);
+        ))
+    }
+    /// The receive menu and its height.
+    pub(super) fn receive_body(&self, cx: &mut Context<Self>) -> (Div, f32) {
+        let enabled = self.options.get(10) == Some(&true);
+        let signed = self.state.apple_present;
+        let mode = self.receive_mode();
         let hint = if !enabled {
             L::t("recv.enableHint")
         } else if !signed {
@@ -131,7 +123,7 @@ impl Ui {
             menu = menu.child(press(row, 71010 + i, cx, move |s, w, cx| {
                 s.recv_popup = None;
                 if i == 1 && !s.state.apple_present {
-                    s.navigate(Some(2),w,cx);
+                    s.on_panel(w, cx, |s, w, cx| s.navigate(Some(2), w, cx));
                     return;
                 }
                 if s.demo {
@@ -163,28 +155,46 @@ impl Ui {
             );
             y += h + 6.;
         }
+        (menu, y + 12.)
+    }
+    /// Either menu drawn inside the panel, over an opaque surface.
+    pub(super) fn inline_menu(
+        &self,
+        mut root: Div,
+        kind: flyout::Kind,
+        open: bool,
+        height: f32,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = motion::glide_to(
+            w,
+            cx,
+            ("status-menu", kind as usize),
+            if open { 1. } else { 0. },
+            self.still,
+            if open { motion::BASE } else { motion::FAST },
+        );
+        if !open && p <= 0.005 {
+            return root;
+        }
+        let (surface, content) = motion::popup_alphas(p);
+        let (menu, full_h) = self.flyout_body(kind, cx);
         if open {
             root = root.child(div().absolute().size_full().occlude().on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|s, _, _, cx| {
-                    s.recv_popup = None;
-                    cx.notify()
-                }),
+                cx.listener(|s, _, _, cx| s.close_menus(cx)),
             ));
         }
-        let full_h = y + 12.;
         let cur_h = full_h * (0.92 + 0.08 * p);
         let mut bg = rgb(BG);
         bg.a *= surface;
         let mut edge = rgb(EDGE);
         edge.a *= surface;
-        let popup_y = if bottom_header {
-            (height - 44. - cur_h + 8. * (1. - p)).max(6.)
-        } else {
-            44. - 8. * (1. - p)
-        };
+        let (at_, up) = self.flyout_at(kind, height);
+        let y = if up { (at_.y - cur_h + 8. * (1. - p)).max(6.) } else { at_.y - 8. * (1. - p) };
         root.child(
-            at(12., popup_y, 264., cur_h)
+            at(at_.x, y, flyout::WIDTH, cur_h)
                 .bg(bg)
                 .rounded(px(12.))
                 .border_1()

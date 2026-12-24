@@ -21,6 +21,15 @@ pub fn enabled() -> bool {
         true
     }
 }
+// Three steps for the whole client: feedback under the pointer, a control or
+// menu changing state, and a page or section changing place.
+pub const FAST: f32 = 0.12;
+pub const BASE: f32 = 0.2;
+pub const SLOW: f32 = 0.32;
+pub fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
 pub fn ease(u: f32) -> f32 {
     super::placement::fluent(u, true)
 }
@@ -125,6 +134,12 @@ pub struct Peer {
     hover: Track,
     rx: Track,
     tx: Track,
+    // Row in the list or grid. The rows below a departed device close the gap.
+    slot: (usize, usize),
+    slot_start: Instant,
+    // Last frame of a device that has left the roster, kept for its fade.
+    pub last: Value,
+    left: Option<Instant>,
 }
 // Interpolate the bearing, not the chord: the avatar stays on the guide
 // even when a second roster update interrupts the first animation.
@@ -151,7 +166,7 @@ impl Peer {
     }
     fn hover_at(&self, now: Instant) -> f32 {
         let h = &self.hover;
-        h.from + (h.to - h.from) * (now.duration_since(h.since).as_secs_f32() / 0.15).min(1.)
+        h.from + (h.to - h.from) * (now.duration_since(h.since).as_secs_f32() / FAST).min(1.)
     }
     pub fn highlight(&self, still: bool) -> f32 {
         if still {
@@ -168,12 +183,13 @@ impl Peer {
         }
     }
     pub fn moving(&self) -> bool {
-        (self.from != self.to && self.position_start.elapsed().as_secs_f32() < 0.22)
-            || self.born.elapsed().as_secs_f32() < 0.2
-            || (!self.id.is_empty() && self.offer.elapsed().as_secs_f32() < 0.22)
+        (self.from != self.to && self.position_start.elapsed().as_secs_f32() < SLOW)
+            || (self.slot.0 != self.slot.1 && self.slot_start.elapsed().as_secs_f32() < SLOW)
+            || self.born.elapsed().as_secs_f32() < BASE
+            || (!self.id.is_empty() && self.offer.elapsed().as_secs_f32() < BASE)
             || self.rx.since.elapsed().as_secs_f32() < 0.25
             || self.tx.since.elapsed().as_secs_f32() < 0.25
-            || self.hover.since.elapsed().as_secs_f32() < 0.15
+            || self.hover.since.elapsed().as_secs_f32() < FAST
             || (self.done && self.completed.elapsed().as_secs_f32() < 0.78)
     }
 
@@ -181,9 +197,20 @@ impl Peer {
         let p = if still {
             1.
         } else {
-            ease(self.position_start.elapsed().as_secs_f32() / 0.22)
+            ease(self.position_start.elapsed().as_secs_f32() / SLOW)
         };
         on_arc(self.from, self.to, p, r)
+    }
+    /// Previous row, current row and how far the row has moved between them.
+    pub fn slot(&self, still: bool) -> (usize, usize, f32) {
+        let t = if still { 1. } else { smooth(self.slot_start.elapsed().as_secs_f32() / SLOW) };
+        (self.slot.0, self.slot.1, t)
+    }
+    /// Remaining opacity of a departed device; `None` for one still present
+    /// and for one whose fade is over.
+    pub fn leaving(&self, still: bool) -> Option<f32> {
+        let t = self.left.filter(|_| !still)?.elapsed().as_secs_f32() / BASE;
+        (t < 1.).then(|| 1. - smooth(t))
     }
 
     pub fn value(&self, rx: bool, still: bool) -> f32 {
@@ -198,7 +225,13 @@ impl Peer {
 pub type Tracks = HashMap<String, Peer>;
 pub fn sync(tracks: &mut Tracks, devices: &[Value]) {
     let now = Instant::now();
-    tracks.retain(|id, _| devices.iter().any(|v| v["id"] == id.as_str()));
+    tracks.retain(|id, p| {
+        if devices.iter().any(|v| v["id"] == id.as_str()) {
+            // Back after its fade ended: enter again like a new device.
+            return p.left.take().is_none_or(|t| now.duration_since(t).as_secs_f32() < BASE);
+        }
+        now.duration_since(*p.left.get_or_insert(now)).as_secs_f32() < BASE
+    });
     for (i, v) in devices.iter().enumerate() {
         let target = crate::radar::node(i, devices.len(), 1.);
         let new = || Track {
@@ -221,7 +254,18 @@ pub fn sync(tracks: &mut Tracks, devices: &[Value]) {
                 hover: new(),
                 rx: new(),
                 tx: new(),
+                slot: (i, i),
+                slot_start: now,
+                last: Value::Null,
+                left: None,
             });
+        if p.slot.1 != i {
+            p.slot = (p.slot.1, i);
+            p.slot_start = now;
+        }
+        if p.last != *v {
+            p.last = v.clone();
+        }
         if target != p.to {
             p.from = p.position(1., false);
             p.to = target;
@@ -279,6 +323,28 @@ mod tests {
         }
     }
     #[test]
+    fn departed_device_fades_and_the_rows_below_close_up() {
+        use serde_json::json;
+        let (a, b) = (json!({"id":"a","name":"A"}), json!({"id":"b","name":"B"}));
+        let mut tracks = Tracks::default();
+        sync(&mut tracks, &[a.clone(), b.clone()]);
+        assert!(tracks["a"].leaving(false).is_none());
+        sync(&mut tracks, std::slice::from_ref(&b));
+        assert!(tracks["a"].leaving(false).is_some_and(|alpha| alpha > 0.5));
+        assert!(tracks["a"].leaving(true).is_none());
+        assert_eq!(tracks["a"].last["name"], "A");
+        let (from, to, _) = tracks["b"].slot(false);
+        assert_eq!((from, to), (1, 0));
+        // Returning during the fade keeps the same entry.
+        sync(&mut tracks, &[a, b.clone()]);
+        assert!(tracks["a"].leaving(false).is_none());
+        sync(&mut tracks, std::slice::from_ref(&b));
+        let old = Instant::now().checked_sub(std::time::Duration::from_secs(1)).unwrap();
+        tracks.get_mut("a").unwrap().left = Some(old);
+        sync(&mut tracks, &[b]);
+        assert!(!tracks.contains_key("a"));
+    }
+    #[test]
     fn monotone_retarget() {
         let t = Instant::now();
         let mut a = Track {
@@ -309,8 +375,30 @@ pub struct Scene {
     switched: Option<Instant>,
     last_frame: Option<Instant>,
     phase: f32,
+    breaths: u32,
+    roster: usize,
+    waiting: bool,
 }
 impl Scene {
+    /// The halo says "still looking". Fifteen frames a second are plenty for a
+    /// 3.6 s breath, and it rests after a while: an open window must not keep
+    /// the GPU awake. A new device or returning to the window starts it again.
+    pub const TICK: std::time::Duration = std::time::Duration::from_millis(66);
+    const BREATHS: u32 = 6;
+    pub fn breathing(&mut self, roster: usize, ready: bool) -> bool {
+        if !ready || self.roster != roster {
+            self.breaths = 0;
+        }
+        self.roster = roster;
+        ready && self.breaths < Self::BREATHS
+    }
+    /// True when the caller has to arm the next tick. Never more than one.
+    pub fn arm(&mut self) -> bool {
+        !std::mem::replace(&mut self.waiting, true)
+    }
+    pub fn ticked(&mut self) {
+        self.waiting = false;
+    }
     pub fn sample(
         &mut self,
         now: Instant,
@@ -325,7 +413,7 @@ impl Scene {
             self.switched = None;
         }
         let age = |t| now.duration_since(t).as_secs_f32();
-        let fade = self.switched.map_or(1., |t| ease(age(t) / 0.22));
+        let fade = self.switched.map_or(1., |t| smooth(age(t) / BASE));
         if still || mode != 0 {
             self.last_frame = None;
             return (fade, None);
@@ -335,7 +423,11 @@ impl Scene {
         let last = self.last_frame.take();
         if ready {
             if let Some(prev) = last {
-                self.phase = (self.phase + age(prev).min(0.05)) % 3.6;
+                let next = self.phase + age(prev).min(0.12);
+                if next >= 3.6 {
+                    self.breaths += 1;
+                }
+                self.phase = next % 3.6;
             }
             self.last_frame = Some(now);
         }
@@ -403,10 +495,29 @@ mod timing {
         assert_eq!(at(40, 0, false, false).1, Some(0.032));
         assert_eq!(at(5000, 0, true, false).1, Some(0.032));
         let held = at(9000, 0, true, false).1.unwrap();
-        assert!((held - 0.082).abs() < 1e-5);
+        assert!((held - 0.152).abs() < 1e-5);
         assert_eq!(at(9010, 1, true, false), (0., None));
         assert_eq!(at(9040, 0, true, false), (0., Some(held)));
         assert_eq!(at(9260, 0, true, true), (1., None));
+    }
+    #[test]
+    fn halo_rests_after_six_breaths_and_wakes_for_a_device() {
+        let mut scene = Scene::default();
+        let t = Instant::now();
+        let mut ms = 0;
+        while scene.breathing(1, true) {
+            scene.sample(t + std::time::Duration::from_millis(ms), 0, true, false);
+            ms += 66;
+            assert!(ms < 30_000);
+        }
+        assert!((21_000..23_000).contains(&ms));
+        assert!(!scene.breathing(1, true));
+        assert!(scene.breathing(2, true));
+        assert!(!scene.breathing(2, false));
+        assert!(scene.breathing(2, true));
+        assert!(scene.arm() && !scene.arm());
+        scene.ticked();
+        assert!(scene.arm());
     }
 }
 
@@ -602,6 +713,7 @@ fn glide_refresh_rate_and_reversal() {
 /// Snapshots and reduced-motion windows need no frame callbacks.
 #[derive(Clone, Copy)]
 struct Slide {
+    curve: (f32, f32, f32, f32),
     duration: f32,
     from: f32,
     to: f32,
@@ -613,7 +725,7 @@ impl Slide {
         if t >= 1. {
             self.to
         } else {
-            self.from + (self.to - self.from) * super::placement::bezier(t, (0.16, 1., 0.3, 1.))
+            self.from + (self.to - self.from) * super::placement::bezier(t, self.curve)
         }
     }
     fn sample(&mut self, now: Instant, to: f32, duration: f32, still: bool) -> f32 {
@@ -638,7 +750,7 @@ pub fn slide(
     to: f32,
     still: bool,
 ) -> f32 {
-    glide_to(w, cx, key, to, still, 0.18)
+    glide_to(w, cx, key, to, still, BASE)
 }
 pub fn glide_to(
     w: &mut Window,
@@ -648,9 +760,32 @@ pub fn glide_to(
     still: bool,
     duration: f32,
 ) -> f32 {
+    travel_to(w, cx, key, to, still, duration, (0.16, 1., 0.3, 1.))
+}
+/// Whole sections changing height. The indicator curve covers most of the way
+/// in its first two frames, which reads as a jump on a 300 px card.
+pub fn reflow(
+    w: &mut Window,
+    cx: &mut gpui::App,
+    key: impl Into<gpui::ElementId>,
+    to: f32,
+    still: bool,
+) -> f32 {
+    travel_to(w, cx, key, to, still, SLOW, (0.4, 0., 0.2, 1.))
+}
+fn travel_to(
+    w: &mut Window,
+    cx: &mut gpui::App,
+    key: impl Into<gpui::ElementId>,
+    to: f32,
+    still: bool,
+    duration: f32,
+    curve: (f32, f32, f32, f32),
+) -> f32 {
     let now = Instant::now();
     let state = w.use_keyed_state(key, cx, |_, _| {
         std::cell::Cell::new(Slide {
+            curve,
             duration,
             from: to,
             to,
@@ -667,22 +802,57 @@ pub fn glide_to(
     pos
 }
 /// Surface and content opacities for an expanding popup menu at normalized
-/// progress `p` in `0..=1`. The surface reaches full opacity first so a
-/// translucent panel never lets its drop shadow bleed through the interior.
+/// progress `p` in `0..=1`. The text only starts once the surface is opaque:
+/// fading both together draws the menu over the text behind it.
 pub fn popup_alphas(p: f32) -> (f32, f32) {
     let p = p.clamp(0., 1.);
-    let s = (p / 0.55).min(1.);
-    let surface = s * s * (3. - 2. * s);
-    let c = ((p - 0.08) / 0.92).clamp(0., 1.);
-    let content = c * c * (3. - 2. * c);
-    (surface, content)
+    (smooth(p / 0.25), smooth((p - 0.25) / 0.75))
+}
+/// A dialog settling into place. It moves without fading, for the same reason.
+pub fn rise(
+    dialog: gpui::Div,
+    key: impl Into<gpui::ElementId>,
+    top: f32,
+    still: bool,
+) -> gpui::AnyElement {
+    use gpui::{Animation, AnimationExt, IntoElement, Styled};
+    if still {
+        return dialog.into_any_element();
+    }
+    let time = std::time::Duration::from_secs_f32(BASE);
+    dialog
+        .with_animation(key, Animation::new(time).with_easing(ease), move |d, t| {
+            d.top(px(top + 14. * (1. - t)))
+        })
+        .into_any_element()
+}
+/// Open a dropdown from its trigger edge. The surface is opaque from the first
+/// frame, so nothing underneath shines through.
+pub fn unfold(
+    menu: gpui::Stateful<gpui::Div>,
+    key: impl Into<gpui::ElementId>,
+    top: f32,
+    height: f32,
+    up: bool,
+    still: bool,
+) -> gpui::AnyElement {
+    use gpui::{Animation, AnimationExt, IntoElement, Styled};
+    if still {
+        return menu.into_any_element();
+    }
+    let time = std::time::Duration::from_secs_f32(BASE);
+    menu.with_animation(key, Animation::new(time).with_easing(ease), move |d, t| {
+        let h = height * (0.4 + 0.6 * t);
+        d.h(px(h)).top(px(if up { top + height - h } else { top }))
+    })
+    .into_any_element()
 }
 /// Elevation shadows synchronized with a popup's progress `p` in `0..=1`.
 /// Stays completely invisible while the surface is still becoming opaque
-/// (`p <= 0.18`), then blooms softly outward to avoid the 1-frame dark shadow
+/// (`p <= 0.25`), then blooms softly outward to avoid the 1-frame dark shadow
 /// flash GPUI produces when `.shadow_lg()` is paired with `.opacity()`.
 pub fn popup_shadow(p: f32) -> Vec<gpui::BoxShadow> {
-    let t = ((p.clamp(0., 1.) - 0.18) / 0.82).clamp(0., 1.);
+    let t = ((p.clamp(0., 1.) - 0.25) / 0.75).clamp(0., 1.);
     if t <= 0.001 {
         return Vec::new();
     }
@@ -709,6 +879,7 @@ fn indicator_retarget_and_reduced_motion() {
     let now = Instant::now();
     let ms = |n| now + std::time::Duration::from_millis(n);
     let mut s = Slide {
+        curve: (0.16, 1., 0.3, 1.),
         duration: 0.18,
         from: 0.,
         to: 0.,
@@ -725,7 +896,7 @@ fn indicator_retarget_and_reduced_motion() {
 #[test]
 fn popup_shadow_waits_for_surface_before_blooming() {
     assert!(popup_shadow(0.0).is_empty());
-    assert!(popup_shadow(0.18).is_empty());
+    assert!(popup_shadow(0.25).is_empty());
     let mid = popup_shadow(0.6);
     let full = popup_shadow(1.0);
     assert_eq!(mid.len(), 2);
@@ -733,6 +904,10 @@ fn popup_shadow_waits_for_surface_before_blooming() {
     assert!(mid[0].color.a > 0. && mid[0].color.a < full[0].color.a);
     let (s_early, c_early) = popup_alphas(0.3);
     assert!(s_early > c_early && s_early > 0.5);
+    for i in 0..=100 {
+        let (surface, content) = popup_alphas(i as f32 / 100.);
+        assert!(content == 0. || surface == 1.);
+    }
     assert_eq!(popup_alphas(1.0), (1., 1.));
 }
 

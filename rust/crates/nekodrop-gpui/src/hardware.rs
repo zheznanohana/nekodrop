@@ -435,7 +435,7 @@ impl Ui {
                 cx.notify()
             }),
         ))
-        .child(
+        .child(motion::unfold(
             panel(x, top, width, height, 7., CARD)
                 .occlude()
                 .shadow(motion::popup_shadow(1.))
@@ -443,7 +443,8 @@ impl Ui {
                 .overflow_y_scroll()
                 .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.stop_propagation()))
                 .child(body),
-        )
+            ("hardware-options-open", i), top, height, top < y, self.still,
+        ))
     }
     pub fn hardware_page(&self, cx: &mut Context<Self>) -> Div {
         let frame = &self.state.wifi;

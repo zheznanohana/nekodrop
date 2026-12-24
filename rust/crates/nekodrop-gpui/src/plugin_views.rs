@@ -159,9 +159,10 @@ impl Ui {
         let toggle=at(6.,6.,222.,32.)
             .child(icon(15.,16.,if pinned{"\u{e734}"}else{"\u{e735}"},12.,if pinned{SUB}else{TEAL}))
             .child(txt(32.,16.,187.,nekodrop_core::l10n::L::t(if pinned{"def.unsetMenu"}else{"def.setMenu"}),12.,INK));
+        let top = y.min(h - height - 6.).max(6.);
         let mut panel = panel(
             x.min(w - 241.).max(5.),
-            y.min(h - height - 6.).max(6.),
+            top,
             236.,
             height,
             9.,
@@ -169,6 +170,8 @@ impl Ui {
         )
         .shadow(motion::popup_shadow(1.))
         .occlude()
+        .id("peer-menu")
+        .overflow_hidden()
         .child(click(toggle,80999,cx,move|s,_,_|{
             s.plugin_peer=None;
             s.dispatch(Action::Transfer("toggle_default_device",json!({"deviceId":device_id})))
@@ -203,7 +206,7 @@ impl Ui {
                 cx.notify()
             }),
         ))
-        .child(panel)
+        .child(motion::unfold(panel, "peer-menu-open", top, height, false, self.still))
     }
 }
 struct Prompt {
@@ -249,7 +252,7 @@ impl Render for Prompt {
             TEAL,
             TINT,
         );
-        let mut d = div()
+        let mut d = keyboard::root(div())
             .relative()
             .size_full()
             .bg(material::background(w, cx))
