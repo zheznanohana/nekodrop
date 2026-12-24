@@ -564,7 +564,7 @@ impl Transfers {
                         let text=if info.total>0{percent("req.receivingPct",info.progress)}else{L::t("req.receiving")};
                         info.meter.label(text,s.show_transfer_speed)
                     }else{L::t("req.waiting")},"progress":info.progress,
-                    "receiving":info.receiving,"receiveProgressKnown":info.total>0,"totalBytes":info.total,"icon":info.icon.as_ref().map(|p|p.to_string_lossy())}))
+                    "receiving":info.receiving,"receiveProgressKnown":info.total>0,"totalBytes":info.total}))
             });
             let model=p.model.to_lowercase();
             let kind=if model.contains("pad")||model.contains("tablet"){"tablet"}else if model.contains("book")||model.contains("laptop"){"laptop"}

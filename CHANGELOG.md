@@ -9,7 +9,6 @@
 ## v3.6.4 (Preview / 预览版)
 
 ### 中文
-- **接收请求**：请求卡改在雷达中央显示，带缩略图、大小和更大的「接受／拒绝」按钮，不再挤在设备旁边盖住「本机」。同时有多个请求时显示序号。
 - **动效**：打开设置时窗口先展开，内容再淡入，页面不再左右滑动；设置分页先淡出再淡入；雷达与列表切换时，下方卡片平滑移动；设备离开时淡出，其余设备补位；下拉菜单统一从按钮处展开。时长统一为 120／200／320 毫秒，按下按钮的反馈更明显。
 - **省电**：空闲雷达的呼吸光晕降低刷新率，几次之后停下；有新设备或重新打开窗口时再继续。
 - **毛玻璃**：主窗口、历史等窗口统一使用亚克力，透出更多背景；状态菜单和接收菜单有自己的背景模糊。Windows 11 21H2 也支持。Windows 10 和关闭透明效果时改用带层次的纯色。主题包指定的材质不变。
@@ -28,7 +27,6 @@
 - **托盘与诊断**：资源管理器不可用时丢失的托盘更新会重试（#626）；Wi-Fi 正常但蓝牙控制器启动失败时，诊断报告会单独指出（#662）。
 
 ### English
-- **Receive requests** now appear in the centre of the radar with a thumbnail, the size and larger Accept and Decline buttons, instead of squeezing in beside the device and covering "This PC". Several waiting requests are numbered.
 - **Motion:** Opening Settings widens the window first and then fades the page in; pages no longer slide past each other. Settings tabs fade out and in. Cards below the radar move smoothly between radar and list. Departing devices fade while the others close up. Dropdowns unfold from their button. Durations are 120, 200 and 320 ms throughout, and a pressed button is easier to see.
 - **Power:** The idle radar's halo redraws less often and rests after a few breaths. A new device or returning to the window starts it again.
 - **Blur:** The main window, history and dialogs all use acrylic and let more of the background through. The status and receive menus have a blurred backdrop of their own. Windows 11 21H2 is included. Windows 10, or transparency switched off, gets shaded solid surfaces. Theme packs that name a material keep it.

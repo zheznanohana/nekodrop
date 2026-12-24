@@ -498,6 +498,37 @@ fn dashed(x: f32, y: f32, r: f32, turn: f32, spinner: bool) -> Div {
         .size_full(),
     )
 }
+pub(super) fn pointer(x: f32, base: f32, below: bool, side: bool) -> Div {
+    at(x - 7., base - 7., 14., 14.).child(
+        canvas(
+            |_, _, _| (),
+            move |b, _, win, _| {
+                let sign = if below { 1. } else { -1. };
+                for fill in [true, false] {
+                    let mut path = if fill {
+                        PathBuilder::fill()
+                    } else {
+                        PathBuilder::stroke(px(1.))
+                    };
+                    let at = |x: f32, y: f32| {
+                        let tip = px(7. + sign * y);
+                        b.origin + if side { point(tip, px(x)) } else { point(px(x), tip) }
+                    };
+                    path.move_to(at(0., -1.));
+                    path.line_to(at(7., 6.));
+                    path.line_to(at(14., -1.));
+                    if fill {
+                        path.close()
+                    }
+                    if let Ok(p) = path.build() {
+                        win.paint_path(p, rgb(if fill { BG } else { 0x45958f }))
+                    }
+                }
+            },
+        )
+        .size_full(),
+    )
+}
 impl Ui {
     // Snapshot fixtures use exactly the same renderer as live protocol events.
     pub fn fixture(&mut self, response: usize) {
@@ -513,14 +544,13 @@ impl Ui {
                 r"C:\Users\me\Documents\Plan.pdf".into(),
             ];
         }
-        let preview = std::env::var("NEKODROP_DEMO_PREVIEW").unwrap_or_default();
         self.state.version = 1;
         self.state.online = !self.offline;
         self.state.devices = if self.offline {
             Vec::new()
         } else {
             vec![
-                json!({"id":"phone","name":"iPhone","deviceKind":"phone","state":if response==3{"sent"}else{""},"status":match response{2=>L::t("req.declined"),3=>L::t("req.received"),_=>String::new()},"ask":if response<2{json!({"id":"demo","wants":L::f("ask.wants",&[&L::f("what.photos",&[&3])]),"receiving":response==1,"totalBytes":12_845_056,"icon":preview,"progress":0.6,"status":format!("{} · 46.2 MB/s",L::f("req.receivingPct",&[&0.6]))})}else{serde_json::Value::Null}}),
+                json!({"id":"phone","name":"iPhone","deviceKind":"phone","state":if response==3{"sent"}else{""},"status":match response{2=>L::t("req.declined"),3=>L::t("req.received"),_=>String::new()},"ask":if response<2{json!({"id":"demo","wants":L::f("ask.wants",&[&L::f("what.photos",&[&3])]),"receiving":response==1,"progress":0.6,"status":format!("{} · 46.2 MB/s",L::f("req.receivingPct",&[&0.6]))})}else{serde_json::Value::Null}}),
                 json!({"id":"mac","name":"MacBook Air","deviceKind":"laptop","busy":true,"progress":0.42,"status":format!("{} · 48.5 MB/s",L::f("send.sending",&[&0.42]))}),
                 json!({"id":"pad","name":"iPad Pro","deviceKind":"tablet","state":"sent","status":L::t("send.sent")}),
                 json!({"id":"pro","name":"iPhone 15 Pro Max","state":"declined","status":L::t("send.declined")}),
