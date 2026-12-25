@@ -22,6 +22,7 @@ static class RadioLaunchDump
         var profiles = CardCatalog.AllProfiles
             .Concat([CardCatalog.MatchActive(@"PCI\VEN_8086&DEV_7AF0&SUBSYS_00748086\3&1")!])
             .Concat([CardCatalog.Ax211Bz])
+            .Concat([CardCatalog.Ax211Arl])
             .Concat([CardCatalog.Be201Arl])
             .Concat(CardCatalog.ManualModels.Select(m => CardCatalog.ManualProfile(ManualId(m), m.Key)!))
             // A card picked by hand as a sibling model keeps its own chip's behaviour.

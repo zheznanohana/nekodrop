@@ -40,6 +40,13 @@ const AX211_BZ_SUBSYS_IDS: [&str; 4] = [
     r"PCI\VEN_8086&DEV_A840&SUBSYS_00988086",
     r"PCI\VEN_8086&DEV_A840&SUBSYS_009C8086",
 ];
+/// Arrow Lake AX211 (Bz/GF) in Intel's netwtw6e.inf (#30).
+const AX211_ARL_SUBSYS_IDS: [&str; 4] = [
+    r"PCI\VEN_8086&DEV_7740&SUBSYS_00908086",
+    r"PCI\VEN_8086&DEV_7740&SUBSYS_00948086",
+    r"PCI\VEN_8086&DEV_7740&SUBSYS_00988086",
+    r"PCI\VEN_8086&DEV_7740&SUBSYS_009C8086",
+];
 /// 8086:7740 on these subsystems is the Wi-Fi 7 BE201 (FM radio) on Arrow Lake
 /// (Intel's netwtw6e.inf, #347), not the AX203 (HR) or AX211 (GF) of the same ID.
 const BE201_ARL_SUBSYS_IDS: [&str; 4] = [
@@ -443,6 +450,10 @@ pub fn ax201_sof_hr_7a70_profile() -> AdapterProfile {
 /// AX211 (GF radio) sharing `8086:A840` with BE201 on subsystems `009[048C]8086` (#383).
 pub fn ax211_bz_profile() -> AdapterProfile {
     intel("A840", "AX211 (Bz, experimental)")
+}
+
+pub fn ax211_arl_profile() -> AdapterProfile {
+    intel("7740", "AX211 (Bz, experimental)")
 }
 
 /// BE201 (FM radio) on Arrow Lake-H CNVi `8086:7740`, subsystems `00E[048C]8086` (#347):
@@ -964,13 +975,17 @@ pub fn classify_instance_id_with_plugins(
         {
             return Some(ax211_bz_profile());
         }
+        if AX211_ARL_SUBSYS_IDS
+            .iter()
+            .any(|prefix| matches_prefix_id(instance_id, prefix))
+        {
+            return Some(ax211_arl_profile());
+        }
         if bus == RadioBus::Pci && vendor == "8086" && device == "7740"
             && BE201_ARL_SUBSYS_IDS
                 .iter()
                 .any(|prefix| matches_prefix_id(instance_id, prefix))
         {
-            // Arrow Lake-H CNVi: the FM subsystem IDs are the Wi-Fi 7 BE201 (#347);
-            // everything else on 7740 stays the built-in AX203 (HR).
             return Some(be201_arl_profile());
         }
         if bus == RadioBus::Pci && vendor == "8086" && device == "E440"
@@ -1529,10 +1544,19 @@ mod tests {
             assert!(matched.radio_family.is_none());
             assert_eq!(effective_mode(NetMode::Concurrent, &matched.capabilities), NetMode::Concurrent);
         }
-        // Other 7740 modules (HR, GF, bare, another vendor's subsystem, 5-digit)
+        for sub in ["0090", "0094", "0098", "009C", "009c"] {
+            let id = format!(r"PCI\VEN_8086&DEV_7740&SUBSYS_{sub}8086&REV_00\3&1");
+            let matched = match_active(&id).unwrap();
+            assert_eq!(matched, ax211_arl_profile(), "8086:7740 subsys {sub} must be AX211");
+            assert_eq!(matched.device_id, "7740");
+            assert_eq!(matched.capabilities, AdapterCapabilities::INTEL_DEFAULT);
+            assert!(!is_be201(&matched));
+        }
+        // Other 7740 modules (HR, bare, another vendor's subsystem, overlong IDs)
         // keep the built-in AX203 profile and its default capabilities.
         for id in [
-            r"PCI\VEN_8086&DEV_7740&SUBSYS_00948086&REV_00\3&1",
+            r"PCI\VEN_8086&DEV_7740&SUBSYS_00948087",
+            r"PCI\VEN_8086&DEV_7740&SUBSYS_009480861",
             r"PCI\VEN_8086&DEV_7740&SUBSYS_00748086&REV_00\3&1",
             r"PCI\VEN_8086&DEV_7740",
             r"PCI\VEN_8086&DEV_7740&SUBSYS_00E48087",
@@ -1540,7 +1564,7 @@ mod tests {
         ] {
             match match_active(id) {
                 Some(p) => {
-                    assert_ne!(p, be201_arl_profile(), "{id} must not be BE201");
+                    assert_eq!(p.family_name, "AX203 (Bz)", "{id} must stay AX203");
                     assert_eq!(p.capabilities, AdapterCapabilities::INTEL_DEFAULT, "{id}");
                 }
                 // 5-digit device IDs are not parsed at all.

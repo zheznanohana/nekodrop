@@ -345,11 +345,12 @@ public static class CardCatalog
         return functionId.Length == 2 && !functionId.Equals("02", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>8086:A840 on these subsystems is an AX211 (GF radio), not a BE201 (Intel's netwtw6e.inf, #383).</summary>
+    /// <summary>Intel's netwtw6e.inf identifies the AX211 (GF radio) on Lunar Lake and Arrow Lake (#383, #30).</summary>
     static readonly System.Text.RegularExpressions.Regex Ax211BzId = new(
-        @"^PCI\\VEN_8086&DEV_A840&SUBSYS_009[048C]8086(?=&|\\|$)",
+        @"^PCI\\VEN_8086&DEV_(?:A840|7740)&SUBSYS_009[048C]8086(?=&|\\|$)",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
     internal static readonly AdapterProfile Ax211Bz = Intel("A840", "AX211 (Bz, experimental)");
+    internal static readonly AdapterProfile Ax211Arl = Intel("7740", "AX211 (Bz, experimental)");
     /// <summary>8086:7740 on these subsystems is the Wi-Fi 7 BE201 (FM radio), not the AX203/AX211 (Intel's netwtw6e.inf, #347).</summary>
     static readonly System.Text.RegularExpressions.Regex Be201ArlId = new(
         @"^PCI\\VEN_8086&DEV_7740&SUBSYS_00E[048C]8086(?=&|\\|$)",
@@ -382,9 +383,7 @@ public static class CardCatalog
                 return Intel("51F0", "AX101 (experimental)");
             if (MatchesPrefixId(instanceId, Ax201SofHrId)) return Ax201SofHr;
             if (MatchesPrefixId(instanceId, Ax201SofHr7A70Id)) return Ax201SofHr7A70;
-            if (Ax211BzId.IsMatch(instanceId)) return Ax211Bz;
-            // Arrow Lake-H CNVi: the FM subsystem IDs are the Wi-Fi 7 BE201 (#347);
-            // everything else on 7740 stays the built-in AX203 (HR).
+            if (Ax211BzId.IsMatch(instanceId)) return device == "7740" ? Ax211Arl : Ax211Bz;
             if (Be201ArlId.IsMatch(instanceId)) return Be201Arl;
             /* 8086:E440 carries the WH radio (BE211) on most Panther Lake boards and the
              * GF radio (AX211) on subsystem 0094. Both are taken now: the WH radio's Sc
@@ -1251,11 +1250,16 @@ public static class CardCatalog
                   (RadioOptions.FastUnlock | RadioOptions.CoexPlan | RadioOptions.DataPlaneAccel | RadioOptions.StationWifi6) &&
               !be201.Capabilities.SupportsHotMacRotation,
               "8086:A840 supported options");
+        foreach (var sub in new[] { "0090", "0094", "0098", "009C", "009c" })
+            Check(MatchActive($@"PCI\VEN_8086&DEV_7740&SUBSYS_{sub}8086&REV_00\3&1") == Ax211Arl, $"8086:7740 subsystem {sub} is not AX211");
+        Check(Ax211Arl.DeviceId == "7740" && Ax211Arl.Capabilities == AdapterCapabilities.IntelDefault &&
+              SupportedOptions(Ax211Arl) == SupportedOptions(Ax211Bz), "8086:7740 AX211 radio options changed");
+
         // BE201 on Arrow Lake-H (8086:7740, subsystem 00E4, #347).
         foreach (var sub in new[] { "00E08086", "00E48086", "00E88086", "00EC8086", "00e48086" })
             Check(MatchActive($@"PCI\VEN_8086&DEV_7740&SUBSYS_{sub}&REV_00\3&1") == Be201Arl, $"8086:7740 subsystem {sub} is not BE201");
         var bz7740Default = MatchActive(@"PCI\VEN_8086&DEV_7740");
-        foreach (var sub in new[] { "00E48087", "01108086" })
+        foreach (var sub in new[] { "00748086", "00948087", "009480861", "00E48087", "01108086" })
             Check(bz7740Default is not null && MatchActive($@"PCI\VEN_8086&DEV_7740&SUBSYS_{sub}&REV_00\3&1") == bz7740Default, $"8086:7740 subsystem {sub} must stay AX203");
         Check(MatchActive(@"PCI\VEN_8086&DEV_77400&SUBSYS_00E48086") is null, "5-digit DEV_77400 matched as 7740");
         var arlBe201 = MatchActive(@"PCI\VEN_8086&DEV_7740&SUBSYS_00E48086&REV_00\3&1");

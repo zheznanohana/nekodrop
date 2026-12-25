@@ -95,7 +95,9 @@ def table():
     families = {"A840":"AX211 (Bz/GF)", "7740":"BE201 (FM)", "E440":"AX211 (Sc/GF)",
                 "7AF0":"AX201 (SoF/HR2)", "7A70":"AX201 (SoF/HR2)"}
     for dev, sub in re.findall(r'PCI\\VEN_8086&DEV_(\w{4})&SUBSYS_(\w{8})"',service.split("pub enum ChipKind")[0]):
-        rows["PCI:8086:"+dev].setdefault("boards",{})[sub] = families[dev]
+        # 7740 has both GF and FM exceptions. Only consider IDs listed by the service.
+        family = "AX211 (Bz/GF)" if dev == "7740" and sub.startswith("009") else families[dev]
+        rows["PCI:8086:"+dev].setdefault("boards",{})[sub] = family
     if any(not rows["PCI:8086:"+d].get("boards") for d in families):
         raise ValueError("Review board rules against card_catalog.rs")
     return {"bindings":rows, "routes":json.loads(read("sdk/radio/routes.json")),
