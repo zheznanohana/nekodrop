@@ -2,6 +2,9 @@
 use super::*;
 impl SupervisorInner {
     pub(super) fn relaunch(&mut self) {
+        if self.rt.dedicated.release_failed() {
+            return;
+        }
         if self.rt.wanted
             && !self.rt.retained
             && !self.rt.stopping
@@ -27,6 +30,9 @@ impl SupervisorInner {
 }
 impl Supervisor {
     pub(super) fn launch(&self, epoch: u64, requested: i32, now: Instant) -> Result<()> {
+        if self.lock().rt.dedicated.is_dedicated_mode() {
+            return self.launch_dedicated(epoch, requested, now);
+        }
         self.wait_restore();
         let (old, traits) = {
             let mut s = self.lock();

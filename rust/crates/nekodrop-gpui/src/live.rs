@@ -51,6 +51,13 @@ struct Desktop {
     staged: Mutex<Vec<String>>,
 }
 
+fn card_reply_message(data: &Value) -> String {
+    match data["error"].as_str().unwrap_or_default().trim() {
+        "" => L::t("set.card.applied"),
+        error => L::f("set.card.error", &[&error]),
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Snapshot {
     pub links: nekodrop_core::linked_devices::Book,
@@ -1732,13 +1739,7 @@ async fn run(
                         dirty = true
                     }
                     "service.card-manual" => {
-                        s.card_message = L::t(
-                            if v["data"]["error"].as_str().unwrap_or_default().is_empty() {
-                                "set.card.applied"
-                            } else {
-                                "set.card.mismatch"
-                            },
-                        );
+                        s.card_message = card_reply_message(&v["data"]);
                         dirty = true
                     }
                     "service.wifi-connect" => {
@@ -1983,6 +1984,9 @@ async fn run(
                     mtav1_hold = mtav1_busy;
                 }
                 if air != air_active {
+                    // Real AirDrop activity from live transfers gates dedicated
+                    // card switching in the service; never inferred from UI focus.
+                    let _ = link.airdrop_transfer(air).await;
                     if air { link.touch().await; }
                     else if tr.finished() { link.transfer_done().await; }
                 }
@@ -1993,6 +1997,9 @@ async fn run(
     drop(radio);
     tr.look(&d.core, false);
     if let Some(link) = d.core.service_link() {
+        if air_active {
+            let _ = link.airdrop_transfer(false).await;
+        }
         if mtav1_hold {
             link.hold_radio(false);
         }
@@ -2326,4 +2333,12 @@ fn upgrade_settings_window() {
     });
     live.send(Action::Stop);
     thread.join().unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn card_reply_preserves_service_error_detail() {
+    let msg = card_reply_message(&json!({"error":"cannot switch AirDrop card while a transfer is active"}));
+    assert!(msg.contains("cannot switch AirDrop card while a transfer is active"));
+    assert!(!card_reply_message(&json!({"error":""})).is_empty());
 }

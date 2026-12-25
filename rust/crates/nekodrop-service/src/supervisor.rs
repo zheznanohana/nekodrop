@@ -49,6 +49,8 @@ use crate::{
 };
 use std::collections::{HashMap, VecDeque};
 use uuid::Uuid;
+#[path = "supervisor_dedicated.rs"]
+mod dedicated;
 #[path = "supervisor_handback.rs"]
 mod handback;
 #[path = "supervisor_launch.rs"]
@@ -94,6 +96,10 @@ pub trait HardwareBackend: Send + Sync {
     fn persist(&self, c: &ServiceConfig);
     fn find(&self, instance: Option<&str>) -> Option<CardInfo>;
     fn candidates(&self) -> Vec<CardCandidate>;
+    /// Read-only interface rows for explicit dedicated AirDrop selection.
+    fn airdrop_interfaces(&self) -> Vec<crate::airdrop::InterfaceInfo> {
+        Vec::new()
+    }
     fn manual(&self, hw: &str, model: &str);
     fn native(&self, c: &CardInfo) -> Native;
     fn wired(&self) -> bool;
@@ -224,6 +230,8 @@ struct SupervisorRuntime {
     unicast: Option<u64>,
     unhandled_at: Option<Instant>,
     unhandled_count: u64,
+    /// Explicit dedicated USB AirDrop card selection/lifecycle state.
+    dedicated: crate::airdrop::DedicatedState,
 }
 impl SupervisorRuntime {
     fn new(known: KnownNetworks, now: Instant) -> Self {
@@ -294,6 +302,7 @@ impl SupervisorRuntime {
             unicast: None,
             unhandled_at: None,
             unhandled_count: 0,
+            dedicated: crate::airdrop::DedicatedState::default(),
         }
     }
 }
@@ -418,7 +427,10 @@ impl SupervisorInner {
         .unwrap_or(6)
     }
     fn start(&mut self, restart: bool) {
-        if self.config.paused_after_quit || self.effective_mode() == NetMode::Off {
+        if self.config.paused_after_quit
+            || self.effective_mode() == NetMode::Off
+            || self.rt.dedicated.release_failed()
+        {
             return;
         }
         if self.rt.quit_return {
@@ -593,7 +605,7 @@ impl SupervisorInner {
         let keep_ble_beacon_during_transfer = self.active_profile.as_ref().is_some_and(|p| {
             crate::card_catalog::keep_ble_beacon_during_transfer(p, &self.active_instance_id)
         });
-        json!({
+        let mut snap = json!({
             "event": events::STATE,
             "radio": self.state.as_str(),
             "mode": self.config.mode.as_wire_str(),
@@ -632,7 +644,11 @@ impl SupervisorInner {
             "concurrentFallback": self.concurrent_fallback,
             "networks": self.networks(),
             "known": self.rt.known.all().iter().map(|k|json!({"ssid":k.ssid,"auto":k.auto_connect,"hidden":k.hidden})).collect::<Vec<_>>(),
-        })
+        });
+        if self.rt.dedicated.is_dedicated_mode() {
+            snap["airdrop"] = self.rt.dedicated.to_json();
+        }
+        snap
     }
 }
 
@@ -669,10 +685,18 @@ impl Supervisor {
         let mut profiles = builtin_profiles();
         profiles.extend(plugin_host.all_profiles());
         let now = Instant::now();
+        let mut rt = SupervisorRuntime::new(hw.known(), now);
+        rt.dedicated = crate::airdrop::DedicatedState::from_config(&config);
+        rt.dedicated.required = profiles
+            .iter()
+            .any(crate::card_catalog::is_dedicated_airdrop_profile);
+        if rt.dedicated.required && rt.dedicated.selected.is_none() {
+            rt.dedicated.paused = Some(crate::airdrop::PauseReason::AwaitingSelection);
+        }
         let inner = SupervisorInner {
             trial: None,
             next_trial: None,
-            rt: SupervisorRuntime::new(hw.known(), now),
+            rt,
             config,
             state: RadioState::Off,
             mode_changing: false,
@@ -758,6 +782,11 @@ impl Supervisor {
             self.publish();
             return;
         }
+        let dedicated = self.lock().rt.dedicated.is_dedicated_mode();
+        if dedicated {
+            self.boot_dedicated();
+            return;
+        }
         let cfg = self.lock().config.clone();
         self.hw.manual(&cfg.manual_card, &cfg.manual_model);
         let card = self.hw.find(None);
@@ -796,8 +825,11 @@ impl Supervisor {
         }
         self.tick(Instant::now());
         for _ in 0..15 {
-            if !self.lock().rt.stopping {
-                break;
+            {
+                let s = self.lock();
+                if !s.rt.stopping && !s.rt.dedicated.release_failed() {
+                    break;
+                }
             }
             std::thread::sleep(Duration::from_secs(2));
             self.tick(Instant::now())
@@ -840,9 +872,24 @@ impl Supervisor {
         let action = cmd["do"].as_str().unwrap_or("");
         let mut replies = vec![];
         if action == "cards" {
-            return vec![
-                json!({"event":"cards","candidates":self.hw.candidates().iter().map(|c|json!({"hw":c.hardware_id,"name":c.name,"recognized":c.recognized})).collect::<Vec<_>>(),"models":manual_models().iter().map(|m|json!({"key":m.key,"name":m.name,"vendor":m.vendor_id})).collect::<Vec<_>>()}),
-            ];
+            let (selected_key, held) = {
+                let s = self.lock();
+                (
+                    s.rt.dedicated.selected.as_ref().map(|id| id.key()),
+                    s.rt.dedicated.held.clone(),
+                )
+            };
+            let interfaces = self.hw.airdrop_interfaces();
+            let rows = crate::airdrop::interface_rows(
+                &interfaces,
+                selected_key.as_ref(),
+                held.as_ref(),
+            );
+            let airdrop = self.lock().rt.dedicated.to_json();
+            let mut reply = json!({"event":"cards","candidates":self.hw.candidates().iter().map(|c|json!({"hw":c.hardware_id,"name":c.name,"recognized":c.recognized})).collect::<Vec<_>>(),"models":manual_models().iter().map(|m|json!({"key":m.key,"name":m.name,"vendor":m.vendor_id})).collect::<Vec<_>>()});
+            reply["interfaces"] = json!(rows);
+            reply["airdrop"] = airdrop;
+            return vec![reply];
         }
         let mut s = self.lock();
         if s.rt.shutdown && action != "status" {
@@ -853,6 +900,30 @@ impl Supervisor {
         let mut save = false;
         match action {
             "status" => return vec![s.snapshot()],
+            "airdrop-select" => {
+                replies.extend(self.select_airdrop(&mut s, cmd, now));
+                return replies;
+            }
+            "airdrop-transfer" => {
+                let busy = cmd["busy"].as_bool().or(on).unwrap_or(false);
+                s.rt.dedicated.transfer_busy = busy;
+                replies.push(json!({"event":"airdrop-transfer","busy":busy}));
+                return replies;
+            }
+            "airdrop-retry-release" => {
+                let scheduled = self.retry_airdrop_release(&mut s, now);
+                replies.push(json!({
+                    "event":"airdrop-retry-release",
+                    "error": if scheduled { "" } else {
+                        "no AirDrop release is waiting for retry"
+                    }
+                }));
+                return replies;
+            }
+            "airdrop-refresh" => {
+                replies.extend(self.refresh_airdrop(&mut s, now, true));
+                return replies;
+            }
             "radio-profile" => {
                 if cmd["reset"]==true {
                     s.stop_trial(now);
@@ -1001,6 +1072,11 @@ impl Supervisor {
                 return replies;
             }
             "wake" => {
+                // A missing, conflicting, faulty or sleep-released dedicated card
+                // pauses until the user explicitly selects an instance again.
+                if s.rt.dedicated.requires_reselect() {
+                    return replies;
+                }
                 let retry = cmd["retry"] == true;
                 let ble = cmd["fromBle"] == true;
                 if s.config.paused_after_quit
@@ -1046,6 +1122,19 @@ impl Supervisor {
                     s.mode(m);
                     save = true
                 }
+            }
+            "card-manual" if cmd.get("instanceId").is_some() || cmd["airdrop"] == true => {
+                replies.extend(self.select_airdrop(&mut s, cmd, now));
+                return replies;
+            }
+            "card-manual" if s.rt.dedicated.is_dedicated_mode() => {
+                // Legacy hw/model selection must not pick or fall back to a
+                // built-in BE200 card while the dedicated plugin is loaded.
+                replies.push(json!({
+                    "event":"card-manual",
+                    "error":"dedicated AirDrop mode requires explicit instanceId selection"
+                }));
+                return replies;
             }
             "card-manual" => {
                 let hw = cmd["hw"].as_str().unwrap_or("").trim();

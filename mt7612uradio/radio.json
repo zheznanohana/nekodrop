@@ -1,0 +1,34 @@
+{
+  "api": 1,
+  "id": "org.nekodrop.mt7612u-usb",
+  "name": "MediaTek MT7612U dedicated USB AirDrop radio",
+  "version": "1.0.0",
+  "publisher": "NekoDrop",
+  "entry": {
+    "exe": "nekodrop-mt7612u.exe",
+    "args": []
+  },
+  "hardware": [
+    {
+      "bus": "usb",
+      "vid": "0E8D",
+      "pid": "7612",
+      "driver": "winusb",
+      "chipName": "MT7612U (USB, dedicated AirDrop)",
+      "concurrent": false
+    }
+  ],
+  "capabilities": {
+    "awdl": true,
+    "station": false,
+    "concurrent": false,
+    "band6ghz": false,
+    "band24ghz": false,
+    "channels": [149],
+    "protocol": "npp-radio-v1"
+  },
+  "firmware": {
+    "dir": "firmware",
+    "required": ["mt7662_rom_patch.bin", "mt7662.bin"]
+  }
+}

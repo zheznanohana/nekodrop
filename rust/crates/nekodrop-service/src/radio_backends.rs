@@ -228,6 +228,11 @@ pub struct RadioStart {
     pub awdl_he80_off: bool,
     /// Specific PnP device instance ID to bind end-to-end when launching the radio daemon.
     pub instance_id: Option<String>,
+    /// Explicit device identity for the dedicated USB AirDrop plugin.
+    pub card_instance: Option<String>,
+    pub card_container: Option<String>,
+    pub card_location: Option<String>,
+    pub card_serial: Option<String>,
 }
 
 impl RadioStart {
@@ -247,6 +252,10 @@ impl RadioStart {
             width: if channel <= 14 { 20 } else { 80 },
             awdl_he80_off: false,
             instance_id: None,
+            card_instance: None,
+            card_container: None,
+            card_location: None,
+            card_serial: None,
         }
     }
 
@@ -532,6 +541,19 @@ pub fn build_radio_launch_with_width(start: &RadioStart, width: i32) -> RadioLau
             adapted.awdl_he80_off = true;
         }
     }
+    if crate::card_catalog::is_dedicated_airdrop_profile(&adapted.profile) {
+        // The dedicated MT7612U WinUSB radio is limited to channel 149 at
+        // 20 MHz with no concurrent station or high-throughput mode.
+        adapted.channel = crate::airdrop::AIRDROP_CHANNEL;
+        adapted.width = crate::airdrop::AIRDROP_WIDTH_MHZ;
+        adapted.high_throughput = false;
+        adapted.aggregate = false;
+        adapted.fast_unlock = false;
+        adapted.coex_plan = false;
+        adapted.bt_coex_balanced = false;
+        adapted.sta_conf = None;
+        adapted.awdl_he80_off = true;
+    }
     let supported = supported_options(&adapted.profile);
     let chip = adapted.profile.chip;
     let mut args = vec![
@@ -675,18 +697,39 @@ pub fn build_radio_launch_with_width(start: &RadioStart, width: i32) -> RadioLau
                     .to_string();
                 exe_path = meta.exe_path.clone();
                 args.extend(meta.args.iter().cloned());
-                if let Some(c) = adapted.firmware_country() {
-                    args.push("--country".to_string());
-                    args.push(c.to_string());
-                }
-                if let Some(sta) = &adapted.sta_conf {
-                    if adapted.profile.capabilities.supports_concurrent_wifi {
-                        args.push("--sta-config".to_string());
-                        args.push(sta.clone());
+                if meta.dedicated {
+                    if let Some(instance) = &adapted.card_instance {
+                        args.push("--card-instance".to_string());
+                        args.push(instance.clone());
                     }
-                }
-                if adapted.high_throughput && supported.contains(RadioOptions::HIGH_THROUGHPUT) {
-                    args.push("--he80".to_string());
+                    if let Some(container) = &adapted.card_container {
+                        args.push("--card-container".to_string());
+                        args.push(container.clone());
+                    }
+                    if let Some(location) = &adapted.card_location {
+                        args.push("--card-location".to_string());
+                        args.push(location.clone());
+                    }
+                    if let Some(serial) = &adapted.card_serial {
+                        args.push("--card-serial".to_string());
+                        args.push(serial.clone());
+                    }
+                } else {
+                    if let Some(c) = adapted.firmware_country() {
+                        args.push("--country".to_string());
+                        args.push(c.to_string());
+                    }
+                    if let Some(sta) = &adapted.sta_conf {
+                        if adapted.profile.capabilities.supports_concurrent_wifi {
+                            args.push("--sta-config".to_string());
+                            args.push(sta.clone());
+                        }
+                    }
+                    if adapted.high_throughput
+                        && supported.contains(RadioOptions::HIGH_THROUGHPUT)
+                    {
+                        args.push("--he80".to_string());
+                    }
                 }
                 if meta.structured_events {
                     args.push("--json-events".to_string());

@@ -1082,5 +1082,18 @@
   "mode.dedicated": "AirDrop だけを使う",
   "mode.dedicated.short": "AirDrop だけを使う",
   "mode.dedicated.hint": "このカードは Wi-Fi に接続しません。有線か別のカードをお使いください",
-  "wifi.dedicatedMode": "現在は「AirDrop だけを使う」モードのため、このカードは Wi-Fi に接続しません。このカードでネットを使うには、設定で「Wi-Fi と AirDrop を同時利用」または「共有するときだけ AirDrop」を選んでください。"
+  "wifi.dedicatedMode": "現在は「AirDrop だけを使う」モードのため、このカードは Wi-Fi に接続しません。このカードでネットを使うには、設定で「Wi-Fi と AirDrop を同時利用」または「共有するときだけ AirDrop」を選んでください。",
+  "set.airdrop": "Dedicated AirDrop card (MT7612U WinUSB)",
+  "set.airdrop.hint": "Choose a card explicitly; it never falls back to another card or the BE200.",
+  "set.airdrop.paused": "Paused; choose the AirDrop card again: {0}",
+  "set.airdrop.busy": "Transfer in progress: switching the AirDrop card is disabled",
+  "set.airdrop.suspended": "Released after sleep; choose the AirDrop card again",
+  "set.airdrop.held": "In use: {0}",
+  "set.airdrop.selected": "Selected; starting: {0}",
+  "set.airdrop.none": "No AirDrop card selected; choose one explicitly below",
+  "set.airdrop.select": "Select",
+  "set.airdrop.reselect": "Choose again",
+  "set.airdrop.ineligible": "Not an AirDrop card (not selectable)",
+  "set.airdrop.unavailable": "Unavailable",
+  "set.card.error": "Failed: {0}"
 }

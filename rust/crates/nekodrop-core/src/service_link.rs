@@ -269,6 +269,13 @@ impl ServiceLink {
             .await
     }
 
+    /// Reports real AirDrop transfer activity to the service so the dedicated
+    /// card cannot be switched mid-transfer.
+    pub async fn airdrop_transfer(&self, busy: bool) -> bool {
+        self.send_command(json!({"do":"airdrop-transfer","busy":busy}))
+            .await
+    }
+
     pub fn hold_radio(&self, on: bool) -> bool {
         !self.quitting.load(Ordering::Acquire) && self.hold_tx.send(on).is_ok()
     }

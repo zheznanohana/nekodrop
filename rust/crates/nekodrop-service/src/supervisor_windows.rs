@@ -66,6 +66,15 @@ pub struct WindowsHardwareBackend {
 fn block<T>(f: impl std::future::Future<Output = T>) -> T {
     tokio::runtime::Handle::current().block_on(f)
 }
+/// Exit is confirmed only when there is no child handle to track or the OS
+/// reports `Ok(Some(status))`. `Ok(None)` is still running, and any `Err`
+/// leaves the handle retained as possibly running (never assume exited).
+fn confirmed_exited<T, E>(status: Option<std::result::Result<Option<T>, E>>) -> bool {
+    match status {
+        None | Some(Ok(Some(_))) => true,
+        Some(Ok(None)) | Some(Err(_)) => false,
+    }
+}
 impl WindowsHardwareBackend {
     pub fn new(data: PathBuf, plugins: Vec<AdapterProfile>) -> Self {
         let (sender, receiver) = mpsc::sync_channel(4096);
@@ -109,7 +118,9 @@ impl WindowsHardwareBackend {
                     scan.store(text.starts_with("event: scan-started"), Ordering::Release)
                 }
             }
-            let _ = tx.try_send(Output {
+            // Blocking send: output/ready/fault lines must not be dropped when
+            // the channel is temporarily full; only failure is receiver gone.
+            let _ = tx.send(Output {
                 generation,
                 radio,
                 line,
@@ -217,6 +228,9 @@ impl HardwareBackend for WindowsHardwareBackend {
     }
     fn candidates(&self) -> Vec<CardCandidate> {
         card::candidates()
+    }
+    fn airdrop_interfaces(&self) -> Vec<crate::airdrop::InterfaceInfo> {
+        card::airdrop_interfaces(&self.plugins)
     }
     fn manual(&self, hw: &str, model: &str) {
         card::set_manual_selection(hw, model)
@@ -399,6 +413,11 @@ impl HardwareBackend for WindowsHardwareBackend {
     }
     fn ensure_firmware(&self, c: &CardInfo) -> Result<()> {
         use crate::card_catalog::ChipKind;
+        if crate::card_catalog::is_dedicated_airdrop_profile(&c.profile) {
+            // Dedicated AirDrop plugin: user-supplied firmware must already
+            // exist beside the plugin; never download or bundle it here.
+            return crate::airdrop::verify_plugin_firmware(&c.profile);
+        }
         if matches!(
             c.profile.chip,
             ChipKind::Rtl8852 | ChipKind::Rtl8821 | ChipKind::Rtl8852Usb | ChipKind::Plugin
@@ -475,7 +494,7 @@ impl HardwareBackend for WindowsHardwareBackend {
                         Ok(()) => return,
                         Err(why) if final_attempt => {
                             if awdl_gen.load(Ordering::Acquire) == token {
-                                let _ = tx.try_send(Output {
+                                let _ = tx.send(Output {
                                     generation: g,
                                     radio: false,
                                     line: format!("could not set {name} metric={AWDL_METRIC}: {why}"),
@@ -487,7 +506,7 @@ impl HardwareBackend for WindowsHardwareBackend {
                     }
                 } else if started.elapsed() >= Duration::from_secs(30) {
                     if awdl_gen.load(Ordering::Acquire) == token {
-                        let _ = tx.try_send(Output {
+                        let _ = tx.send(Output {
                             generation: g,
                             radio: false,
                             line: "could not find awdl0 adapter to set metric".into(),
@@ -502,11 +521,12 @@ impl HardwareBackend for WindowsHardwareBackend {
     }
     fn stop(&self, t: ChipTraits, only: bool) -> bool {
         self.awdl_gen.fetch_add(1, Ordering::AcqRel);
+        // Keep the handles in `children` during shutdown. A child that has not
+        // actually exited stays there for a later stop retry; only confirmed
+        // exits are removed and dropped. This prevents a failed stop followed
+        // by children=None from falsely reporting success.
         let mut children = self.children.lock().unwrap_or_else(|e| e.into_inner());
-        let awdl = children.awdl.take();
-        let radio = if only { None } else { children.radio.take() };
-        drop(children);
-        if radio.is_some() && t.finish_scan_before_stop {
+        if children.radio.is_some() && t.finish_scan_before_stop {
             let start = Instant::now();
             while self.scanning.load(Ordering::Acquire) && start.elapsed().as_secs() < 15 {
                 std::thread::sleep(Duration::from_millis(100))
@@ -520,15 +540,26 @@ impl HardwareBackend for WindowsHardwareBackend {
             Kill => runner::RadioStop::Kill,
         };
         let ok = block(runner::kill_daemons(
-            radio.as_ref(),
-            awdl.as_ref(),
+            if only { None } else { children.radio.as_ref() },
+            children.awdl.as_ref(),
             runner::KillDaemonsOptions {
                 radio_stop,
                 finish_scan_before_stop: t.finish_scan_before_stop,
                 timeout_override: None,
             },
         ));
-        if !only {
+        let exited = |child: Option<&DaemonChild>| {
+            confirmed_exited(child.map(|c| block(c.try_exit_status())))
+        };
+        let radio_gone = only || exited(children.radio.as_ref());
+        let awdl_gone = exited(children.awdl.as_ref());
+        if !only && radio_gone {
+            children.radio.take();
+        }
+        if awdl_gone {
+            children.awdl.take();
+        }
+        if !only && radio_gone && awdl_gone {
             self.cleanup()
         }
         ok
@@ -543,9 +574,9 @@ impl HardwareBackend for WindowsHardwareBackend {
     fn alive(&self, radio: bool) -> bool {
         let c = self.children.lock().unwrap_or_else(|e| e.into_inner());
         let child = if radio { &c.radio } else { &c.awdl };
-        child
-            .as_ref()
-            .is_some_and(|p| matches!(block(p.try_exit_status()), Ok(None)))
+        // Conservative: an unqueryable child is reported alive so callers keep
+        // its handle/state instead of treating a status error as a clean exit.
+        !confirmed_exited(child.as_ref().map(|p| block(p.try_exit_status())))
     }
     fn output(&self) -> Vec<Output> {
         self.receiver
@@ -560,6 +591,23 @@ impl HardwareBackend for WindowsHardwareBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmed_exited_only_accepts_missing_handle_or_exit_status() {
+        assert!(confirmed_exited::<u32, &str>(None), "no child handle");
+        assert!(
+            confirmed_exited::<u32, &str>(Some(Ok(Some(0u32)))),
+            "OS reported an exit status"
+        );
+        assert!(
+            !confirmed_exited::<u32, &str>(Some(Ok(None))),
+            "still running"
+        );
+        assert!(
+            !confirmed_exited::<u32, &str>(Some(Err("query failed"))),
+            "status error must stay retained as possibly running"
+        );
+    }
 
     #[test]
     fn awdl_metric_args_format_ipv4_and_ipv6() {

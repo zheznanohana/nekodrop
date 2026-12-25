@@ -1082,5 +1082,18 @@
   "mode.dedicated": "Лише AirDrop, без Wi-Fi",
   "mode.dedicated.short": "Лише AirDrop, без Wi-Fi",
   "mode.dedicated.hint": "Ця карта не підключається до Wi-Fi. Скористайтеся кабелем або іншою картою",
-  "wifi.dedicatedMode": "Увімкнено режим «Лише AirDrop, без Wi-Fi», і ця карта не підключається до Wi-Fi. Щоб виходити через неї в інтернет, виберіть у налаштуваннях «Wi-Fi та AirDrop разом» або «AirDrop під час обміну»."
+  "wifi.dedicatedMode": "Увімкнено режим «Лише AirDrop, без Wi-Fi», і ця карта не підключається до Wi-Fi. Щоб виходити через неї в інтернет, виберіть у налаштуваннях «Wi-Fi та AirDrop разом» або «AirDrop під час обміну».",
+  "set.airdrop": "Dedicated AirDrop card (MT7612U WinUSB)",
+  "set.airdrop.hint": "Choose a card explicitly; it never falls back to another card or the BE200.",
+  "set.airdrop.paused": "Paused; choose the AirDrop card again: {0}",
+  "set.airdrop.busy": "Transfer in progress: switching the AirDrop card is disabled",
+  "set.airdrop.suspended": "Released after sleep; choose the AirDrop card again",
+  "set.airdrop.held": "In use: {0}",
+  "set.airdrop.selected": "Selected; starting: {0}",
+  "set.airdrop.none": "No AirDrop card selected; choose one explicitly below",
+  "set.airdrop.select": "Select",
+  "set.airdrop.reselect": "Choose again",
+  "set.airdrop.ineligible": "Not an AirDrop card (not selectable)",
+  "set.airdrop.unavailable": "Unavailable",
+  "set.card.error": "Failed: {0}"
 }

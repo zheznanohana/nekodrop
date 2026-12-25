@@ -113,6 +113,43 @@ impl SupervisorInner {
         Some(std::borrow::Cow::Borrowed(line))
     }
     fn fault(&mut self, detail: String, now: Instant) {
+        if self.rt.dedicated.is_dedicated_mode() {
+            // Dedicated USB AirDrop card: release only the actual held card via
+            // the upstream Return path, then pause for explicit reselect. No
+            // automatic retry and no fallback to another card.
+            if self.rt.dedicated.release_failed() {
+                self.state = RadioState::Error;
+                self.detail = detail.clone();
+                self.mode_changing = false;
+                self.rt.hold = true;
+                self.rt.retry_at = None;
+                self.rt.dedicated.last_refresh = Some(now);
+                self.note(detail);
+                // A fault over a still-held card only retries the same card's
+                // release; it never replaces the ReleaseFailed pause reason.
+                if self.rt.pending.is_none() {
+                    self.queue(Work::Return);
+                }
+                return;
+            }
+            let reason = if self.state == RadioState::Starting {
+                crate::airdrop::PauseReason::BackendTakeFailed(detail.clone())
+            } else {
+                crate::airdrop::PauseReason::RadioFault(detail.clone())
+            };
+            self.state = RadioState::Error;
+            self.detail = detail.clone();
+            self.mode_changing = false;
+            self.rt.hold = true;
+            self.rt.resume = false;
+            self.rt.quit_return = false;
+            self.rt.retry_at = None;
+            self.rt.dedicated.paused = Some(reason);
+            self.rt.dedicated.last_refresh = Some(now);
+            self.note(detail);
+            self.queue(Work::Return);
+            return;
+        }
         self.state = RadioState::Error;
         self.detail = detail;
         self.mode_changing = false;
@@ -154,6 +191,27 @@ impl SupervisorInner {
     /// Looks after the card once Windows has woken; true when that queued work.
     fn wake_up(&mut self, at: Instant) -> bool {
         if self.rt.shutdown || self.rt.stopping {
+            return false;
+        }
+        if self.rt.dedicated.is_dedicated_mode() {
+            if self.rt.dedicated.release_failed() {
+                return false;
+            }
+            if self.rt.card.is_some()
+                && matches!(self.state, RadioState::On | RadioState::Starting)
+            {
+                // Sleep/wake: release only the actual held card and require an
+                // explicit reselect; never auto-relaunch or fall back.
+                self.rt.dedicated.suspended = true;
+                self.rt.dedicated.paused =
+                    Some(crate::airdrop::PauseReason::Suspended);
+                self.rt.dedicated.last_refresh = Some(at);
+                self.rt.hold = true;
+                self.rt.resume = false;
+                self.rt.quit_return = false;
+                self.queue(Work::Return);
+                return true;
+            }
             return false;
         }
         if !self.rt.wanted {
@@ -685,6 +743,8 @@ impl Supervisor {
                 }
             }
         }
+        self.refresh_dedicated_if_due(now);
+        self.retry_dedicated_release_if_due(now);
         let _gate = self.worker.lock().unwrap_or_else(|e| e.into_inner());
         let before = self.snapshot();
         for output in self.hw.output() {

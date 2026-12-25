@@ -1078,6 +1078,125 @@ mod platform {
         None
     }
 
+    /// Enumerate present PCI/USB Wi-Fi interfaces with interface/model/location/
+    /// network state for explicit dedicated AirDrop card selection. Read-only:
+    /// SetupAPI registry queries and read-only WLAN state, no driver bind.
+    pub fn airdrop_interfaces(plugins: &[AdapterProfile]) -> Vec<crate::airdrop::InterfaceInfo> {
+        let mut list = Vec::new();
+        let wlan_ids: Vec<Uuid> = crate::wlan::interfaces().into_iter().map(|(id, _)| id).collect();
+        // PCI adapters (e.g. BE200) are shown for context but are never eligible.
+        let bus_w = to_wide("PCI");
+        let set = unsafe {
+            SetupDiGetClassDevsW(
+                std::ptr::null(),
+                bus_w.as_ptr(),
+                std::ptr::null_mut(),
+                DIGCF_PRESENT | DIGCF_ALLCLASSES,
+            )
+        };
+        if set != 0 && set != INVALID_HANDLE_VALUE as isize {
+            let mut idx = 0u32;
+            loop {
+                let mut data = SP_DEVINFO_DATA {
+                    cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+                    ClassGuid: ZERO_GUID,
+                    DevInst: 0,
+                    Reserved: 0,
+                };
+                if unsafe { SetupDiEnumDeviceInfo(set, idx, &mut data) } == 0 {
+                    break;
+                }
+                idx += 1;
+                let id = dev_instance_id(set, &mut data);
+                if is_usb_interface_child(&id) {
+                    continue;
+                }
+                let Some((_bus, v, d)) = parse_pnp_id(&id) else { continue };
+                let profile = match_active(&id)
+                    .or_else(|| card_catalog::match_profile(plugins, &id).cloned());
+                let class_name = registry_property(set, &mut data, SPDRP_CLASS);
+                let service = registry_property(set, &mut data, SPDRP_SERVICE);
+                let include = profile.is_some()
+                    || guid_eq(data.ClassGuid, NET_CLASS_GUID)
+                    || guid_eq(data.ClassGuid, ZERO_GUID)
+                    || class_name.eq_ignore_ascii_case("WinAwdlRadio");
+                if !include {
+                    continue;
+                }
+                let mut name = registry_property(set, &mut data, SPDRP_FRIENDLYNAME);
+                if name.is_empty() {
+                    name = registry_property(set, &mut data, SPDRP_DEVICEDESC);
+                }
+                let model = profile
+                    .as_ref()
+                    .map(|p| format!("{} {}", p.vendor_name, p.family_name))
+                    .unwrap_or_else(|| name.clone());
+                let location = {
+                    // SPDRP_LOCATION_INFORMATION (0x0D): stable hub/port string.
+                    let loc = registry_property(set, &mut data, 0x0000_000D);
+                    if loc.is_empty() {
+                        format!("PCI:{id}")
+                    } else {
+                        format!("PCI:{loc}")
+                    }
+                };
+                let interface_guid = driver_info(&id).2;
+                let network = match interface_guid {
+                    Some(g) if wlan_ids.contains(&g) => {
+                        if crate::wlan::current(false, Some(g)).is_some() {
+                            "online".into()
+                        } else {
+                            "offline".into()
+                        }
+                    }
+                    _ => "offline".into(),
+                };
+                list.push(crate::airdrop::InterfaceInfo {
+                    instance_id: id,
+                    container_id: None,
+                    bus: crate::airdrop::Bus::Pci,
+                    interface: if service.is_empty() {
+                        name
+                    } else {
+                        format!("{name} ({service})")
+                    },
+                    model,
+                    vendor_id: u16::from_str_radix(&v, 16).unwrap_or(0),
+                    product_id: u16::from_str_radix(&d, 16).unwrap_or(0),
+                    driver: service,
+                    location,
+                    serial: None,
+                    network,
+                });
+            }
+            unsafe {
+                SetupDiDestroyDeviceInfoList(set);
+            }
+        }
+        // USB interfaces come from the dedicated plugin's own read-only
+        // `--list-interfaces` (nusb), so service and plugin share one identity
+        // representation (instance id, location, serial, driver).
+        if let Some(exe) = plugins
+            .iter()
+            .filter(|p| crate::card_catalog::is_dedicated_airdrop_profile(p))
+            .find_map(|p| {
+                p.plugin_launch
+                    .as_ref()
+                    .and_then(|m| m.exe_path.as_deref())
+                    .filter(|v| !v.is_empty())
+            })
+        {
+            let mut cmd = Command::new(exe);
+            cmd.arg("--list-interfaces");
+            cmd.stdin(Stdio::null());
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            if let Ok(out) = crate::storage::run(cmd, 8) {
+                list.extend(crate::airdrop::interfaces_from_plugin_json(&out));
+            }
+        }
+        list
+    }
+
     pub fn candidates() -> Vec<CardCandidate> {
         let models = manual_models();
         let mut list = Vec::new();
@@ -1391,6 +1510,21 @@ fn switch_realtek_cd_mode_platform() -> bool {
 #[cfg(windows)]
 fn candidates_platform() -> Vec<CardCandidate> {
     platform::candidates()
+}
+
+#[cfg(windows)]
+fn airdrop_interfaces_platform(plugins: &[AdapterProfile]) -> Vec<crate::airdrop::InterfaceInfo> {
+    platform::airdrop_interfaces(plugins)
+}
+
+#[cfg(not(windows))]
+fn airdrop_interfaces_platform(_plugins: &[AdapterProfile]) -> Vec<crate::airdrop::InterfaceInfo> {
+    Vec::new()
+}
+
+/// Read-only interface list for explicit dedicated AirDrop card selection.
+pub fn airdrop_interfaces(plugins: &[AdapterProfile]) -> Vec<crate::airdrop::InterfaceInfo> {
+    airdrop_interfaces_platform(plugins)
 }
 
 #[cfg(windows)]

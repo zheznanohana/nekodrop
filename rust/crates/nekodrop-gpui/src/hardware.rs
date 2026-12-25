@@ -116,6 +116,167 @@ mod tests {
         s.cards["models"] = json!([]);
         assert!(form.manual(&s).is_none());
     }
+
+    #[test]
+    fn dedicated_interfaces_display_fields_and_only_explicit_eligible_selection() {
+        let cards = json!({
+            "interfaces": [
+                {"instanceId":"PCI\\VEN_8086&DEV_272B\\BE","interface":"PCIe Wi-Fi (Netwaw18)","model":"Killer BE200","location":"PCI:slot=0","network":"online","driver":"Netwaw18","eligible":false,"selected":false,"held":false},
+                {"instanceId":"USB\\VID_0E8D&PID_7612\\CARD-A","containerId":"container-a","interface":"USB interface (WinUSB)","model":"MediaTek MT7612U","location":"USB:bus=2;port_chain=[1, 3]","network":"offline","driver":"WinUSB","eligible":true,"selected":false,"held":false,"serial":null},
+                {"instanceId":"USB\\VID_0E8D&PID_7612\\CARD-B","containerId":"container-b","interface":"USB interface (WinUSB)","model":"MediaTek MT7612U","location":"USB:bus=2;port_chain=[1, 5]","network":"offline","driver":"WinUSB","eligible":true,"selected":true,"held":true,"serial":"SN-B"}
+            ],
+            "airdrop": {"selected":{"instanceId":"USB\\VID_0E8D&PID_7612\\CARD-B"},"held":{"instanceId":"USB\\VID_0E8D&PID_7612\\CARD-B"},"transferBusy":false,"paused":null}
+        });
+        let rows = super::dedicated_rows(&cards);
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].command().is_none(), "BE200 must never be selectable");
+        assert!(rows[0].detail().contains("network=online"));
+        assert!(rows[0].identity_line().contains("VEN_8086"));
+        assert!(!rows[0].eligible);
+        assert!(rows[1].title().contains("MediaTek MT7612U"));
+        assert!(rows[1].detail().contains("location=USB:bus=2;port_chain=[1, 3]"));
+        assert!(rows[1].detail().contains("network=offline"));
+        assert!(rows[1].detail().contains("driver=WinUSB"));
+        let a = rows[1].command().unwrap();
+        let b = rows[2].command().unwrap();
+        assert_eq!(a["do"], "card-manual");
+        assert_eq!(a["instanceId"], "USB\\VID_0E8D&PID_7612\\CARD-A");
+        assert_eq!(a["containerId"], "container-a");
+        assert_eq!(a["location"], "USB:bus=2;port_chain=[1, 3]");
+        assert_eq!(b["instanceId"], "USB\\VID_0E8D&PID_7612\\CARD-B");
+        assert_eq!(b["serial"], "SN-B");
+        assert_ne!(a["instanceId"], b["instanceId"]);
+        let empty_wifi = json!({});
+        let airdrop = super::dedicated_state(&cards, &empty_wifi);
+        assert!(super::dedicated_status(airdrop).contains("CARD-B"));
+        let paused = json!({"paused":"cardMissing","pauseDetail":"selected card missing"});
+        assert!(super::dedicated_status(&paused).contains("selected card missing"));
+        assert!(!super::dedicated_status(&json!({"transferBusy":true})).is_empty());
+        assert!(!super::dedicated_status(&json!({"suspended":true})).is_empty());
+        assert!(super::dedicated_rows(&json!({})).is_empty());
+    }
+}
+
+/// One row of the dedicated AirDrop card list from the service `cards` reply.
+/// Selection is only ever produced by an explicit user click on an eligible row;
+/// there is deliberately no "first row" fallback.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DedicatedRow {
+    pub instance_id: String,
+    pub container_id: Option<String>,
+    pub interface: String,
+    pub model: String,
+    pub location: String,
+    pub network: String,
+    pub driver: String,
+    pub eligible: bool,
+    pub selected: bool,
+    pub held: bool,
+    pub serial: Option<String>,
+}
+
+impl DedicatedRow {
+    /// Exact explicit-instance selection command, never VID/PID or list index.
+    pub fn command(&self) -> Option<Value> {
+        if !self.eligible || self.instance_id.trim().is_empty() {
+            return None;
+        }
+        let mut cmd = json!({"do": "card-manual", "instanceId": self.instance_id});
+        if let Some(container) = self.container_id.as_deref().filter(|v| !v.trim().is_empty()) {
+            cmd["containerId"] = json!(container);
+        }
+        if !self.location.trim().is_empty() {
+            cmd["location"] = json!(self.location);
+        }
+        if let Some(serial) = self.serial.as_deref().filter(|v| !v.trim().is_empty()) {
+            cmd["serial"] = json!(serial);
+        }
+        Some(cmd)
+    }
+    pub fn title(&self) -> String {
+        let prefix = if self.held {
+            "● "
+        } else if self.selected {
+            "○ "
+        } else {
+            ""
+        };
+        format!("{prefix}{} · {}", self.model, self.interface)
+    }
+    pub fn detail(&self) -> String {
+        format!(
+            "location={} · network={} · driver={}",
+            if self.location.is_empty() { "unknown" } else { self.location.as_str() },
+            if self.network.is_empty() { "unknown" } else { self.network.as_str() },
+            if self.driver.is_empty() { "unknown" } else { self.driver.as_str() },
+        )
+    }
+    pub fn identity_line(&self) -> String {
+        let eligibility = if self.eligible {
+            String::new()
+        } else {
+            format!(" · {}", L::t("set.airdrop.ineligible"))
+        };
+        format!("instance={}{eligibility}", self.instance_id)
+    }
+}
+
+fn dedicated_rows(cards: &Value) -> Vec<DedicatedRow> {
+    cards["interfaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let instance_id = item["instanceId"].as_str()?.trim();
+            if instance_id.is_empty() {
+                return None;
+            }
+            Some(DedicatedRow {
+                instance_id: instance_id.to_owned(),
+                container_id: item["containerId"].as_str().map(str::to_owned),
+                interface: item["interface"].as_str().unwrap_or_default().to_owned(),
+                model: item["model"].as_str().unwrap_or_default().to_owned(),
+                location: item["location"].as_str().unwrap_or_default().to_owned(),
+                network: item["network"].as_str().unwrap_or("unknown").to_owned(),
+                driver: item["driver"].as_str().unwrap_or_default().to_owned(),
+                eligible: item["eligible"] == true,
+                selected: item["selected"] == true,
+                held: item["held"] == true,
+                serial: item["serial"].as_str().map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
+fn dedicated_state<'a>(cards: &'a Value, wifi: &'a Value) -> &'a Value {
+    // Live state snapshots update continuously; fall back to the latest cards
+    // reply when the state watcher has not delivered an airdrop block yet.
+    if wifi["airdrop"].is_object() {
+        &wifi["airdrop"]
+    } else {
+        &cards["airdrop"]
+    }
+}
+
+fn dedicated_status(airdrop: &Value) -> String {
+    if let Some(reason) = airdrop["paused"].as_str().filter(|v| !v.is_empty()) {
+        let detail = airdrop["pauseDetail"].as_str().unwrap_or_default();
+        let detail = if detail.is_empty() { reason } else { detail };
+        return L::f("set.airdrop.paused", &[&detail]);
+    }
+    if airdrop["transferBusy"] == true {
+        return L::t("set.airdrop.busy");
+    }
+    if airdrop["suspended"] == true {
+        return L::t("set.airdrop.suspended");
+    }
+    if let Some(instance) = airdrop["held"]["instanceId"].as_str().filter(|v| !v.is_empty()) {
+        return L::f("set.airdrop.held", &[&instance]);
+    }
+    if let Some(instance) = airdrop["selected"]["instanceId"].as_str().filter(|v| !v.is_empty()) {
+        return L::f("set.airdrop.selected", &[&instance]);
+    }
+    L::t("set.airdrop.none")
 }
 
 #[derive(Clone, Default)]
@@ -451,7 +612,11 @@ impl Ui {
         let card = frame["card"].as_str().unwrap_or_default();
         let found = !card.is_empty();
         let manual = frame["manualCard"].as_str().is_some_and(|s| !s.is_empty());
-        let show = !found || manual;
+        let airdrop_state = dedicated_state(&self.state.cards, &self.state.wifi);
+        let dedicated_mode = airdrop_state["required"] == true;
+        // In dedicated AirDrop mode the legacy hardware-id/model picker is
+        // hidden; only explicit interface instance selection is allowed.
+        let show = (!found || manual) && !dedicated_mode;
         let status = if !found {
             L::t("set.card.none")
         } else if manual {
@@ -633,11 +798,81 @@ impl Ui {
             y+=height+28.;
         }
         y -= 8.;
-        let extent = y + 16.;
+        let mut extent = y + 16.;
         d = d
             .h(px(extent))
             .child(panel(16., base, 520., y - base, 8., CARD))
             .child(controls);
+        // Dedicated USB AirDrop card selector backed by real service
+        // `cards/interfaces/airdrop`. It never selects a row automatically.
+        let dedicated = dedicated_rows(&self.state.cards);
+        let airdrop = airdrop_state;
+        if !dedicated.is_empty() || airdrop.is_object() {
+            let row_h = 58.;
+            let top = extent + 12.;
+            let message = self.state.card_message.clone();
+            let extra = if message.is_empty() { 0. } else { 22. };
+            let rows_top = top + 84. + extra;
+            let height = 84. + extra + dedicated.len() as f32 * row_h + 16.;
+            let paused = airdrop["paused"].as_str().is_some_and(|s| !s.is_empty())
+                || airdrop["suspended"] == true;
+            let busy = airdrop["transferBusy"] == true;
+            let mut block = div()
+                .child(strong(txt(31., top + 24., 460., L::t("set.airdrop"), 13., INK)))
+                .child(txt(
+                    31.,
+                    top + 45.,
+                    490.,
+                    dedicated_status(airdrop),
+                    12.,
+                    if paused || busy { 0xb42318 } else { SUB },
+                ))
+                .child(copy(31., top + 62., 488., 16., L::t("set.airdrop.hint")));
+            if !message.is_empty() {
+                block = block.child(txt(31., top + 80., 488., message, 11., 0xb42318));
+            }
+            for (n, row) in dedicated.iter().enumerate() {
+                let ry = rows_top + n as f32 * row_h;
+                let mut line = div()
+                    .child(at(31., ry, 488., 1.).bg(rgb(EDGE)))
+                    .child(txt(
+                        31.,
+                        ry + 8.,
+                        370.,
+                        row.title(),
+                        12.,
+                        if row.held || row.selected { TEAL } else { INK },
+                    ))
+                    .child(txt(31., ry + 24., 370., row.detail(), 11., SUB))
+                    .child(txt(31., ry + 40., 370., row.identity_line(), 10., SUB));
+                if let Some(cmd) = row.command() {
+                    let label = L::t(if paused || row.selected {
+                        "set.airdrop.reselect"
+                    } else {
+                        "set.airdrop.select"
+                    });
+                    line = line.child(click(
+                        button(412., ry + 14., 96., 28., label, row.eligible),
+                        80500 + n,
+                        cx,
+                        move |s, _, cx| {
+                            s.send_card(cx, cmd.clone());
+                        },
+                    ));
+                } else {
+                    line = line.child(
+                        button(412., ry + 14., 96., 28., L::t("set.airdrop.unavailable"), false)
+                            .opacity(0.45),
+                    );
+                }
+                block = block.child(line);
+            }
+            d = d
+                .child(panel(16., top, 520., height, 8., CARD))
+                .child(block);
+            extent = top + height + 16.;
+            d = d.h(px(extent));
+        }
         if let Some(i) = options.open {
             if i == 2 || (i == 3 && has_width) {
                 return self.picker(d, i, 377., row_y[i-2], 144., extent, cx);

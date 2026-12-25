@@ -1082,5 +1082,18 @@
   "mode.dedicated": "只用 AirDrop",
   "mode.dedicated.short": "只用 AirDrop",
   "mode.dedicated.hint": "這張網卡不連 Wi-Fi，請用網路線或另一張網卡上網",
-  "wifi.dedicatedMode": "目前為「只用 AirDrop」模式，這張網卡不連線 Wi-Fi。如需用它上網，請在設定中選擇「上網和 AirDrop 同時用」或「傳檔案時才開 AirDrop」。"
+  "wifi.dedicatedMode": "目前為「只用 AirDrop」模式，這張網卡不連線 Wi-Fi。如需用它上網，請在設定中選擇「上網和 AirDrop 同時用」或「傳檔案時才開 AirDrop」。",
+  "set.airdrop": "專用 AirDrop 網卡（MT7612U WinUSB）",
+  "set.airdrop.hint": "必須明確選擇網卡；不會自動切換到其他網卡或 BE200。",
+  "set.airdrop.paused": "已暫停，需要重新選擇 AirDrop 網卡：{0}",
+  "set.airdrop.busy": "傳輸進行中：不能切換 AirDrop 網卡",
+  "set.airdrop.suspended": "已因睡眠釋放，需要重新選擇 AirDrop 網卡",
+  "set.airdrop.held": "已接管：{0}",
+  "set.airdrop.selected": "已選擇，等待啟動：{0}",
+  "set.airdrop.none": "尚未選擇 AirDrop 網卡，請從下方明確選擇",
+  "set.airdrop.select": "選擇",
+  "set.airdrop.reselect": "重新選擇",
+  "set.airdrop.ineligible": "非 AirDrop 卡（不可選）",
+  "set.airdrop.unavailable": "不可選",
+  "set.card.error": "操作失敗：{0}"
 }

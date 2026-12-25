@@ -240,6 +240,18 @@ pub struct PluginLaunchMeta {
     pub exe_path: Option<String>,
     pub args: Vec<String>,
     pub structured_events: bool,
+    /// Dedicated USB AirDrop radio: explicit instance selection, 149/20 MHz only.
+    pub dedicated: bool,
+    pub firmware_dir: String,
+    pub firmware_required: Vec<String>,
+}
+
+/// Whether this profile is the dedicated USB AirDrop plugin.
+pub fn is_dedicated_airdrop_profile(profile: &AdapterProfile) -> bool {
+    profile
+        .plugin_launch
+        .as_ref()
+        .is_some_and(|meta| meta.dedicated)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -899,6 +911,17 @@ pub fn profiles_from_radio_plugin(manifest: &RadioPluginManifest) -> Vec<Adapter
                     }
                 }
             };
+            let dedicated = hw.bus == RadioBus::Usb
+                && hw.driver == RadioDriverKind::WinUsb
+                && manifest.capabilities.channels.as_slice() == [149]
+                && !manifest.capabilities.station
+                && !manifest.capabilities.concurrent
+                && !hw.concurrent
+                && manifest
+                    .firmware
+                    .as_ref()
+                    .is_some_and(|f| !f.required.is_empty());
+            let firmware = manifest.firmware.as_ref();
             AdapterProfile {
                 vendor_id: hw.vid.to_ascii_uppercase(),
                 device_id: hw.pid.to_ascii_uppercase(),
@@ -919,7 +942,7 @@ pub fn profiles_from_radio_plugin(manifest: &RadioPluginManifest) -> Vec<Adapter
                 bus: hw.bus,
                 active: true,
                 radio_family: None,
-                proxy_inf_name: proxy_inf_name.to_string(),
+                proxy_inf_name: if dedicated { String::new() } else { proxy_inf_name.to_string() },
                 proxy_service: proxy_service.to_string(),
                 proxy_provider: PROXY_PROVIDER.to_string(),
                 vendor_provider_patterns: vec![vendor_name.clone()],
@@ -929,6 +952,9 @@ pub fn profiles_from_radio_plugin(manifest: &RadioPluginManifest) -> Vec<Adapter
                     exe_path: None,
                     args: manifest.entry.args.clone(),
                     structured_events,
+                    dedicated,
+                    firmware_dir: firmware.map(|f| f.dir.clone()).unwrap_or_default(),
+                    firmware_required: firmware.map(|f| f.required.clone()).unwrap_or_default(),
                 }),
             }
         })

@@ -1,0 +1,17 @@
+[package]
+name = "nekodrop-mt7612u"
+version = "1.0.0"
+edition = "2021"
+license = "GPL-2.0-only"
+publish = false
+
+[[bin]]
+name = "nekodrop-mt7612u"
+path = "src/main.rs"
+
+[dependencies]
+mt7612u = { path = "vendor/mt7612u" }
+nusb = "0.2"
+serde_json = "1.0"
+tokio = { version = "1.53", features = ["io-util", "net", "rt", "macros", "sync", "time"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Authorization"] }

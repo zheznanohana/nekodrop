@@ -1082,5 +1082,18 @@
   "aid.plusContactKeySaveFailed": "Could not save the app-specific password",
   "mta.emptyTitle": "No sharing or relay modules installed",
   "mta.emptyHint": "Add OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share, or Relay in Plugins, then turn on their switches here.",
-  "mta.openPlugins": "Open Plugins"
+  "mta.openPlugins": "Open Plugins",
+  "set.airdrop": "Dedicated AirDrop card (MT7612U WinUSB)",
+  "set.airdrop.hint": "Choose a card explicitly; it never falls back to another card or the BE200.",
+  "set.airdrop.paused": "Paused; choose the AirDrop card again: {0}",
+  "set.airdrop.busy": "Transfer in progress: switching the AirDrop card is disabled",
+  "set.airdrop.suspended": "Released after sleep; choose the AirDrop card again",
+  "set.airdrop.held": "In use: {0}",
+  "set.airdrop.selected": "Selected; starting: {0}",
+  "set.airdrop.none": "No AirDrop card selected; choose one explicitly below",
+  "set.airdrop.select": "Select",
+  "set.airdrop.reselect": "Choose again",
+  "set.airdrop.ineligible": "Not an AirDrop card (not selectable)",
+  "set.airdrop.unavailable": "Unavailable",
+  "set.card.error": "Failed: {0}"
 }

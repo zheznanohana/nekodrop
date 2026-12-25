@@ -3,6 +3,7 @@
 //! standalone `nekodrop-service` and the unified `nekodrop-engine` multi-call binary.
 
 #![allow(dead_code)]
+mod airdrop;
 mod awdl_ipv6;
 mod awdl_policy;
 mod card;

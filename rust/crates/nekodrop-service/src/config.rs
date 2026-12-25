@@ -127,6 +127,18 @@ pub struct ServiceConfig {
     pub manual_card: String,
     /// The user's manual model key, `""` for automatic.
     pub manual_model: String,
+    /// Explicitly selected dedicated USB AirDrop card instance, `""` if none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub airdrop_card_instance: String,
+    /// Optional container id captured with the dedicated card selection.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub airdrop_card_container: String,
+    /// Stable physical location captured with the dedicated card selection.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub airdrop_card_location: String,
+    /// Optional serial number captured with the dedicated card selection.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub airdrop_card_serial: String,
     /// In on-demand mode, give the card back shortly after a transfer completes.
     #[serde(alias = "quickReleaseOnDemand")]
     pub quick_release_ondemand: bool,
@@ -170,6 +182,10 @@ impl Default for ServiceConfig {
             station_tap_id: None,
             manual_card: String::new(),
             manual_model: String::new(),
+            airdrop_card_instance: String::new(),
+            airdrop_card_container: String::new(),
+            airdrop_card_location: String::new(),
+            airdrop_card_serial: String::new(),
             quick_release_ondemand: false,
             idle_seconds: 90,
             card_off_bus: false,

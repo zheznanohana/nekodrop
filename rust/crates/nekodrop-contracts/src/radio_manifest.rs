@@ -722,6 +722,7 @@ mod tests {
             ("iwmradio", "nekodrop-iwmradio", "nekodrop-radio-iwm.exe"),
             ("mtradio", "nekodrop-mtradio", "nekodrop-radio-mt.exe"),
             ("mtkradio", "nekodrop-mtkradio", "nekodrop-radio-mtk.exe"),
+            ("mt7612uradio", "org.nekodrop.mt7612u-usb", "nekodrop-mt7612u.exe"),
             ("rtw89radio", "nekodrop-rtw89radio", "nekodrop-radio-rtw89.exe"),
             ("qcaradio", "nekodrop-qcaradio", "nekodrop-radio-qca.exe"),
         ];

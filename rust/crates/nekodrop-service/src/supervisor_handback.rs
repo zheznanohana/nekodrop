@@ -48,6 +48,9 @@ impl Supervisor {
         false
     }
     pub(super) fn hand_back(&self, epoch: u64, now: Instant) -> Result<()> {
+        if self.lock().rt.dedicated.is_dedicated_mode() {
+            return self.hand_back_dedicated(epoch, now);
+        }
         self.wait_restore();
         let (card, traits, cfg, before, preferred, reconnect, claimed) = {
             let mut s = self.lock();
