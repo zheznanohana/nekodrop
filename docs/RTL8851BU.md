@@ -15,11 +15,16 @@ NekoDrop 只把 WLAN 的 `MI_02` 绑定到 WinUSB，`MI_00` 蓝牙保留给 Wind
 
 当前分级：**Gold** — 要求见 [CARD-LAB.md](CARD-LAB.md)：On-Demand 下稳定双向 AirDrop，并能干净归还 Windows Wi‑Fi。
 
-2026-12-26 在 NekoDrop v3.7.0 Preview（已含 #775 / #776）上复测（Windows 10 22H2 19045 + iPhone）：
+2026-12-26 在 NekoDrop main `dec6afa` + 修复 `8df64a5` 上复测（Windows 10 22H2 19045 + iPhone）：
 
-- 按需模式双向 96 MiB（100,663,296 B）均成功：iPhone→PC `receive_ms=21598`、4.4 MiB/s；PC→iPhone `upload_ms=20156`、4.8 MiB/s（`confirmed:true`）。
-- 空闲 90 秒后 `radio=off`，Windows 侧重新出现 `Realtek 8851BU Wireless LAN WiFi 6 USB NIC`（`rtwlanu6`，驱动 5001.19.128.2 / `oem135.inf`，`Radio Hardware On / Software On`），重连 8‑201 后 `IPv4/IPv6 Connectivity=Internet`；绑定 WLAN 源地址的 `ping 1.1.1.1` 与 HTTP/HTTPS 访问成功。
-- 注意：第一次从 dedicated 切到 on-demand 后的 idle 归还，Windows 的 WLAN 查询（`netsh` / `Get-NetAdapter`）曾挂起约 5 分钟（`WlanSvc` / `RTUsbSwSrvc` 运行中，PNP 无错误码，`NetEnabled=False`）；`wake` 后恢复，之后两次 idle 归还都正常。另有一次 idle 后 Windows 未在 30 秒内自动连回，已有 `8-201` 配置下 `netsh wlan connect` 2 秒成功。
+- 早先 v3.7.0 Preview（#775 / #776）按需双向 96 MiB 为 iPhone→PC 4.4 / PC→iPhone 4.8 MiB/s；当时首次 idle 归还的 WLAN 查询曾挂起约 5 分钟，另有一轮 30 秒内未自动重连。8df64a5 修复后，在 latest main 上重测：
+- **交还 Wi‑Fi（`highThroughput=false`，先连 8‑201 再接管）**：连续 3 轮空闲归还均自动连回 8‑201。
+  - dedicated→ondemand 首次：`radio=off` 20:46:43.710 → 8001 20:47:02.135，**18.43 s**（一次 8002 后重试成功）。
+  - 按需 wake → 收照片（6,485,475 B）→ idle：20:52:16.526 off → 20:52:36.600 8001（20.08 s），随后 11004 断开、接口短暂消失，20:53:07.855 再次 8001 恢复 connected（**总计 51.33 s**）。
+  - 按需 wake → idle：20:55:44.035 off → 20:56:25.401 8001，**41.37 s**，connected。
+  - 修复内容：`restore_and_connect` 删除 `wired_up()` 早退（有线在线时仍尝试切回 Wi‑Fi）；首次 `connect_default` 失败后，对选中的 WPA3SAE profile 用 netsh 设 WPA2PSK，再 `connect_default` 一次。
+- **调优（latest main，591,507,456 B 视频）**：`highThroughput=false` 时 iPhone→PC 7.3 / 6.8（均值 7.05 MiB/s，日志 2 条），PC→iPhone 4.6 / 2.7 / 4.6（均值 3.97 MiB/s）；`highThroughput=true` 时 iPhone→PC 7.5 / 8.5 / 8.1（均值 8.03，**+13.9%**），PC→iPhone 3.2 / 3.6 / 3.7 / 3.7（4 条成功，均值 3.55），并有一次传输中断、PC 发现 iPhone 变慢且需要重新发现。该开关是服务设置 `highThroughput`（GPUI：设置 → 网卡与高级 → 实验性功能），对 RTL8851BU 启动时给 radio 加 `--he80`。**建议默认关闭**；若为 8851BU 展示该实验开关，请把这些限制写进说明。
+- **限制**：上述 3 轮仍有波动（18.4–41.4 s，其中一轮 8001 后短暂掉线再重连）；更早的中间测试曾复现一次约 5 分钟 WLAN 查询挂起，latest main 的 3 轮未复现。`windows_ssid` 是内存态：service 重启或接管时 Windows 没有活动 Wi‑Fi，会回退到任意已保存自动网络（本次曾尝试“炒浇面单推人”，重启 service 并先手连 8‑201 后才继续）。改动是通用 Windows hand-back 路径，未按网卡型号隔离，其他网卡/电脑/SSID 未验证。
 - 仍不支持同卡并发 Wi‑Fi（Concurrent）。
 
 ## 硬件与冷启动
