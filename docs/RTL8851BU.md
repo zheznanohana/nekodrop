@@ -1,6 +1,6 @@
-# RTL8851BU（`0BDA:B851`）— 实验性适配
+# RTL8851BU（`0BDA:B851`）— Gold 适配
 
-状态：**内置、实验性、按需接管（On-Demand / dedicated，只用 AirDrop）**。
+状态：**内置、Gold、仅按需接管（On-Demand，只用 AirDrop）**。
 已在 Windows 10 Pro 22H2（19045）+ iPhone（iOS 27.2.1）上实测：
 
 - iPhone → PC 与 PC → iPhone 的 **1 GB 双向 AirDrop 均完整成功**（`confirmed:true` / 已存储）；
@@ -10,6 +10,22 @@
 
 NekoDrop 只把 WLAN 的 `MI_02` 绑定到 WinUSB，`MI_00` 蓝牙保留给 Windows（必须保留；不要禁用/替换它）。
 `nekodrop-radio-rtl.exe --usb 0bda:b851 --retries 62` 启动无线电后端。需要外置 BLE 适配器的时代在这张卡上结束。
+
+## 分级与验证
+
+当前分级：**Gold** — 要求见 [CARD-LAB.md](CARD-LAB.md)：On-Demand 下稳定双向 AirDrop，并能干净归还 Windows Wi‑Fi。
+
+2026-12-26 在 NekoDrop main `dec6afa` + 修复 `8df64a5` 上复测（Windows 10 22H2 19045 + iPhone）：
+
+- 早先 v3.7.0 Preview（#775 / #776）按需双向 96 MiB 为 iPhone→PC 4.4 / PC→iPhone 4.8 MiB/s；当时首次 idle 归还的 WLAN 查询曾挂起约 5 分钟，另有一轮 30 秒内未自动重连。8df64a5 修复后，在 latest main 上重测：
+- **交还 Wi‑Fi（`highThroughput=false`，先连 8‑201 再接管）**：连续 3 轮空闲归还均自动连回 8‑201。
+  - dedicated→ondemand 首次：`radio=off` 20:46:43.710 → 8001 20:47:02.135，**18.43 s**（一次 8002 后重试成功）。
+  - 按需 wake → 收照片（6,485,475 B）→ idle：20:52:16.526 off → 20:52:36.600 8001（20.08 s），随后 11004 断开、接口短暂消失，20:53:07.855 再次 8001 恢复 connected（**总计 51.33 s**）。
+  - 按需 wake → idle：20:55:44.035 off → 20:56:25.401 8001，**41.37 s**，connected。
+  - 修复内容：`restore_and_connect` 删除 `wired_up()` 早退（有线在线时仍尝试切回 Wi‑Fi）；首次 `connect_default` 失败后，对选中的 WPA3SAE profile 用 netsh 设 WPA2PSK，再 `connect_default` 一次。 review 后调整：若 WPA2 重试仍失败，则还原 WPA3SAE；若 WPA2 重试成功，说明 AP 接受 WPA2（保留 WPA2，不再还原）；Wi‑Fi 始终连不上但有线上行在线时，仍把归还算成功（让 recovery::complete 执行）。review 修复后的 build 0DA9182B 实测一次：WPA3SAE → 首次失败 → WPA2 fallback → 8001 24.91s，5 秒后仍 connected，profile 为 WPA2。 最终 build 929E4F8F（is_connected-first + netsh interface= + 复用已选 profile name）再测：WPA3SAE → off 22:13:20.685 → 8001 22:13:46.523（25.84 s）→ 5 秒后仍 connected，profile WPA2。
+- **调优（latest main，591,507,456 B 视频）**：`highThroughput=false` 时 iPhone→PC 7.3 / 6.8（均值 7.05 MiB/s，日志 2 条），PC→iPhone 4.6 / 2.7 / 4.6（均值 3.97 MiB/s）；`highThroughput=true` 时 iPhone→PC 7.5 / 8.5 / 8.1（均值 8.03，**+13.9%**），PC→iPhone 3.2 / 3.6 / 3.7 / 3.7（4 条成功，均值 3.55），并有一次传输中断、PC 发现 iPhone 变慢且需要重新发现。该开关是服务设置 `highThroughput`（GPUI：设置 → 网卡与高级 → 实验性功能），对 RTL8851BU 启动时给 radio 加 `--he80`。**建议默认关闭**；若为 8851BU 展示该实验开关，请把这些限制写进说明。
+- **限制**：上述 3 轮仍有波动（18.4–41.4 s，其中一轮 8001 后短暂掉线再重连）；更早的中间测试曾复现一次约 5 分钟 WLAN 查询挂起，latest main 的 3 轮未复现。`windows_ssid` 是内存态：service 重启或接管时 Windows 没有活动 Wi‑Fi，会回退到任意已保存自动网络（本次曾尝试“炒浇面单推人”，重启 service 并先手连 8‑201 后才继续）。改动是通用 Windows hand-back 路径，未按网卡型号隔离，其他网卡/电脑/SSID 未验证。
+- 仍不支持同卡并发 Wi‑Fi（Concurrent）。
 
 ## 硬件与冷启动
 

@@ -58,7 +58,7 @@ nekodrop 在用户态直接驱动无线网卡芯片，使 Windows 原生运行�
 | **Realtek RTL8852BE** | `B852` `B85B` | 按需接管（原厂驱动照常连 Wi-Fi） | 🧪 **实验性**（`nekodrop-radio-rtl.exe` / `devourer` 8852B PCIe non-V1 AX DMA 与 32-bit `< 4 GiB` DMA）。已在 `10EC:B852` 真机验证拉起、`u2_nicce` 固件启动、信道 149 / 80 MHz 下 RXQ/RPQ DMA 收发闭环与安全交还原厂驱动；同一台电脑与 iPhone 双向 AirDrop 已实测：收约 32 MB/s、发 36–40 MB/s（372 MB 视频，信道 149 / 80 MHz）。传输进行时，这张卡自带的蓝牙会暂停 |
 | **Realtek RTL8822CE** | `C822` | 按需接管（原厂驱动照常连 Wi-Fi） | 🧪 **实验性**（`nekodrop-radio-rtl.exe` / `devourer` 8822C，88xx 环形队列）。已在一台电脑上实测固件启动、与 iPhone 双向 AirDrop、交还 Windows 驱动（[#462](https://github.com/zheznanohana/nekodrop/pull/462)）。还没有帧聚合，速度会低于 RTL8852 系列 |
 | **Realtek RTL8821CE** | `C821` | 仅按需（Windows 保留原生 Wi-Fi） | 白银 · Mac 双向已验证，3.5.0 正式版复测通过。 [#565](../../../issues/565) |
-| Realtek RTL8851BE（PCIe） | `B851` | 按需接管 | 🚧 规划中（PCIe 变体尚未测试；USB `0BDA:B851` 已实验性支持，见下方） |
+| Realtek RTL8851BE（PCIe） | `B851` | 按需接管 | 🚧 规划中（PCIe 变体尚未测试；USB `0BDA:B851` 已列为黄金级，见下方） |
 | Realtek RTL8852AE | `8852` | 按需接管 | 🗓️ 规划中 |
 
 ### Realtek USB（`devourer` 后端，WinUSB 接管）
@@ -72,6 +72,9 @@ USB 路径不经 PCIe 寄存器代理：`nekodrop-radio-rtl.exe --usb <vid>:<pid
 | **Realtek RTL8832CU / RTL8852CU**（C8852C die） | `2357:0150`（TP-Link RTL8832CU，`USB\VID_2357&PID_0150`） | 仅按需接管（WinUSB，需管理员，期间不上网） | 黄金 · TP-Link，200 MB 双向实测。 [#531](../../../issues/531) |
 | **Realtek RTL8821CU**（Jaguar2 C8821C，1T1R） | `0BDA:C820`（无线功能接口：`USB\VID_0BDA&PID_C820&MI_02`） | 仅按需接管（WinUSB，5 GHz 40 MHz HT MCS7/40 / 2.4 GHz 20 MHz，单空间流） | 白银 · 仅 MI_02；需要外置 BLE，注意 MI_00 蓝牙冲突。 [#525](../../../issues/525) [#599](../../../issues/599) |
 | **Realtek RTL8811CU**（Jaguar2 C8821C，1T1R，单 Wi-Fi 接口） | `0BDA:C811`（`USB\VID_0BDA&PID_C811`） | 仅按需接管（WinUSB，5 GHz 40 MHz HT MCS7/40 / 2.4 GHz 20 MHz，单空间流） | 白银 · 单 Wi-Fi 接口，已有照片双向实测；大文件待测。 [#614](../../../issues/614) |
+| **Realtek RTL8851BU**（C8851B，1T1R） | `0BDA:B851`（无线功能接口：`USB\VID_0BDA&PID_B851&MI_02`） | 仅按需接管（WinUSB，80 MHz 1SS MCS4，不支持同卡并发 Wi-Fi） | 黄金 · 按需双向 1 GB（PC→iPhone 4.6 / iPhone→PC 7.5 MiB/s）；8df64a5 修复后 latest main 3 轮空闲归还均自动重连（18.43 / 51.33 / 41.37 s，一轮短暂掉线重连），5 分钟 WLAN 查询挂起未复现（仅单台 PC/iPhone/SSID 复测）；高吞吐实验开关使 RX 7.05→8.03 MiB/s，但 TX 未提升（3.55 vs 3.97）且一次 PC→iPhone 传输中断，建议默认关闭。 [#775](../../../issues/775) [#779](../../../issues/779) |
+
+> **RTL8851BU（`0BDA:B851`）内置、仅按需接管，黄金级。** 原生 8851B 射频校准、BLE/AWDL 共存、内置蓝牙配对与 1 GB 双向 AirDrop（PC→iPhone 4.6 MiB/s，iPhone→PC 7.5 MiB/s）已有真机验证；8df64a5 修复后 latest main 的 3 轮空闲归还均自动连回 8-201（18.43 / 51.33 / 41.37 s，其中一轮短暂掉线重连），5 分钟 WLAN 查询挂起未复现（仅单台 PC/iPhone/SSID 复测）。高吞吐实验开关使 RX 7.05→8.03 MiB/s、但 TX 未提升（3.55 vs 3.97）且一次 PC→iPhone 传输中断，建议默认关闭。`MI_02` 由 WinUSB 接管，`MI_00` 保留 Windows 蓝牙（官方 B851 filter 后重启）。不支持同卡并发 Wi-Fi。详见 [RTL8851BU.md](RTL8851BU.md)。
 
 ---
 

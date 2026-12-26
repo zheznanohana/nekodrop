@@ -399,12 +399,47 @@ pub fn restore_and_connect(
                     || ipv4_ready(id)
                     || radio == Some(false)
                     || software_radio_enabled(id) == Some(false)
-                    || wired_up()
                 {
                     return true;
                 }
-                return (is_connected(id) || connect_default(id, preferred, cancel))
-                    && wait_for_ipv4(id, Duration::from_secs(10), cancel);
+                if is_connected(id) {
+                    return wait_for_ipv4(id, Duration::from_secs(10), cancel)
+                        || (!cancel() && wired_up());
+                }
+                let selected = selected_profile(id, preferred);
+                if selected
+                    .as_deref()
+                    .is_some_and(|name| connect_profile(id, name, cancel))
+                {
+                    return wait_for_ipv4(id, Duration::from_secs(10), cancel)
+                        || (!cancel() && wired_up());
+                }
+                // Retry the same selected WPA3SAE profile once in WPA2PSK form (by
+                // GUID through the WLAN API). If it does not associate, restore the
+                // exact original XML; a timed-out connect is not proof of a mismatch.
+                if !cancel() {
+                    if let Some(name) = selected.as_deref() {
+                        if retry_wpa3_profile_as_wpa2(id, name, cancel) {
+                            let connected = connect_profile(id, name, cancel);
+                            let ok = connected && wait_for_ipv4(id, Duration::from_secs(10), cancel);
+                            // A successful WPA2 association confirms this AP accepts
+                            // WPA2-PSK, so keep it. Only undo the temporary change when
+                            // it did not connect (unrelated failure; genuine WPA3 AP).
+                            if !connected && !restore_wpa3_profile(id, name) {
+                                tracing::warn!("WLAN fallback: could not restore WPA3SAE profile");
+                            }
+                            if ok {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                if cancel() {
+                    return false;
+                }
+                // Wired was the previous success condition; after trying Wi-Fi,
+                // keep it so recovery::complete still runs with a working uplink.
+                return wired_up();
             }
         }
         std::thread::sleep(Duration::from_secs(1))
