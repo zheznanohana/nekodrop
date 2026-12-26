@@ -1059,6 +1059,7 @@
   "store.disable": "無効化",
   "store.source.moreErrors": "{0}（ほか {1} 件の提供元を読み込めませんでした）",
   "store.source.exists": "この提供元は既に存在します",
+  "store.theme.needManager": "テーマをインストールするには、「プラグイン」で「テーマ管理」を追加してください。",
   "store.theme.installAsk": "テーマ「{0}」をインストールして適用しますか？\n提供元: {1}",
   "wifi.ssidLength": "ネットワーク名は 1～32 文字である必要があります",
   "mx.account.demo": "デモモード: エンジン未接続。",

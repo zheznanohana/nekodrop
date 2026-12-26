@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// nekodrop NPP-Radio v1 daemon for Intel Wireless-AC 9560 (8086:A370, 9000-series).
+// nekodrop NPP-Radio v1 daemon for Intel Wireless-AC 9560 (8086:A370) and 9260 (8086:2526), 9000-series.
 // Speaks winawdl's \\.\pipe\winawdl-radio + SHM protocol to awdld.exe.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -86,10 +86,10 @@ std::filesystem::path exe_dir() {
   return std::filesystem::path(p).parent_path();
 }
 
-std::string resolve_firmware_path(const std::string &explicit_dir) {
-  static constexpr const char *kNames[] = {
-      "iwlwifi-9000-pu-b0-jf-b0-46.ucode",
-      "iwm-9000-46",
+std::string resolve_firmware_path(const std::string &explicit_dir, bool discrete = false) {
+  const char *const kNames[] = {
+      discrete ? "iwlwifi-9260-th-b0-jf-b0-46.ucode" : "iwlwifi-9000-pu-b0-jf-b0-46.ucode",
+      discrete ? "iwm-9260-46" : "iwm-9000-46",
   };
   std::vector<std::filesystem::path> cands;
   if (!explicit_dir.empty()) {
@@ -335,6 +335,7 @@ int main(int argc, char **argv) {
 
   IwmOptions opt;
   opt.fw_path = resolve_firmware_path(fw_dir);
+  opt.fw_path_9260 = resolve_firmware_path(fw_dir, true);
   opt.bt_coex = bt_coex;
   opt.edca_txop_us = edca_txop_us;
   opt.verbose = false;

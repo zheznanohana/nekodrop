@@ -50,6 +50,7 @@ function Get-Rtw89Firmware {
 
 $iwmFirmware = @(
   @('intel/iwlwifi/iwlwifi-9000-pu-b0-jf-b0-46.ucode', '9A0C5D938646942F9798E6212579C25771E4BB44301CD409B82ABE361CA2C3E0'),
+  @('intel/iwlwifi/iwlwifi-9260-th-b0-jf-b0-46.ucode', '05F4C12514FDDFD56FEA660B3D2EB6B6E6F4A87A324D5D40464050312DDCA911'),
   @('LICENSES/LICENCE.iwlwifi_firmware', '16D5040C7CF851FC693B7542E20870935B99802533EA1BFD231C377A2305E5C5')
 )
 function Get-IwmFirmware {
@@ -59,7 +60,7 @@ function Get-IwmFirmware {
     Get-File "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$lfw/$($f[0])" `
              (Join-Path $iwmFw (Split-Path $f[0] -Leaf)) $f[1]
   }
-  "linux-firmware (Intel 9560 / 9000-series) @ $($lfw.Substring(0, 7))"
+  "linux-firmware (Intel 9560 and 9260 / 9000-series) @ $($lfw.Substring(0, 7))"
 }
 
 $qcaFirmware = @(

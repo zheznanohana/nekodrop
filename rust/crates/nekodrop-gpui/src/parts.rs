@@ -520,6 +520,15 @@ impl Shape {
             .or_else(|| part.outlined().then(|| STORE.with_borrow(|s| s.frame)))
     }
 }
+/// Pixel corners and hard shadows are drawn outside a card. A list that clips
+/// its cards leaves this much room for them; the standard look needs none.
+pub fn card_trim() -> f32 {
+    get(Part::Card).filter(|_| skin::user_radius().is_none()).map_or(0., |s| {
+        let stairs = if s.stepped() { s.step * f32::from(s.steps) } else { 0. };
+        let drop = s.drop.map_or(0., |d| d.x.abs().max(d.y.abs()));
+        (stairs + drop).min(6.)
+    })
+}
 /// `None` keeps the standard soft shadow of a popup.
 pub fn popup_shadow(fade: f32) -> Option<Vec<BoxShadow>> {
     let s = get(Part::Popup)?;
@@ -968,6 +977,13 @@ mod tests {
             assert_eq!(get(Part::Chip).unwrap().border, None);
             activate(&t, true);
             assert_eq!(get(Part::Card).unwrap().radius, Some(9.));
+        });
+    }
+    #[::core::prelude::v1::test]
+    fn only_themed_cards_ask_for_room() {
+        with(Value::Null, || assert_eq!(card_trim(), 0.));
+        with(json!({"shape":{"card":{"corner":"step","step":2,"steps":1,"shadow":{"x":0,"y":2}}}}), || {
+            assert_eq!(card_trim(), 4.);
         });
     }
     #[::core::prelude::v1::test]

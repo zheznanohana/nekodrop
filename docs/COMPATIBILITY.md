@@ -39,7 +39,8 @@ nekodrop drives the Wi-Fi chip directly from user mode so Windows can speak Appl
 | **Intel Wi-Fi 7 BE201** (`bz`, CNVi) | `A840`; `7740` (subsystems `00E0` `00E4` `00E8` `00EC`) | linux-firmware `bz-b0-fm-c0-c107` (PNVM embedded), MLD | Concurrent (experimental) & On-Demand | 🧪 **Built-in, experimental; AirDrop works both ways with an iPhone and a Mac on one tested `A840` PC** (On one `A840/00E48086` PC with c107 TX A-MPDU enabled by default, On-Demand TX reached 31.5 MiB/s to an iPhone Duo (HE80) and 15.9 MiB/s to a 2014 iMac (automatic VHT80 fallback). Cross-channel Concurrent (AP 36, AWDL 149) measured 12–15.2 MiB/s TX and 10.2–19.1 MiB/s RX. Mixed WPA2/WPA3 kept Internet access during transfer (Windows GCMP-256, nekodrop CCMP-128 with the shared password). A reconnect restarts the firmware with about 13 to 25 s without Wi-Fi or AirDrop; [BE200.md](BE200.md)). The `7740` FM subsystems (#347) use the same firmware with Phase 1 launch arguments (no `--aggregate`) pending hardware tests. A BE211 on either ID (WH radio) needs other firmware and is refused |
 | **Intel Wi-Fi 7 BE211** (`sc`, Panther Lake CNVi) | `E440` | linux-firmware `sc-a0-wh-b0-c102` (PNVM embedded), MLD | Concurrent (experimental) & On-Demand | 🧪 **Built-in, experimental** ([#477](../../../pull/477)). Measured with an iPhone 16 Pro: sending peaks at 24.6 MB/s and holds 18 MB/s or more (A-MPDU on the MLD path, VHT80, one stream), receiving 23.8 MB/s |
 | Intel Wi-Fi 6E AX211 (Panther Lake CNVi) | `E440` (subsystem `0094`) | linux-firmware `sc-a0-gf-a0-100`, MLD | Concurrent & On-Demand | 🧪 Experimental |
-| Legacy Intel 9260 (`2526`) / 8th–9th gen 9560 (`9DF0`/`A370`) | `2526` `9DF0` `A370` | `iwm` legacy FH DMA | — | ❌ Not supported (`hal_iwm` has no AWDL) |
+| Intel AC 9560 (`A370`) / AC 9260 (`2526`) | `A370` `2526` | `iwmradio` | On demand | 🧪 Experimental |
+| 8th–9th gen Intel 9560 (`9DF0`) | `9DF0` | `iwm` legacy FH DMA | — | ❌ Not supported |
 
 ---
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Intel Wireless-AC 9560 (8086:A370, 9000-series) bring-up implementation.
+// Intel Wireless-AC 9560 (8086:A370) and 9260 (8086:2526), 9000-series bring-up implementation.
 #include "iwm.h"
 
 #include <windows.h>
@@ -17,6 +17,7 @@ namespace {
 
 constexpr uint16_t kIntelVendor = 0x8086;
 constexpr uint16_t kDev9560 = 0xA370;
+constexpr uint16_t kDev9260 = 0x2526;
 constexpr uint64_t kDmaCeiling32Bit = 1ULL << 32;
 constexpr uint64_t kDmaCeiling36Bit = 1ULL << 36;
 constexpr uint32_t kFwChunkMax = 32768; /* 8 contiguous pages (<= 128 KiB FH max) */
@@ -418,7 +419,7 @@ bool IwmDevice::nic_rx_mq_init() {
   write_prph(IWM_RFH_Q0_FRBDCB_RIDX, 0);
   write_prph(IWM_RFH_Q0_URBDCB_WIDX, 0);
 
-  /* Queue 0 only (integrated CNVi -> 64B chunk size) */
+  /* Queue 0 only. RB chunk size: 64B behind the CNVi, 128B on the discrete PCIe card (iwlwifi). */
   write_prph(IWM_RFH_RXF_DMA_CFG,
              IWM_RFH_DMA_EN_ENABLE_VAL |
              IWM_RFH_RXF_DMA_RB_SIZE_4K |
@@ -429,7 +430,8 @@ bool IwmDevice::nic_rx_mq_init() {
   write_prph(IWM_RFH_GEN_CFG,
              IWM_RFH_GEN_CFG_RFH_DMA_SNOOP |
              IWM_RFH_GEN_CFG_SERVICE_DMA_SNOOP |
-             IWM_RFH_GEN_CFG_RB_CHUNK_SIZE_64);
+             (iwm_is_discrete(_proxy.device()) ? IWM_RFH_GEN_CFG_RB_CHUNK_SIZE_128
+                                               : IWM_RFH_GEN_CFG_RB_CHUNK_SIZE_64));
 
   const uint32_t enabled = ((1u << 0) << 16) | (1u << 0);
   write_prph(IWM_RFH_RXF_RXQ_ACTIVE, enabled);
@@ -1642,9 +1644,15 @@ bool IwmDevice::send_bt_coex() {
 bool IwmDevice::send_soc_conf() {
   if (!_fw.has_capa(IWM_UCODE_TLV_CAPA_SOC_LATENCY_SUPPORT)) return true;
   iwm_soc_configuration_cmd cmd{};
-  /* Integrated CNVi 9560: VER_2 bitmask, LTR delay 200us, xtal latency 650us (from hal_iwm) */
-  cmd.flags = htole32(IWM_SOC_FLAGS_LTR_APPLY_DELAY_200 & IWM_SOC_FLAGS_LTR_APPLY_DELAY_MASK);
-  cmd.latency = htole32(650);
+  if (iwm_is_discrete(_proxy.device())) {
+    /* The 9260 has its own crystal: no SoC latency to declare (iwl_set_soc_latency). */
+    cmd.flags = htole32(IWM_SOC_CONFIG_CMD_FLAGS_DISCRETE);
+    cmd.latency = 0;
+  } else {
+    /* Integrated CNVi 9560: VER_2 bitmask, LTR delay 200us, xtal latency 650us (from hal_iwm) */
+    cmd.flags = htole32(IWM_SOC_FLAGS_LTR_APPLY_DELAY_200 & IWM_SOC_FLAGS_LTR_APPLY_DELAY_MASK);
+    cmd.latency = htole32(650);
+  }
   return send_cmd(IWM_WIDE_ID(IWM_SYSTEM_GROUP, IWM_SOC_CONFIGURATION_CMD), &cmd, sizeof(cmd), false) == 0;
 }
 
@@ -1913,24 +1921,13 @@ void IwmDevice::dump_fw_error() {
 /* ---- Top-level Bring-up Sequences ---- */
 
 bool IwmDevice::start(std::string &error) {
-  /* 0. Load firmware file first before touching hardware */
-  if (!iwm_load_firmware_file(_opt.fw_path, _fw, error)) return false;
-  _log("Loaded firmware: " + _fw.version_str + " (API " + std::to_string(_fw.api_ver) +
-       ", PHY_SKU=" + hex32(_fw.phy_config) +
-       ", paging=" + std::to_string(_fw.paging_mem_size) + " B" +
-       ", DQA=" + (_fw.has_capa(IWM_UCODE_TLV_CAPA_DQA_SUPPORT) ? "1" : "0") +
-       ", UHB=" + (_fw.has_capa(IWM_UCODE_TLV_CAPA_ULTRA_HB_CHANNELS) ? "1" : "0") + ")");
-
-  _cmdqid = _fw.has_capa(IWM_UCODE_TLV_CAPA_DQA_SUPPORT) ? IWM_DQA_CMD_QUEUE : IWM_CMD_QUEUE_LEGACY;
-  _auxqid = _fw.has_capa(IWM_UCODE_TLV_CAPA_DQA_SUPPORT) ? IWM_DQA_AUX_QUEUE : IWM_AUX_QUEUE_LEGACY;
-  _monqid = _fw.has_capa(IWM_UCODE_TLV_CAPA_DQA_SUPPORT) ? IWM_DQA_INJECT_MONITOR_QUEUE : IWM_AUX_QUEUE_LEGACY;
-
   /* STAGE 1: Open RegProxy & Identify Hardware (retry briefly after UMDF driver bind) */
   _log("=== STAGE 1: Open RegProxy & Probe Registers ===");
   bool opened = false;
   for (int attempt = 0; attempt < 8; attempt++) {
     std::string open_err;
-    if (_proxy.open(open_err, kIntelVendor, kDev9560)) {
+    if (_proxy.open(open_err, kIntelVendor, kDev9560) ||
+        _proxy.open(open_err, kIntelVendor, kDev9260)) {
       _hw_rev_raw = rd(IWM_CSR_HW_REV);
       if (_hw_rev_raw != 0xFFFFFFFFu && _hw_rev_raw != 0u) {
         opened = true;
@@ -1943,6 +1940,23 @@ bool IwmDevice::start(std::string &error) {
     delay_us(250000);
   }
   if (!opened) return false;
+
+  /* Load the card's own firmware before the first register write. */
+  const std::string &fw_path = iwm_is_discrete(_proxy.device()) ? _opt.fw_path_9260 : _opt.fw_path;
+  if (!iwm_load_firmware_file(fw_path, _fw, error)) {
+    _proxy.close();
+    return false;
+  }
+  _log("Loaded firmware: " + _fw.version_str + " (API " + std::to_string(_fw.api_ver) +
+       ", PHY_SKU=" + hex32(_fw.phy_config) +
+       ", paging=" + std::to_string(_fw.paging_mem_size) + " B" +
+       ", DQA=" + (_fw.has_capa(IWM_UCODE_TLV_CAPA_DQA_SUPPORT) ? "1" : "0") +
+       ", UHB=" + (_fw.has_capa(IWM_UCODE_TLV_CAPA_ULTRA_HB_CHANNELS) ? "1" : "0") + ")");
+
+  _cmdqid = _fw.has_capa(IWM_UCODE_TLV_CAPA_DQA_SUPPORT) ? IWM_DQA_CMD_QUEUE : IWM_CMD_QUEUE_LEGACY;
+  _auxqid = _fw.has_capa(IWM_UCODE_TLV_CAPA_DQA_SUPPORT) ? IWM_DQA_AUX_QUEUE : IWM_AUX_QUEUE_LEGACY;
+  _monqid = _fw.has_capa(IWM_UCODE_TLV_CAPA_DQA_SUPPORT) ? IWM_DQA_INJECT_MONITOR_QUEUE : IWM_AUX_QUEUE_LEGACY;
+
   _hw_rev = (_hw_rev_raw & 0xFFF0u) | (iwm_hw_rev_step(_hw_rev_raw << 2) << 2);
   _hw_rf_id = rd(IWM_CSR_HW_RF_ID);
   _log("Opened PCI " + hex16(_proxy.vendor()) + ":" + hex16(_proxy.device()) +

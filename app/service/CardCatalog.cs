@@ -181,6 +181,9 @@ public static class CardCatalog
         // experimental, AWDL monitor and inject only (on-demand), 8 KiB BAR0.
         new AdapterProfile("8086", "A370", "Intel", "Wireless-AC 9560 (9000, experimental)", ChipKind.Iwm, IwmCaps,
             ProxyInf, ProxyService, ProxyProvider, IntelProviders, Active: true),
+        // The same generation as a PCIe card (#777): own firmware, same backend.
+        new AdapterProfile("8086", "2526", "Intel", "Wireless-AC 9260 (9000, experimental)", ChipKind.Iwm, IwmCaps,
+            ProxyInf, ProxyService, ProxyProvider, IntelProviders, Active: true),
         // Built-in on-demand backend (winawdl's devourer, nekodrop-radio-rtl.exe):
         // monitor and inject only (no station, so Concurrent runs OnDemand), and
         // its registers sit in a 1 MiB BAR (>= 64 KiB).
@@ -1411,6 +1414,8 @@ public static class CardCatalog
         }
 
         // Built-in Intel 9560 (8086:A370, 9000-series): experimental, on-demand only.
+        Check(MatchActive(@"PCI\VEN_8086&DEV_2526&SUBSYS_40108086&REV_29\4&1") is { Active: true, Chip: ChipKind.Iwm, FamilyName: "Wireless-AC 9260 (9000, experimental)" },
+              "8086:2526 active profile");
         const string iwmId = @"PCI\VEN_8086&DEV_A370&SUBSYS_00348086&REV_10\3&11583659&0&A3";
         var iwm = MatchActive(iwmId);
         Check(iwm is { Active: true, Chip: ChipKind.Iwm, VendorName: "Intel", FamilyName: "Wireless-AC 9560 (9000, experimental)" },

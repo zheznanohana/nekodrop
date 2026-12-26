@@ -1059,6 +1059,7 @@
   "store.disable": "停用",
   "store.source.moreErrors": "{0}（另有 {1} 個來源沒讀到）",
   "store.source.exists": "該來源已存在",
+  "store.theme.needManager": "先在「外掛」裡新增「主題管理器」，就能安裝這裡的主題。",
   "store.theme.installAsk": "安裝並套用主題「{0}」？\n來源：{1}",
   "wifi.ssidLength": "網路名稱需要 1 到 32 個字元",
   "mx.account.demo": "示範模式：未連線收發引擎。",

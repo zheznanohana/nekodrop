@@ -257,6 +257,9 @@ impl Ui {
     fn new(args: &[String]) -> Self {
         let has = |s: &str| args.iter().any(|v| v == s);
         let demo = has("--demo") || has("--snapshot") || has("--measure");
+        // --store opens the store page, --store=theme one of its categories.
+        let store = args.iter().filter(|_| demo)
+            .find_map(|v| if v == "--store" { Some("") } else { v.strip_prefix("--store=") });
         let mut ui = Self {
             edit: Default::default(),
             live: None,
@@ -271,7 +274,7 @@ impl Ui {
             options: if demo { vec![true; 14] } else { vec![] },
             page: if has("--history") {
                 History
-            } else if has("--settings") {
+            } else if has("--settings") || (demo && (has("--modules") || store.is_some())) {
                 Settings
             } else if has("--wifi") {
                 Wifi
@@ -289,7 +292,7 @@ impl Ui {
             } else {
                 0
             },
-            tab: 0,
+            tab: if store.is_some() { 5 } else if demo && has("--modules") { 4 } else { 0 },
             banner: has("--snapshot") || (demo && has("--update-banner")),
             folder: String::new(),
             name: String::new(),
@@ -322,6 +325,9 @@ impl Ui {
             sort_language: "auto".into(),
             language_open: None,
         };
+        if let Some(aisle) = store {
+            ui.prefs.shop.select_aisle(aisle);
+        }
         if demo {
             if let Some(code)=args.iter().find_map(|arg| arg.strip_prefix("--locale=")){L::use_lang(code);}
             ui.state.themes = std::sync::Arc::new(skin::builtins());
@@ -547,7 +553,8 @@ impl Ui {
                         }
                     }
                     child.edit.init(cx,String::new());
-                    child.prefs = Default::default();
+                    let prefs = std::mem::take(&mut child.prefs);
+                    child.prefs.shop.same_aisle(&prefs.shop);
                     if let Some(i)=settings{
                         if i==navigation::WIFI{child.begin_wireless(cx)}else if i==navigation::HISTORY{child.begin_history(cx)}else{child.begin_editor(i,cx)}
                     }
@@ -874,7 +881,7 @@ fn main() {
                 ui.state.apps.mount("plugin:preview","Preview",&page,false).is_ok()
             });
             if preview{ui.open_tab(Settings,Some(apps::FIRST),cx)}
-            else if ui.demo && args.iter().any(|a|a=="--mcp-page"){if args.iter().any(|a|a=="--mcp-active"){ui.state.mcp.enabled=true;ui.state.mcp.write=true;}ui.open_tab(Settings,Some(8),cx)}else{ui.open(ui.page, cx);}
+            else if ui.demo && args.iter().any(|a|a=="--mcp-page"){if args.iter().any(|a|a=="--mcp-active"){ui.state.mcp.enabled=true;ui.state.mcp.write=true;}ui.open_tab(Settings,Some(8),cx)}else{ui.open_tab(ui.page, Some(ui.tab), cx);}
             cx.activate(true);
         }
     });

@@ -1250,7 +1250,8 @@ impl Ui {
             (nearby_y, files_y, recent_top, main_content_height(layout.sections, end))
         };
         let rows_y = recent_top + 44.;
-        let stage=if tiles {at(side,stage_top,width-2.*side,h).overflow_hidden()}
+        let room=if tiles {parts::card_trim()} else {0.};
+        let stage=if tiles {at(side-room,stage_top-room,width-2.*side+2.*room,h+2.*room).p(px(room)).overflow_hidden()}
             else {panel(side,stage_top,width-2.*side,h,12.,PANEL).overflow_hidden()};
         let inset=if tiles{0.}else{2.};
         let stage=stage.child(self.stage(width-2.*side-inset,h-inset,win,cx));

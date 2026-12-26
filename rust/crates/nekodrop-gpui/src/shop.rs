@@ -11,14 +11,53 @@ pub struct Shop {
     pub catalog: Value,
     pub source: Option<Entity<input::Edit>>,
     category: usize,
+    aisle: usize,
+    fetched: Option<Instant>,
 }
 impl Shop {
+    /// The store list changes while nekodrop keeps running, so an old one is
+    /// read again. Five minutes is how long GitHub's cache may serve it anyway.
+    pub(super) fn stale(&self) -> bool {
+        self.catalog.is_null()
+            || self.catalog["errors"].as_object().is_some_and(|e| !e.is_empty())
+            || self.fetched.is_none_or(|at| at.elapsed() >= CATALOG_AGE)
+    }
+    pub(super) fn receive(&mut self, catalog: Value) {
+        self.catalog = keep_offline(&self.catalog, catalog);
+        self.fetched = Some(Instant::now());
+    }
+    pub(super) fn select_aisle(&mut self, id: &str) {
+        self.aisle = AISLES.iter().position(|(aisle, _)| *aisle == id).unwrap_or(0);
+    }
+    pub(super) fn same_aisle(&mut self, other: &Shop) {
+        self.aisle = other.aisle;
+    }
     pub(super) fn select_protocol_category(&mut self) {
         self.category = CATS
             .iter()
             .position(|(cat, _)| *cat == "protocol")
             .unwrap_or(0);
     }
+}
+const CATALOG_AGE: std::time::Duration = std::time::Duration::from_secs(300);
+const THEMES: &str = "theme";
+const EXPERIMENTS: &str = "experiment";
+/// The store's own categories: the module ones, then what only the store has.
+static AISLES: [(&str, &str); 8] = [
+    CATS[0], CATS[1], CATS[2], CATS[3], CATS[4], CATS[5],
+    (THEMES, "store.cat.theme"),
+    (EXPERIMENTS, "exp.title"),
+];
+/// When the store cannot be reached, keep what was listed and add the reason.
+fn keep_offline(old: &Value, new: Value) -> Value {
+    let empty = ["plugins", "themes", "experiments"].iter().all(|k| items(&new[*k]).is_empty());
+    let failed = new["errors"].as_object().is_some_and(|e| !e.is_empty());
+    if !(empty && failed) || old.is_null() {
+        return new;
+    }
+    let mut kept = old.clone();
+    kept["errors"] = new["errors"].clone();
+    kept
 }
 const CATS: [(&str, &str); 6] = [
     ("", "store.cat.all"),
@@ -87,6 +126,29 @@ fn text_width(t: &str, size: f32) -> f32 {
 }
 fn button_w(t: &str) -> f32 {
     text_width(t, 12.) + 16.
+}
+/// Category chips, wrapping when a language needs the room. Returns where the list starts.
+fn category_row(
+    mut d: Div, mut y: f32, cx: &mut Context<Ui>, titles: &[&str], selected: usize, id: usize,
+    pick: fn(&mut Shop, usize),
+) -> (Div, f32) {
+    let mut x = 16.;
+    for (i, key) in titles.iter().enumerate() {
+        let active = selected == i;
+        let title = L::t(key);
+        let width = forms::grid(pages::measure_text(cx, &title, 12., FontWeight::SEMIBOLD) + 24.).max(56.);
+        if x + width > 536. {
+            x = 16.;
+            y += 36.;
+        }
+        let item = at(x, y, width, 28.).shape(Part::Chip, 6.)
+            .when(active, |d| strong(d.bg(rgb(TINT))))
+            .when(!active, |d| d.hover(|s| s.bg(rgb(PANEL))))
+            .child(center(width / 2., 14., width, title, 12., if active { TEAL } else { SUB }));
+        d = d.child(press(item, id + i, cx, move |s, _, _| pick(&mut s.prefs.shop, i)));
+        x += width + 4.;
+    }
+    (d, y + 40.)
 }
 fn grants(v: &Value) -> String {
     strings(&v["permissions"]).join(&L::t("store.listSep"))
@@ -280,20 +342,7 @@ impl Ui {
             }
             y += 39.;
         }
-        let mut x=16.;
-        for (i,(_,key)) in CATS.iter().enumerate(){
-            let active=self.prefs.shop.category==i;
-            let title=L::t(key);
-            let width=forms::grid(pages::measure_text(cx,&title,12.,FontWeight::SEMIBOLD)+24.).max(56.);
-            if x+width>536. { x=16.;y+=36.; }
-            let item=at(x,y,width,28.).shape(Part::Chip, 6.)
-                .when(active,|d|strong(d.bg(rgb(TINT))))
-                .when(!active,|d|d.hover(|s|s.bg(rgb(PANEL))))
-                .child(center(width/2.,14.,width,title,12.,if active{TEAL}else{SUB}));
-            d=d.child(press(item,2000+i,cx,move |s,_,_|s.prefs.shop.category=i));
-            x+=width+4.;
-        }
-        y+=40.;
+        (d,y)=category_row(d,y,cx,&CATS.map(|(_,key)|key),self.prefs.shop.category,2000,|shop,i|shop.category=i);
         let cat = CATS[self.prefs.shop.category].0;
         if installed.is_null(){
             return d.child(txt(32.,y+24.,488.,L::t("store.online.loading"),12.,SUB)).h(px(y+64.));
@@ -555,8 +604,8 @@ impl Ui {
             ))
             .child(click(button(414.,60.+hint_h,106.,28.,match L::code() {"zh"=>"开发文档","zh-Hant"=>"開發文件","ja"=>"開発ガイド","ko"=>"개발 문서","es"=>"Guía de API","fr"=>"Guide API","ru"=>"API плагинов","uk"=>"API плагінів","th"=>"เอกสารนักพัฒนา",_=>"Developer docs"},false),
                128810,cx,|_,_,cx|cx.open_url("https://github.com/zheznanohana/nekodrop-store/blob/main/DEVELOPERS.md")));
-        let sources = strings(&self.prefs.installed["sources"]);
         let mut y = 16. + header_h + 10.;
+        let sources = strings(&self.prefs.installed["sources"]);
         d = d
             .child(panel(
                 16.,
@@ -616,23 +665,21 @@ impl Ui {
                 ));
         }
         y += 73.;
+        let packs = items(&self.prefs.installed["experiments"]);
+        let online = items(&self.prefs.shop.catalog["experiments"]);
+        let has_packs = !packs.is_empty() || !online.is_empty();
+        let aisles = if has_packs { &AISLES[..] } else { &AISLES[..AISLES.len() - 1] };
+        let aisle = self.prefs.shop.aisle.min(aisles.len() - 1);
+        let titles = aisles.iter().map(|(_, key)| *key).collect::<Vec<_>>();
+        (d, y) = category_row(d, y, cx, &titles, aisle, 2020, |shop, i| shop.aisle = i);
+        let aisle = aisles[aisle].0;
+        let shows = |id: &str| aisle.is_empty() || aisle == id;
+        let first = y;
         let list = items(&self.prefs.shop.catalog["plugins"]);
-        if list.is_empty() {
-            d = d.child(txt(
-                31.,
-                y + 14.,
-                475.,
-                if self.prefs.busy {
-                    L::t("store.online.loading")
-                } else {
-                    L::t("store.online.empty")
-                },
-                13.,
-                SUB,
-            ));
-            y += 42.;
-        }
         for (i, v) in list.iter().enumerate() {
+            if !shows(text(v, "category")) {
+                continue;
+            }
             let entry = v.clone();
             let has = items(&self.prefs.installed["plugins"])
                 .iter()
@@ -677,9 +724,79 @@ impl Ui {
             }
             y += h + 10.;
         }
-        let packs = items(&self.prefs.installed["experiments"]);
-        let online = items(&self.prefs.shop.catalog["experiments"]);
-        if !packs.is_empty() || !online.is_empty() {
+        let themes = items(&self.prefs.shop.catalog["themes"]);
+        if !themes.is_empty() && shows(THEMES) {
+            if aisle.is_empty() {
+                d = d.child(strong(txt(31., y + 16., 480., L::t("store.cat.theme"), 13., INK)));
+                y += 36.;
+            }
+            // Without the theme manager they are listed, with how to get it.
+            let manager = !self.state.themes.is_empty();
+            if !manager {
+                let (note, h) = card_text(cx, y, 490., L::t("store.theme.needManager"), 12.);
+                d = d.child(note);
+                y += h + 12.;
+            }
+            for (i, t) in themes.iter().enumerate() {
+                let entry = t.clone();
+                let local = self
+                    .state
+                    .themes
+                    .iter()
+                    .find(|v| skin::id(v).eq_ignore_ascii_case(text(t, "id")));
+                d = d
+                    .child(panel(16., y, 520., 68., 8., CARD))
+                    .child(strong(txt(
+                        31.,
+                        y + 20.,
+                        390.,
+                        format!("{}  {}", text(t, "name"), text(t, "version")),
+                        13.,
+                        INK,
+                    )))
+                    .child(txt(
+                        31.,
+                        y + 46.,
+                        390.,
+                        format!("{} · {}", text(t, "author"), text(t, "source")),
+                        11.,
+                        SUB,
+                    ));
+                if local.is_some_and(|v| v["version"] == t["version"]) {
+                    d = d.child(icon(487.,y+33.,"\u{e73e}",14.,TEAL));
+                } else if manager {
+                    let (label, x, w) = if local.is_some() {
+                        (L::f("store.update", &[&text(t, "version")]), 400., 120.)
+                    } else {
+                        (L::t("store.add"), 454., 66.)
+                    };
+                    d = d.child(click(
+                        if local.is_some() {
+                            button(x, y + 19., w, 28., label.clone(), true)
+                        } else {
+                            install_button(cx, x, y + 19., w, 28.)
+                        },
+                        200000 + i,
+                        cx,
+                        move |s, w, cx| {
+                            if s.prefs.busy {
+                                return;
+                            }
+                            let ask = L::f(
+                                "store.theme.installAsk",
+                                &[&text(&entry, "name"), &text(&entry, "source")],
+                            );
+                            let payload = json!({"entry": entry});
+                            confirm::open(cx, w, ask, label.clone(), move |s, cx| {
+                                s.perform("install_store_theme", payload, cx)
+                            });
+                        },
+                    ));
+                }
+                y += 78.;
+            }
+        }
+        if has_packs && shows(EXPERIMENTS) {
             d = d.child(strong(txt(31., y + 16., 480., L::t("exp.title"), 13., INK)));
             y += 36.;
             let available = online.iter().filter(|p| !packs.iter().any(|x| x["id"] == p["id"]));
@@ -721,68 +838,16 @@ impl Ui {
                 y += h + 10.;
             }
         }
-        let themes = items(&self.prefs.shop.catalog["themes"]);
-        if !themes.is_empty() && !self.state.themes.is_empty() {
-            d = d.child(strong(txt(18., y + 16., 480., L::t("store.cat.theme"), 14., INK)));
-            y += 38.;
-            for (i, t) in themes.iter().enumerate() {
-                let entry = t.clone();
-                let local = self
-                    .state
-                    .themes
-                    .iter()
-                    .find(|v| skin::id(v).eq_ignore_ascii_case(text(t, "id")));
-                d = d
-                    .child(panel(16., y, 520., 68., 8., CARD))
-                    .child(strong(txt(
-                        31.,
-                        y + 20.,
-                        390.,
-                        format!("{}  {}", text(t, "name"), text(t, "version")),
-                        13.,
-                        INK,
-                    )))
-                    .child(txt(
-                        31.,
-                        y + 46.,
-                        390.,
-                        format!("{} · {}", text(t, "author"), text(t, "source")),
-                        11.,
-                        SUB,
-                    ));
-                if local.is_some_and(|v| v["version"] == t["version"]) {
-                    d = d.child(icon(487.,y+33.,"\u{e73e}",14.,TEAL));
-                } else {
-                    let (label, x, w) = if local.is_some() {
-                        (L::f("store.update", &[&text(t, "version")]), 400., 120.)
-                    } else {
-                        (L::t("store.add"), 454., 66.)
-                    };
-                    d = d.child(click(
-                        if local.is_some() {
-                            button(x, y + 19., w, 28., label.clone(), true)
-                        } else {
-                            install_button(cx, x, y + 19., w, 28.)
-                        },
-                        200000 + i,
-                        cx,
-                        move |s, w, cx| {
-                            if s.prefs.busy {
-                                return;
-                            }
-                            let ask = L::f(
-                                "store.theme.installAsk",
-                                &[&text(&entry, "name"), &text(&entry, "source")],
-                            );
-                            let payload = json!({"entry": entry});
-                            confirm::open(cx, w, ask, label.clone(), move |s, cx| {
-                                s.perform("install_store_theme", payload, cx)
-                            });
-                        },
-                    ));
-                }
-                y += 78.;
-            }
+        if y == first {
+            let key = if self.prefs.busy {
+                "store.online.loading"
+            } else if self.prefs.shop.catalog.is_null() {
+                "store.online.empty"
+            } else {
+                "store.empty"
+            };
+            d = d.child(txt(31., y + 14., 475., L::t(key), 13., SUB));
+            y += 42.;
         }
         d.h(px(y + 15.))
     }
@@ -807,6 +872,34 @@ mod tests {
             }
             cx.quit();
         });
+    }
+
+    #[test]
+    fn the_store_list_is_read_again_and_survives_going_offline() {
+        let mut shop = super::Shop::default();
+        assert!(shop.stale());
+        let listed = json!({"plugins":[{"id":"a"}],"themes":[{"id":"pixel-pop"}],"errors":{}});
+        shop.receive(listed.clone());
+        assert!(!shop.stale());
+        shop.fetched = std::time::Instant::now().checked_sub(super::CATALOG_AGE);
+        assert!(shop.stale());
+
+        shop.receive(json!({"plugins":[],"themes":[],"experiments":[],"errors":{"0":"offline"}}));
+        assert_eq!(shop.catalog["themes"], listed["themes"]);
+        assert_eq!(shop.catalog["errors"]["0"], "offline");
+        assert!(shop.stale());
+        shop.receive(json!({"plugins":[],"themes":[],"errors":{}}));
+        assert!(super::items(&shop.catalog["themes"]).is_empty());
+    }
+
+    #[test]
+    fn the_store_has_every_module_category_and_themes() {
+        assert_eq!(super::AISLES[..super::CATS.len()], super::CATS);
+        let mut shop = super::Shop::default();
+        shop.select_aisle("theme");
+        assert_eq!(super::AISLES[shop.aisle].1, "store.cat.theme");
+        shop.select_aisle("nonsense");
+        assert_eq!(shop.aisle, 0);
     }
 
     #[test]

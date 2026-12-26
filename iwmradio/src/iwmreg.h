@@ -168,6 +168,9 @@ constexpr uint32_t IWM_RFH_GEN_CFG_RFH_DMA_SNOOP       = 1u << 1;
 constexpr uint32_t IWM_RFH_GEN_CFG_RB_CHUNK_SIZE_64    = 0x00000000u;
 constexpr uint32_t IWM_RFH_GEN_CFG_RB_CHUNK_SIZE_128   = 0x00000010u;
 
+/* The 9260 is a card of its own; the 9560 is a radio behind the chipset (CNVi). */
+constexpr bool iwm_is_discrete(uint16_t pci_device) { return pci_device == 0x2526u; }
+
 /* ---- Legacy Flow Handler (FH) TX & Firmware Service DMA (BAR0 direct) ---- */
 constexpr uint32_t IWM_FH_MEM_LOWER_BOUND              = 0x1000;
 constexpr uint32_t IWM_FH_TFDIB_LOWER_BOUND            = IWM_FH_MEM_LOWER_BOUND + 0x900;

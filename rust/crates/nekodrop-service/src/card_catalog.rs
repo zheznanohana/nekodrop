@@ -630,6 +630,17 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             INTEL_PROVIDERS,
             None,
         ),
+        // The same generation as a PCIe card (#777): own firmware, same backend.
+        pcie(
+            "8086",
+            "2526",
+            "Intel",
+            "Wireless-AC 9260 (9000, experimental)",
+            ChipKind::Iwm,
+            AdapterCapabilities::IWM,
+            INTEL_PROVIDERS,
+            None,
+        ),
         // Realtek RTL8852CE / RTL8822CE / RTL8821CE / RTL8852BE (5)
         pcie(
             "10EC",
@@ -1379,12 +1390,18 @@ mod tests {
         assert!(!is_vendor_provider_match(&p, "winairdrop project"));
         assert!(match_active(r"pci\ven_8086&dev_a370").is_some());
         assert!(match_active(r"PCI\VEN_8086&DEV_A3700").is_none());
+
+        // The PCIe 9260 of the same generation takes the same path (#777).
+        let p = match_active(r"PCI\VEN_8086&DEV_2526&SUBSYS_40108086&REV_29\4&1").expect("8086:2526 must be active");
+        assert_eq!(p.family_name, "Wireless-AC 9260 (9000, experimental)");
+        assert_eq!((p.chip, p.capabilities), (ChipKind::Iwm, AdapterCapabilities::IWM));
+        assert!(match_active(r"PCI\VEN_8086&DEV_25260").is_none());
     }
 
     #[test]
-    fn catalog_has_45_active_unique_valid_profiles() {
+    fn catalog_has_46_active_unique_valid_profiles() {
         let profiles = builtin_profiles();
-        assert_eq!(profiles.len(), 45);
+        assert_eq!(profiles.len(), 46);
         assert!(profiles.iter().all(|p| p.active));
 
         let mut seen = HashSet::new();

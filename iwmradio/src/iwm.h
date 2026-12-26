@@ -37,7 +37,8 @@ struct IwmAggStats {
 };
 
 struct IwmOptions {
-  std::string fw_path;
+  std::string fw_path;                 /* CNVi 9560 (8086:A370) */
+  std::string fw_path_9260;            /* discrete 9260 (8086:2526) */
   uint32_t bt_coex = IWM_BT_COEX_WIFI; /* Wi-Fi first (matches iwx default; avoids 9560 LMAC 0x3706 on BLE bursts) */
   uint16_t edca_txop_us = 0;           /* Optional EDCA BE TXOP burst limit in us (0 = single MPDU per backoff) */
   bool verbose = true;

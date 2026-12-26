@@ -61,11 +61,14 @@ int run_selftest(const std::filesystem::path &fw_dir) {
         "AWDL TX lifetime and MAC EDCA/short-slot flags match 9000-series ABI");
 
   // 2. Real pinned linux-firmware 9000-series TLV + paging parse.
-  const auto fw_path = fw_dir / "iwlwifi-9000-pu-b0-jf-b0-46.ucode";
-  IwmFwImage fw;
   std::string err;
+  for (const char *name : {"iwlwifi-9000-pu-b0-jf-b0-46.ucode", "iwlwifi-9260-th-b0-jf-b0-46.ucode"}) {
+  const auto fw_path = fw_dir / name;
+  std::cout << "     " << name << '\n';
+  IwmFwImage fw;
+  err.clear();
   const bool loaded = iwm_load_firmware_file(fw_path.string(), fw, err);
-  check(loaded, "load pinned iwlwifi-9000-pu-b0-jf-b0-46.ucode");
+  check(loaded, "load pinned firmware");
   if (!loaded) {
     std::cout << "     detail: " << err << '\n';
   } else {
@@ -98,6 +101,9 @@ int run_selftest(const std::filesystem::path &fw_dir) {
     check(fw.has_capa(IWM_UCODE_TLV_CAPA_CT_KILL_BY_FW),
           "firmware advertises CT_KILL_BY_FW (bit 74)");
   }
+  }
+  check(iwm_is_discrete(0x2526) && !iwm_is_discrete(0xA370),
+        "only the 9260 is set up as a discrete card");
 
   // 3. Reject missing, bad-magic, and truncated firmware files.
   IwmFwImage bad_fw;

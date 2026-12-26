@@ -33,7 +33,12 @@ fn plus_installed(modules: &Value) -> bool {
 impl Ui {
     pub fn profile_init(&mut self, cx: &mut Context<Self>) {
         if self.demo {
-            self.prefs.installed = json!({"modules":["themes","dragfloat","finder","radar","list","grid","quickshare","huaweishare","xiaomi","localsend","mta","mtav1","relay"]});
+            self.prefs.installed = json!({"modules":["themes","dragfloat","finder","radar","list","grid","quickshare","huaweishare","xiaomi","localsend","mta","mtav1","relay"],"plugins":[],"sources":[]});
+            // What the store page shows in demos and screenshots.
+            self.prefs.shop.receive(json!({"errors":{},"plugins":[
+                {"id":"demo.taildrop","name":"Taildrop","version":"1.2.0","author":"nekodrop","source":"official","reviewed":true,"category":"integration","description":"Tailscale Taildrop","permissions":[]},
+                {"id":"demo.race","name":"Race","version":"1.0.1","author":"nekodrop","source":"official","reviewed":true,"category":"tool","description":L::t("set.tab.race"),"permissions":[]}],
+                "themes":[{"id":"pixel-pop","name":"Pixel Pop","version":"3.0.0","author":"zheznanohana","source":"official"}]}));
         }
         self.prefs.general.focus = Some(cx.focus_handle());
         if self.tab == 6 {
@@ -100,7 +105,7 @@ impl Ui {
                                     .and_then(Value::as_str)
                                     .unwrap_or("")
                                     .to_string();
-                                ui.prefs.shop.catalog = v;
+                                ui.prefs.shop.receive(v);
                                 error
                             }
                             "open_themes" | "theme_export" => String::new(),

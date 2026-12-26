@@ -478,8 +478,38 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # Every card radio and the AWDL daemon. They need nothing from the client, so
+  # they build next to it instead of after it.
+  radios:
+    if: github.event_name != 'pull_request'
+    runs-on: windows-2025
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Exclude workspace from Windows Defender
+        shell: pwsh
+        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE -ErrorAction SilentlyContinue
+      - uses: actions/checkout@v4
+      - name: Fetch dependencies
+        shell: pwsh
+        run: .\scripts\fetch-deps.ps1
+      - name: Build the radios and run their offline self-tests
+        shell: pwsh
+        run: .\scripts\build-radios.ps1
+      - uses: actions/upload-artifact@v4
+        id: upload
+        with:
+          name: radios
+          # Kept relative to the repository; the notices go into licenses\.
+          path: |
+            build/*radio/winawdl_radio.exe
+            build/*radio/nekodrop-radio-*.exe
+            build/*radio/firmware/LICEN*
+            third_party/winawdl/build/awdl/awdld.exe
+          if-no-files-found: error
+          retention-days: 3
   installer:
-    needs: [native-client, apple-helpers, workspace-tests]
+    needs: [native-client, apple-helpers, workspace-tests, radios]
     # Feature previews also exercise packaging and the plugin lifecycle, but
     # must never receive the release signing token or trigger a release.
     if: github.event_name != 'pull_request'
@@ -497,14 +527,15 @@ jobs:
         shell: pwsh
         run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
       - uses: actions/checkout@v4
-      - name: Require all three build artifacts
+      - name: Require all four build artifacts
         env:
           CLIENT: ${{ needs.native-client.outputs.artifact }}
           APPLE: ${{ needs.apple-helpers.outputs.artifact }}
           SAMPLE: ${{ needs.workspace-tests.outputs.artifact }}
+          RADIOS: ${{ needs.radios.outputs.artifact }}
         shell: pwsh
         run: |
-          foreach ($id in $env:CLIENT, $env:APPLE, $env:SAMPLE) {
+          foreach ($id in $env:CLIENT, $env:APPLE, $env:SAMPLE, $env:RADIOS) {
             if ($id -notmatch '^[1-9][0-9]*$') { throw 'Missing build artifact ID' }
           }
       - uses: actions/download-artifact@v4
@@ -527,6 +558,12 @@ jobs:
       - name: Fetch dependencies
         shell: pwsh
         run: .\scripts\fetch-deps.ps1
+      # After fetch-deps: awdld.exe goes inside a source tree it checks out.
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.radios.outputs.artifact }}
+          merge-multiple: true
+          path: .
       - name: Build
         shell: pwsh
         run: |

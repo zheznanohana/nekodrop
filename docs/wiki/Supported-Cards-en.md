@@ -58,6 +58,7 @@ TX / RX: best concurrent AirDrop race averages, not peaks. Unsupported examples 
 | Realtek RTL8851BU · USB | 0BDA:B851 · MI_02 | On demand · USB | Gold | On-demand two-way 96 MiB tested (iPhone→PC 4.4 / PC→iPhone 4.8 MiB/s); after 90 s idle the card returns cleanly to Windows and WLAN reconnects. 1 GB two-way 4.6 / 7.5 MiB/s and built-in Bluetooth pairing verified; no concurrent Wi-Fi. See RTL8851BU.md. [#775](https://github.com/zheznanohana/nekodrop/issues/775) |
 | Realtek RTL8811CU · USB | 0BDA:C811 | On demand · USB | Silver | Wi-Fi only. Photos tested both ways; retest large files. [#614](https://github.com/zheznanohana/nekodrop/issues/614) |
 | Intel AC 9560 · Jefferson Peak | 8086:A370 | On demand | Silver | Experimental on-demand, community two-way results, A370 only. [#653](https://github.com/zheznanohana/nekodrop/issues/653) [#659](https://github.com/zheznanohana/nekodrop/issues/659) |
+| Intel AC 9260 · Thunder Peak | 8086:2526 | On demand | Bronze | Experimental on-demand, shares the 9560 (A370) backend with the official 9260 firmware. [#777](https://github.com/zheznanohana/nekodrop/issues/777) |
 | Qualcomm WCN7850 · FastConnect 7800 | 17CB:1107 · E0F7105B | On demand | Silver | Automatic takeover restricted to verified E0F7105B (BDF: bus=pci,vendor=17cb,device=1107,subsystem-vendor=105b,subsystem-device=e0f7,qmi-chip-id=2,qmi-board-id=255); one-PC two-way (23.1 MiB/s RX / 30.8 MiB/s TX) and qcwlan restore. [#670](https://github.com/zheznanohana/nekodrop/issues/670) |
 | Qualcomm WCN7850 · FastConnect 7800 | 17CB:1107 · 80001EAC | On demand | Silver | One-PC test: small files both ways with an iPhone (channel 44) and qcwlan restore. Large files and long sessions are untested. [#743](https://github.com/zheznanohana/nekodrop/issues/743) |
 | Qualcomm WCN7850 · other boards | 17CB:1107 | On demand | In progress | Unverified OEM subsystems are not taken over automatically (qcwlan stays in place; generic BDF fallback refused). Needs exact BDF and restore tests. [#670](https://github.com/zheznanohana/nekodrop/issues/670) |
@@ -66,7 +67,7 @@ TX / RX: best concurrent AirDrop race averages, not peaks. Unsupported examples 
 | AIC AIC8800D80 · USB | A69C:8D81 · MI_02 | On demand · USB | In progress | RX observed. Needs over-air TX confirmation on another device. [#630](https://github.com/zheznanohana/nekodrop/issues/630) |
 | Intel AX211 · 4D40 | 8086:4D40 | — | Not supported | 00948086 is a candidate, not an A840 match. Testers wanted. [#655](https://github.com/zheznanohana/nekodrop/issues/655) |
 | Intel AC 3165 · LAN | 8086:3165 | LAN | Not supported | LAN sharing only, no AWDL. [#494](https://github.com/zheznanohana/nekodrop/issues/494) |
-| Intel AC 9260 / AC 9560 · legacy | 8086:2526 8086:9DF0 | — | Not supported | Legacy platforms, not Qu/QuZ.  |
+| Intel AC 9560 · 8th/9th gen | 8086:9DF0 | — | Not supported | Legacy platforms, not Qu/QuZ.  |
 | Intel BE211 · Lunar Lake WH | 8086:A840 | — | Not supported | Unported WH combination, not Panther Lake E440.  |
 | Realtek RTL8851BE / RTL8852AE | 10EC:B851 10EC:8852 10EC:A85A | — | Not supported | Not the supported 8852BE / CE. [#624](https://github.com/zheznanohana/nekodrop/issues/624) |
 | MediaTek MT7663 / MT7615 | 14C3:7663 14C3:7615 | — | Not supported | No matching backend yet.  |

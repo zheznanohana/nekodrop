@@ -8,7 +8,7 @@ $repo = Split-Path $PSScriptRoot -Parent
 $tools = Initialize-Toolchain
 $src = Join-Path $repo 'iwmradio'
 $fwSource = Join-Path $repo 'third_party\linux-firmware-iwm9000'
-$fwFiles = 'iwlwifi-9000-pu-b0-jf-b0-46.ucode', 'LICENCE.iwlwifi_firmware'
+$fwFiles = 'iwlwifi-9000-pu-b0-jf-b0-46.ucode', 'iwlwifi-9260-th-b0-jf-b0-46.ucode', 'LICENCE.iwlwifi_firmware'
 foreach ($file in $fwFiles) {
   if (-not (Test-Path -LiteralPath (Join-Path $fwSource $file) -PathType Leaf)) {
     throw "$file missing in $fwSource. Run scripts\fetch-deps.ps1 -IwmOnly."

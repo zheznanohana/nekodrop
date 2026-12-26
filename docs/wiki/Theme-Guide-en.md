@@ -52,13 +52,17 @@ Without write permission, give the user the JSON to save as a `.nekotheme` file.
 
 An `id` and one `accent` already make a theme. To change an existing theme, start from its `theme.json`.
 
+For a finished example, open [Pixel Pop](https://github.com/zheznanohana/nekodrop-store/tree/main/themes/pixel-pop) in the store: separate art for light and dark, 55 icons and a cat with four expressions, all in one JSON file.
+
 ## Colours
 
 Four forms: `#RRGGBB`, `#AARRGGBB` (with opacity), `@Accent` (a colour of this theme) and `@Accent:0.4` (40% mixed into the background).
 
 Common names: `MicaSolid` window, `Card`, `CardHover`, `DialogSurface`, `RadarBg` radar, `AccentSubtle` selection, `Text` / `Text2` / `Text3`, `Border` / `BorderStrong` / `Frame` outlines, `Success` / `SuccessBg` / `Error`. Put them in `light.colors` and `dark.colors`. `Text3` cannot be referenced with `@`.
 
-`light` and `dark` may also hold their own `shape`, `radar`, `icons` and `art`.
+`light` and `dark` may also hold their own `shape`, `radar`, `icons` and `art`. Write only what differs; the rest comes from the outer level. For example, change just `shape.card.borderColor` in `dark` to let cards step back while buttons stay bright.
+
+The page colour cannot be set by itself. It is the window colour `MicaSolid` with some of `RadarBg` mixed in (46% in light, 36% in dark), so a yellow window with a pink radar gives a peach page. `Highlight` colours the connected Wi-Fi card and a device that is asking to send (versions after v3.7.0). Without it, the client mixes 11% of the accent into the window colour, which turns muddy when the two are opposites; set it in that case.
 
 ## Shapes: `shape`
 
@@ -77,6 +81,8 @@ Parts: `card`, `plate` (selected navigation item), `button`, `input`, `popup`, `
 
 Stairs are drawn outside the control and take up `step × steps` more pixels, so they already form an outline. Cards are about 13 pixels apart and buttons about 8: keep outline plus shadow below that or neighbours will touch. A good start for cards is `step` 2, `steps` 1, `border` 2.
 
+`fill` covers the control's own background, including its hover and selected colours. Use it on parts whose background never changes, such as `card` and `input`.
+
 ## Radar: `radar`
 
 `shape`: `circle` `square` `diamond` `hexagon` `octagon`. `line`: `solid` `dashed` `dotted` `pixel` `none`. Also `rings` (0–5), `width`, `opacity`, `color`, `fill`, `fillOpacity`, `pulse` (breathing on or off), `hubSize` (16–96) and `hubDisc` (a disc behind the centre picture).
@@ -88,7 +94,7 @@ Stairs are drawn outside the control and take up `step × steps` more pixels, so
 | `windowBackground` | Behind the whole window |
 | `radarBackground` | Inside the radar card |
 | `hub.idle` / `empty` / `transferring` / `done` | Radar centre: normal, no devices, during a transfer, finished. Missing states use `idle` |
-| `avatarFrame` | Around device circles; leave the middle transparent |
+| `avatarFrame` | Around device circles; leave the middle transparent. The canvas is 62 pixels square with the 50 pixel circle in the middle, so a 31×31 drawing is shown at exactly twice its size |
 | `brandMark` | The app mark |
 | `devices.desktop` / `laptop` / `tablet` / `phone` | Device icons |
 
@@ -100,9 +106,22 @@ A picture is a file name such as `"assets/bg.png"`, a name in `images`, `data:im
 
 A busy background makes text harder to read. Lower its `opacity` or keep `Card` opaque.
 
+For a tiled pattern, stay just a little lighter or darker than the ground, use a 64×64 or 96×96 canvas and scatter the shapes so the repeat does not show. Headings and navigation labels sit directly on `windowBackground`, device names on `radarBackground`.
+
 ## Drawing pixel art: `images`
 
 Each character in `rows` is one pixel and `palette` gives its colour, up to 96×96. `.` and space are transparent. The colour `@icon` follows the state of the icon; so does any character missing from `palette`.
+
+Drawings are enlarged by whole numbers. The result looks tidy when one drawn pixel has the same size everywhere: icons at 10×10, the device frame at 31×31 and the centre picture at 32×32 (with `hubSize` 64) all use 2 pixels, the same as corners with `step` 2.
+
+For sticker-like icons, fill the space inside the outline with `@Card`:
+
+```json
+"home": {
+  "rows": ["....xx....", "...xxxx...", "..xxffxx..", ".xxffffxx.", "xxffffffxx", ".xffffffx.", ".xffxxffx.", ".xffxxffx.", ".xffxxffx.", ".xxxxxxxx."],
+  "palette": { "f": "@Card" }
+}
+```
 
 ## Icons: `icons`
 
@@ -110,7 +129,7 @@ Map a name to a picture: `"icons": { "settings": "gear" }`. `iconScale` (0.5–2
 
 `home` `settings` `network` `account` `share` `plugins` `store` `info` `assistant` `desktop` `laptop` `tablet` `phone` `history` `wifi` `wifiGood` `wifiFair` `wifiWeak` `send` `close` `cancel` `check` `star` `starOutline` `warning` `down` `up` `menu` `moon` `sun` `folder` `note` `chart` `cloud` `tools` `speed` `file` `download` `link` `copy` `add` `radar` `list` `grid` `lock` `open` `package` `log` `library` `feedback` `document` `radioOn` `radioOff`
 
-Draw icons on a 10×10 grid for an even size: they are shown at exactly twice that. Any other icon can be named by its four-digit code in Segoe Fluent Icons, such as `"e713"`.
+Draw icons on a 10×10 grid for an even size: they are shown at exactly twice that. Any other icon can be named by its four-digit code in Segoe Fluent Icons, such as `"e713"`. An icon you do not draw keeps the system font and stands out next to pixel art, so it is best to draw every name above, plus `"e72b"` (back) and `"e81e"` (third-party notices).
 
 ## Text and motion
 
@@ -130,11 +149,17 @@ nekodrop.exe --validate-theme my-pixel.nekotheme
 nekodrop.exe --demo --theme=my-pixel.nekotheme
 ```
 
-The first lists what would be skipped. The second opens demo data and leaves a running nekodrop alone.
+The first lists what would be skipped. The second opens demo data and leaves a running nekodrop alone. It also takes `--dark`, `--empty` (no devices), `--receiving`, `--list` / `--grid`, `--settings`, `--history`, `--wifi`, `--modules` and `--store`.
+
+## Put it in the store
+
+Send a pull request to [nekodrop-store](https://github.com/zheznanohana/nekodrop-store) that adds `themes/<id>/` with `<id>.nekotheme` and a `preview.png`. `theme.json` needs an `author` and a `version`. The store's README has the full requirements.
 
 ## What tends to work
 
 - Pick three colours first: window, card and accent. Derive the rest.
 - Body text is much easier to read from a contrast of 4.5.
 - For a strong style, change `shape`, `radar` and the centre picture before fine-tuning colours.
-- Look at light and dark, then at Settings and a dialog.
+- Look at light and dark, then at Settings and a dialog. Dark does not have to be light with the colours inverted; it can be a scene of its own.
+- Give the four centre pictures (normal, no devices, transferring, finished) different expressions. It makes a theme feel alive.
+- Leave out coloured strips under the title bar and bars down the side of cards and dialogs.

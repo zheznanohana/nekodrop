@@ -1059,6 +1059,7 @@
   "store.disable": "Desactivar",
   "store.source.moreErrors": "{0} ({1} fuente(s) más no se pudieron leer)",
   "store.source.exists": "Este origen ya existe",
+  "store.theme.needManager": "Añade el Gestor de temas en Complementos para instalar temas.",
   "store.theme.installAsk": "¿Instalar y aplicar el tema «{0}»?\nOrigen: {1}",
   "wifi.ssidLength": "El nombre de la red debe tener entre 1 y 32 caracteres",
   "mx.account.demo": "Modo de demostración: motor no conectado.",

@@ -1062,6 +1062,7 @@
   "store.disable": "Disable",
   "store.source.moreErrors": "{0} ({1} more source(s) could not be read)",
   "store.source.exists": "This source already exists",
+  "store.theme.needManager": "Add Theme manager under Plugins to install themes.",
   "store.theme.installAsk": "Install and apply theme \"{0}\"?\nSource: {1}",
   "wifi.ssidLength": "Network name must be 1 to 32 characters",
   "wifi.dedicatedMode": "“AirDrop only, no Wi-Fi” is on, so this card doesn’t connect to Wi-Fi. To go online with it, choose “Wi-Fi and AirDrop together” or “AirDrop only when sharing” in Settings.",

@@ -6,6 +6,16 @@
 
 ---
 
+## v3.7.1 (Preview / 预览版)
+
+- **商店**：页面顶部加了分类（界面、协议、账号、联动、工具、主题），主题不用再翻到最底下找。nekodrop 一直开着时，商店也会读到新上架的内容；连不上网时保留上次的列表。
+- **主题**：商店上架第一个主题「像素多巴胺」。带像素边框的主题在列表和网格视图里不再缺外框；新增 `Highlight` 颜色，用于正在连接的 Wi-Fi 卡片和请求发送的设备。主题指南补充了配色、像素图、图标和上架说明。
+- **网卡**：实验性支持 Intel Wireless-AC 9260（8086:2526），传文件时才开 AirDrop（#777，感谢 @huangkezhe）。
+
+- **Store**: categories at the top of the page (interface, protocols, accounts, integrations, tools, themes), so themes are no longer at the very bottom. New entries show up while nekodrop keeps running, and the last list stays when you are offline.
+- **Themes**: Pixel Pop is the first theme in the store. Cards with pixel outlines are no longer cut off in the list and grid views. The new `Highlight` colour sets the connected Wi-Fi card and a device that is asking to send. The theme guide now covers page colours, pixel art, icons and publishing.
+- **Adapters**: experimental support for Intel Wireless-AC 9260 (8086:2526), with AirDrop on only while sharing (#777, thanks @huangkezhe).
+
 ## v3.7.0 (Preview / 预览版)
 
 这一版主要按 [@loikuan](https://github.com/loikuan) 在 #771 里的逐条反馈修改，感谢这么细的整理。

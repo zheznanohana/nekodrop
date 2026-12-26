@@ -1092,6 +1092,7 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("store.disable", "停用", "Disable"),
     ("store.source.moreErrors", "{0}（另有 {1} 个来源没读到）", "{0} ({1} more source(s) could not be read)"),
     ("store.source.exists", "该来源已存在", "This source already exists"),
+    ("store.theme.needManager", "先在「插件」里添加「主题管理器」，就能安装这里的主题。", "Add Theme manager under Plugins to install themes."),
     ("store.theme.installAsk", "安装并应用主题「{0}」？\n来源：{1}", "Install and apply theme \"{0}\"?\nSource: {1}"),
     ("wifi.ssidLength", "网络名称需要 1 到 32 个字符", "Network name must be 1 to 32 characters"),
     ("mx.account.demo", "演示模式：未连接收发引擎。", "Demo mode: engine not connected."),

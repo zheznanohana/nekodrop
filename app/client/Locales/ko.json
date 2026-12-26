@@ -1059,6 +1059,7 @@
   "store.disable": "사용 안 함",
   "store.source.moreErrors": "{0} (추가로 {1}개 출처를 읽지 못했습니다)",
   "store.source.exists": "이 출처는 이미 있습니다",
+  "store.theme.needManager": "테마를 설치하려면 플러그인에서 테마 관리자를 추가하세요.",
   "store.theme.installAsk": "\"{0}\" 테마를 설치하고 적용할까요?\n출처: {1}",
   "wifi.ssidLength": "네트워크 이름은 1~32자여야 합니다",
   "mx.account.demo": "데모 모드: 엔진에 연결되지 않았습니다.",

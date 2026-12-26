@@ -56,7 +56,7 @@ $WifiChips = @{
   '8086:24F3' = @('intel-old', 'Intel Wireless-AC 8260')
   '8086:24F4' = @('intel-old', 'Intel Wireless-AC 8260')
   '8086:24FD' = @('intel-old', 'Intel Wireless-AC 8265')
-  '8086:2526' = @('intel-old', 'Intel Wireless-AC 9260')
+  '8086:2526' = @('supported-iwm', 'Intel Wireless-AC 9260 (9000, experimental)')
   '8086:9DF0' = @('intel-old', 'Intel Wireless-AC 9560 (8th/9th gen Core)')
   '8086:A370' = @('supported-iwm', 'Intel Wireless-AC 9560 (9000, experimental)')
   # Intel Wi-Fi 7 (Linux iwlwifi's Bz/Gl/Sc device IDs): BE200 and the
@@ -551,6 +551,7 @@ if ($SelfTest) {
     @('PCI\VEN_8086&DEV_7740&SUBSYS_01108086&REV_00\3&1', 'intel-be', 'Intel Wi-Fi 7 (CNVi, 8086:7740)', 'Intel(R) Wi-Fi 7 BE211 320MHz'),
     @('PCI\VEN_8086&DEV_24FD&SUBSYS_10108086&REV_78\4&1', 'intel-old', 'Intel Wireless-AC 8265'),
     @('PCI\VEN_8086&DEV_A370&SUBSYS_00348086&REV_10\3&11583659&0&A3', 'supported-iwm', 'Intel Wireless-AC 9560 (9000, experimental)'),
+    @('PCI\VEN_8086&DEV_2526&SUBSYS_40108086&REV_29\4&1', 'supported-iwm', 'Intel Wireless-AC 9260 (9000, experimental)'),
     @('pci\ven_8086&dev_a370&subsys_00348086', 'supported-iwm', 'Intel Wireless-AC 9560 (9000, experimental)'),
     @('PCI\VEN_8086&DEV_1234&SUBSYS_00008086\4&1', 'intel-other', 'Intel 1234 (not in nekodrop''s table)'),
     @('PCI\VEN_10EC&DEV_C852&SUBSYS_C85210EC&REV_00\4&1&0&00E8', 'supported-rtl', 'Realtek RTL8852CE'),

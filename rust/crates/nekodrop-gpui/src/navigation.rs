@@ -477,6 +477,7 @@ impl Ui {
         editor.glide = Default::default();
         editor.thumb_drag = None;
         editor.prefs = Default::default();
+        editor.prefs.shop.same_aisle(&self.prefs.shop);
         editor.edit.init(cx, editor.name.clone());
         editor.start = Instant::now();
         self.nav.editor = Some(cx.new(move |cx| {

@@ -23,15 +23,25 @@ When nekodrop's MCP server is connected, use its tools. `theme_get` reads a them
    nekodrop.exe --demo --dark --settings --theme=.\my-theme.nekotheme
    ```
 
+   `--empty`, `--receiving`, `--list`, `--grid`, `--history`, `--wifi`, `--modules` and `--store` open the other views.
+
 4. Look at the main window, Settings, a dialog and an empty radar, in light and dark.
 5. Hand over the `.nekotheme` file. Dropping it on **Settings → General** installs it.
 
 ## Taste
 
 - A style shows in shapes, radar, motion and the centre picture before it shows in colours.
-- Draw pixel art as text in `images`. It stays sharp and needs no files.
+- Draw pixel art as text in `images`. It stays sharp and needs no files. Keep one drawn pixel the same size everywhere: 10×10 icons, a 31×31 `avatarFrame` and a 32×32 centre picture with `hubSize` 64 all come out at 2 pixels.
+- Draw every icon name in the guide. A missing one falls back to the system font and stands out.
+- For more than a few drawings, generate `theme.json` with a small script and check a contact sheet before opening the client.
+- Give light and dark their own art when the style allows it, and the four centre pictures different expressions.
+- Keep tiled backgrounds close to the ground colour; headings sit directly on them.
 - Do not add coloured strips under the title bar or bars down the side of cards and dialogs.
 - Bundle only art and fonts the author may redistribute.
+
+## The store
+
+Publish with a pull request to [nekodrop-store](https://github.com/zheznanohana/nekodrop-store) that adds `themes/<id>/`. Its README lists the files and limits. [`themes/pixel-pop`](https://github.com/zheznanohana/nekodrop-store/tree/main/themes/pixel-pop) is a full example.
 
 ## Built-in themes
 

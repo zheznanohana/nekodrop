@@ -655,7 +655,7 @@ impl Ui {
         if i==6 {self.fetch_cards()}
         if self.tab==8 || i==8 {self.prefs.message.clear();}
         self.tab=i;
-        if i==5 && self.prefs.shop.catalog.is_null(){self.fetch(cx)}
+        if i==5 && self.prefs.shop.stale(){self.fetch(cx)}
         self.scroll=ScrollHandle::new();
         self.glide=Default::default();
         self.thumb_drag=None;

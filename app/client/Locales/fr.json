@@ -1059,6 +1059,7 @@
   "store.disable": "Désactiver",
   "store.source.moreErrors": "{0} ({1} autre(s) source(s) illisible(s))",
   "store.source.exists": "Cette source existe déjà",
+  "store.theme.needManager": "Ajoutez le gestionnaire de thèmes dans Plugins pour installer des thèmes.",
   "store.theme.installAsk": "Installer et appliquer le thème « {0} » ?\nSource : {1}",
   "wifi.ssidLength": "Le nom du réseau doit contenir de 1 à 32 caractères",
   "mx.account.demo": "Mode démo : moteur non connecté.",

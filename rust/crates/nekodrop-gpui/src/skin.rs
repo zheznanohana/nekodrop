@@ -29,6 +29,7 @@ pub fn token(name: &str) -> Option<u32> {
         "BorderStrong" => 0xd1d1d1,
         "Frame" => FRAME,
         "BubbleFrame" => 0x45958f,
+        "Highlight" => 0xe0eceb,
         "Success" => GREEN,
         "SuccessBg" => 0xdff6dd,
         "Error" => RED,
@@ -285,6 +286,7 @@ struct Palette {
     error: u32,
     success_bg: u32,
     bubble: u32,
+    highlight: u32,
     dialog: u32,
 }
 impl Palette {
@@ -414,6 +416,7 @@ impl Palette {
             error,
             success_bg: color("SuccessBg", choose(0xdff6dd, 0x0f3214)),
             bubble: color("BubbleFrame", mix(bg, accent, 0.76)),
+            highlight: color("Highlight", mix(bg, accent, 0.11)),
         }
     }
     fn map(self, key: u32) -> u32 {
@@ -439,7 +442,7 @@ impl Palette {
             ASKING => self.asking,
             SENDING => self.sending,
             0xd1d1d1 | 0xd6d6d6 | 0xcecece => self.strong,
-            0xe0eceb | 0xdbe7e8 => mix(self.bg, self.accent, 0.11),
+            0xe0eceb | 0xdbe7e8 => self.highlight,
             _ => key,
         }
     }

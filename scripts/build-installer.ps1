@@ -21,6 +21,7 @@ $wpf = $ClientBackend -eq 'wpf'
 if ($CiRust -and ($wpf -or $env:GITHUB_ACTIONS -ne 'true' -or !$env:GITHUB_RUN_ID)) {
   throw '-CiRust requires a GitHub Actions native build'
 }
+if ($CiRust -and ($Offline -or $BundleFirmware)) { throw '-CiRust does not carry the radio firmware' }
 $stageName = if ($wpf) { 'stage-wpf' } else { 'stage' }
 $stage = Join-Path "$repo\build" $stageName
 if ($wpf -and -not (Test-Path -LiteralPath "$repo\app\client\NekoDrop.csproj" -PathType Leaf)) {
@@ -38,8 +39,13 @@ foreach ($dir in "$repo\build", $stage) {
 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Force $stage, $downloads | Out-Null
 
+# The workflow builds these in a job of its own, next to the client, and puts them in place.
+if (!$CiRust) { & "$PSScriptRoot\build-radios.ps1" }
+foreach ($built in & "$PSScriptRoot\build-radios.ps1" -List) {
+  if (!(Test-Path -LiteralPath "$repo\$built" -PathType Leaf)) { throw "Missing radio build output: $built" }
+}
+
 'radio'
-& "$PSScriptRoot\build-radio.ps1" | Out-Null
 New-Item -ItemType Directory -Force "$stage\radio\firmware" | Out-Null
 Copy-Item "$repo\build\iwxradio\winawdl_radio.exe" "$stage\radio\nekodrop-radio.exe"
 if ($Offline -or $wpf -or $BundleFirmware) {
@@ -47,13 +53,11 @@ if ($Offline -or $wpf -or $BundleFirmware) {
 }
 
 'radio (Realtek RTL8852BE/RTL8852CE)'
-& "$PSScriptRoot\build-radio-rtl.ps1"
 $rtlRadio = "$repo\build\rtlradio\winawdl_radio.exe"
 if (-not (Test-Path $rtlRadio)) { throw "RTL radio binary missing: $rtlRadio" }
 Copy-Item $rtlRadio "$stage\radio\nekodrop-radio-rtl.exe"
 
 'radio (Realtek RTL8922AE)'
-& "$PSScriptRoot\build-radio-rtw89.ps1" | Out-Null
 $rtw89Build = "$repo\build\rtw89radio"
 Copy-Item "$rtw89Build\nekodrop-radio-rtw89.exe" "$stage\radio\"
 if ($Offline -or $wpf -or $BundleFirmware) {
@@ -61,15 +65,13 @@ if ($Offline -or $wpf -or $BundleFirmware) {
 }
 
 'radio (Intel Wireless-AC 9560 / iwm)'
-& "$PSScriptRoot\build-radio-iwm.ps1" | Out-Null
 $iwmBuild = "$repo\build\iwmradio"
 Copy-Item "$iwmBuild\nekodrop-radio-iwm.exe" "$stage\radio\"
 if ($Offline -or $wpf -or $BundleFirmware) {
-  Copy-Item "$iwmBuild\firmware\iwlwifi-9000-pu-b0-jf-b0-46.ucode" "$stage\radio\firmware\"
+  Copy-Item "$iwmBuild\firmware\iwlwifi-9*.ucode" "$stage\radio\firmware\"
 }
 
 'radio (Qualcomm WCN7850)'
-& "$PSScriptRoot\build-radio-qca.ps1" | Out-Null
 $qcaBuild = "$repo\build\qcaradio"
 Copy-Item "$qcaBuild\nekodrop-radio-qca.exe" "$stage\radio\"
 if ($Offline -or $wpf -or $BundleFirmware) {
@@ -77,7 +79,6 @@ if ($Offline -or $wpf -or $BundleFirmware) {
 }
 
 'radio (MediaTek MT7902)'
-& "$PSScriptRoot\build-radio-mt.ps1" | Out-Null
 $mtBuild = "$repo\build\mtradio"
 Copy-Item "$mtBuild\nekodrop-radio-mt.exe" "$stage\radio\"
 if ($Offline -or $wpf -or $BundleFirmware) {
@@ -91,7 +92,6 @@ if ($Offline -or $wpf -or $BundleFirmware) {
 }
 
 'radio (MediaTek MT7922/MT7921/MT7920)'
-& "$PSScriptRoot\build-radio-mtk.ps1" | Out-Null
 $mtkBuild = "$repo\build\mtkradio"
 Copy-Item "$mtkBuild\nekodrop-radio-mtk.exe" "$stage\radio\"
 if ($Offline -or $wpf -or $BundleFirmware) {
@@ -101,7 +101,6 @@ if ($Offline -or $wpf -or $BundleFirmware) {
 }
 
 'awdl'
-& "$PSScriptRoot\build-awdl.ps1" -MinGW "$repo\third_party\winlibs\mingw64\bin" | Out-Null
 New-Item -ItemType Directory -Force "$stage\awdl" | Out-Null
 Copy-Item "$repo\third_party\winawdl\build\awdl\awdld.exe", "$repo\third_party\winawdl\deps\wintun\wintun.dll" "$stage\awdl\"
 

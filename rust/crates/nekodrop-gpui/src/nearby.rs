@@ -375,6 +375,7 @@ impl Ui {
                 };
                 let mut row = panel(x, y + 4.*(1.-enter), width, height, 8., if waiting { TINT } else { CARD })
                     .border_color(rgb(if waiting { TEAL } else { EDGE }))
+                    .restyle(Part::Card)
                     .opacity(if unsupported && !incoming && !busy { 0.75 * enter } else { enter });
                 if hover>0. && !waiting && !unsupported {
                     row=row.child(at(0.,0.,width-2.,height-2.).shape(Part::Chip, 7.).bg(rgb(TINT)).opacity(hover*0.6));
@@ -460,12 +461,13 @@ impl Ui {
             }
         }
         if !radar {
+            let room = parts::card_trim();
             return d.child(
-                at(0., 0., w, h)
+                at(-room, -room, w + 2. * room, h + 2. * room)
                     .id("peers")
                     .track_scroll(&self.peers)
                     .overflow_y_scroll()
-                    .child(list.on_scroll_wheel(cx.listener(Self::wheel_peer))),
+                    .child(div().p(px(room)).child(list.on_scroll_wheel(cx.listener(Self::wheel_peer)))),
             );
         }
         d.children(bubbles)
