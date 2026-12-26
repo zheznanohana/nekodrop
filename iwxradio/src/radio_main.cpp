@@ -1157,7 +1157,8 @@ int main(int argc, char **argv) {
      * where the backend has one, and faster sending (experimental) starts one
      * step up, at HT MCS 4: a short send spent most of itself climbing from
      * legacy 24 (#4). */
-    const radio::TxConfig txc = radio::resolve_tx_config(opt.tx_window, caps);
+    const unsigned ma_tx_req = (ma && opt.tx_window == 8) ? 32u : opt.tx_window;
+    const radio::TxConfig txc = radio::resolve_tx_config(ma_tx_req, caps);
     if (txc.window_clamped)
       log_line("tx window " + std::to_string(opt.tx_window) + " is above what backend " + caps.backend +
                " takes: using " + std::to_string(txc.window));
