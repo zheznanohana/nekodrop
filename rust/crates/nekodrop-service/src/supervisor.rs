@@ -369,7 +369,26 @@ impl SupervisorInner {
         self.active_profile = Some(c.profile.clone());
         self.active_instance_id = c.instance_id.clone();
         self.caps = c.profile.capabilities.clone();
-        self.card_name = format!("{} {}", c.profile.vendor_name, c.profile.family_name)
+        self.card_name = format!("{} {}", c.profile.vendor_name, c.profile.family_name);
+        if c.profile.chip == crate::card_catalog::ChipKind::Rtw8852a {
+            // RTL8852AE M1 (nekodrop-radio-rtw8852a.exe): fixed 2.4 GHz channel 6
+            // at 20 MHz, legacy single stream. Pin channel 6 so peers and saved
+            // settings cannot move it to 5 GHz; no country (static worldwide TX
+            // power, regulatory not applied); no high-throughput/experimental
+            // options, no aggregation. It is on-demand through its capabilities.
+            let cfg = &mut self.config;
+            cfg.start_channel = 6;
+            cfg.pin_channel = 6;
+            cfg.peer_channel = 0;
+            cfg.country.clear();
+            cfg.high_throughput = false;
+            cfg.fast_unlock = false;
+            cfg.coex_plan = false;
+            cfg.data_plane_accel = false;
+            cfg.station_wifi6 = false;
+            self.rt.peer = None;
+            self.rt.avoid5 = false;
+        }
     }
     fn mode_selection_noop(&self, m: NetMode) -> bool {
         m == self.config.mode
@@ -403,7 +422,9 @@ impl SupervisorInner {
         self.rt.commands.clear();
     }
     fn effective_pin(&self)->i32 {
-        if let Some((_ ,_, "pinChannel",ch))=self.trial{ch}else{self.config.pin_channel}
+        if let Some((_ ,_, "pinChannel",ch))=self.trial{ch}
+        else if self.active_profile.as_ref().is_some_and(|p| p.chip == crate::card_catalog::ChipKind::Rtw8852a){6}
+        else {self.config.pin_channel}
     }
     fn default_start_channel(&self) -> i32 {
         match self.active_profile.as_ref().map(|p| p.chip) {
@@ -889,8 +910,10 @@ impl Supervisor {
                     let Some(profile)=s.active_profile.as_ref() else{return replies};
                     let allowed=radio_backends::supported_options(profile).to_wire_names();
                     let keys=["highThroughput","dataPlaneAccel","coexPlan","stationWifi6","fastUnlock"];
+                    // RTL8852AE M1 is fixed to channel 6: only pinChannel=6 is accepted.
+                    let fixed_pin6=profile.chip==crate::card_catalog::ChipKind::Rtw8852a;
                     if s.trial.is_some() || cmd["card"]!=profile.hardware_id() ||
-                        !options.iter().all(|(k,v)|if k=="pinChannel"{matches!(v.as_u64(),Some(0|6|44|149))}
+                        !options.iter().all(|(k,v)|if k=="pinChannel"{if fixed_pin6{v.as_u64()==Some(6)}else{matches!(v.as_u64(),Some(0|6|44|149))}}
                             else{keys.contains(&k.as_str())&&allowed.contains(&k.as_str())&&v.is_boolean()}) {return replies;}
                     let c=&mut s.config;
                     for (i,slot) in [&mut c.high_throughput,&mut c.data_plane_accel,&mut c.coex_plan,&mut c.station_wifi6,&mut c.fast_unlock].into_iter().enumerate(){
@@ -940,8 +963,10 @@ impl Supervisor {
                     }
                 } else {
                     let Some(profile) = s.active_profile.as_ref() else { return replies };
+                    let fixed_pin6=profile.chip==crate::card_catalog::ChipKind::Rtw8852a;
                     let (key,on,unchanged)=if cmd["key"]=="pinChannel"{
                         let Some(ch @ (0|6|44|149))=cmd["on"].as_i64() else{return replies};
+                        if fixed_pin6 && ch!=6 {return replies;}
                         ("pinChannel",ch as i32,s.config.pin_channel==ch as i32)
                     }else{
                         let Some(key) = radio_backends::supported_options(profile).to_wire_names()
@@ -1148,6 +1173,10 @@ impl Supervisor {
                     Some(v @ (6 | 44 | 149)) => v as i32,
                     _ => 0,
                 };
+                // RTL8852AE M1 only runs on 2.4 GHz channel 6; refuse any other pin.
+                if s.active_profile.as_ref().is_some_and(|p| p.chip == crate::card_catalog::ChipKind::Rtw8852a) && ch != 6 {
+                    return replies;
+                }
                 if s.config.pin_channel == ch {
                     return replies;
                 }
@@ -1170,6 +1199,14 @@ impl Supervisor {
                 s.relaunch()
             }
             _ => {
+                // RTL8852AE M1 supports none of the experimental options; never
+                // let a legacy command flip them on (the launch planner also
+                // strips them, the snapshot must not claim they are active).
+                if s.active_profile.as_ref().is_some_and(|p| p.chip == crate::card_catalog::ChipKind::Rtw8852a)
+                    && matches!(action, "fast-unlock" | "high-throughput" | "coex-plan" | "data-plane-accel" | "station-wifi6")
+                {
+                    return replies;
+                }
                 let value = on.unwrap_or(action == "keep-windows-mac");
                 let flag = match action {
                     "fast-unlock" => &mut s.config.fast_unlock,

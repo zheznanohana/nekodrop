@@ -32,6 +32,8 @@ constexpr std::size_t kFwElementAlignment = 16;
 constexpr std::size_t kFwdlSectionMax = 10;
 constexpr std::size_t kFwdlSectionChecksumSize = 8;
 constexpr std::size_t kFwdlDefaultPartSize = 2020;
+// RTL8852AE always uses this FWDL part size, ignoring the v0 header's w7.
+constexpr std::size_t kFwdlAxPartSize = 2020;
 constexpr std::size_t kNoElement = static_cast<std::size_t>(-1);
 
 enum class FirmwareType : std::uint8_t {
@@ -43,6 +45,15 @@ enum class FirmwareType : std::uint8_t {
   Bbmcu0 = 64,
   Bbmcu1 = 65,
   LogFormat = 255,
+};
+
+// The MFW/FWDL container is shared, but the embedded firmware ABI differs by
+// silicon generation.  RTL8922AE (BE) is the default so existing callers keep
+// their behaviour; RTL8852AE (AX) uses the same container with its own file
+// order, fixed 2020-byte FWDL part size, and no BBMCU0 download stage.
+enum class FirmwareFamily : std::uint8_t {
+  Rtw8922a = 0,
+  Rtw8852a = 1,
 };
 
 enum class FirmwareError {
@@ -99,6 +110,7 @@ struct FwDownloadChunk {
 };
 
 struct FirmwareImage {
+  FirmwareFamily family = FirmwareFamily::Rtw8922a;
   std::filesystem::path source;
   std::vector<std::uint8_t> bytes;
   std::vector<MfwEntry> mfw_entries;
@@ -140,29 +152,34 @@ struct FirmwareImage {
 
 [[nodiscard]] const char *firmware_error_string(FirmwareError error) noexcept;
 
-// Parse one complete linux-firmware rtw8922a container. The output owns a
-// copy of bytes so section and element views remain valid for its lifetime.
+// Parse one complete linux-firmware rtw89 container. The output owns a copy of
+// bytes so section and element views remain valid for its lifetime.  The
+// default family is RTL8922AE; RTL8852AE callers pass FirmwareFamily::Rtw8852a.
 [[nodiscard]] FirmwareError parse_firmware(std::span<const std::uint8_t> bytes,
                                            std::uint8_t device_cv,
                                            FirmwareImage &out,
-                                           std::string *detail = nullptr);
+                                           std::string *detail = nullptr,
+                                           FirmwareFamily family = FirmwareFamily::Rtw8922a);
 
 [[nodiscard]] FirmwareError load_firmware(const std::filesystem::path &path,
                                           std::uint8_t device_cv,
                                           FirmwareImage &out,
-                                          std::string *detail = nullptr);
+                                          std::string *detail = nullptr,
+                                          FirmwareFamily family = FirmwareFamily::Rtw8922a);
 
-// Select the newest usable file in the order used by the Phase 1 bring-up:
+// Select the newest usable file.  RTL8922AE keeps the order
 // rtw8922a_fw-4.bin ... rtw8922a_fw-1.bin, then rtw8922a_fw.bin.
+// RTL8852AE uses only rtw8852a_fw-1.bin, then rtw8852a_fw.bin.
 [[nodiscard]] FirmwareError select_firmware(const std::filesystem::path &directory,
                                             std::uint8_t device_cv,
                                             FirmwareImage &out,
-                                            std::string *detail = nullptr);
+                                            std::string *detail = nullptr,
+                                            FirmwareFamily family = FirmwareFamily::Rtw8922a);
 
 [[nodiscard]] inline FirmwareError select_firmware_for_cv(
     const std::filesystem::path &directory, std::uint8_t device_cv, FirmwareImage &out,
-    std::string *detail = nullptr) {
-  return select_firmware(directory, device_cv, out, detail);
+    std::string *detail = nullptr, FirmwareFamily family = FirmwareFamily::Rtw8922a) {
+  return select_firmware(directory, device_cv, out, detail, family);
 }
 
 // Build the header packet consumed by the FWDL H2C path. It copies the

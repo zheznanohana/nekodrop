@@ -51,7 +51,7 @@ pub const fn vendor_of(chip: ChipKind) -> Option<RadioVendor> {
     match chip {
         ChipKind::Iwx | ChipKind::Iwm => Some(RadioVendor::Intel),
         ChipKind::Rtl8852 | ChipKind::Rtl8821 | ChipKind::Rtl8852Usb | ChipKind::Rtl8821Usb
-        | ChipKind::Rtl8851Usb | ChipKind::Rtw89 => {
+        | ChipKind::Rtl8851Usb | ChipKind::Rtw89 | ChipKind::Rtw8852a => {
             Some(RadioVendor::Realtek)
         }
         ChipKind::Mt7902 | ChipKind::Mt7925 | ChipKind::Mt792x | ChipKind::Mt7927 => {
@@ -328,6 +328,13 @@ pub fn chip_traits(chip: ChipKind) -> ChipTraits {
             stop: RadioStop::QuitCheckExit,
             ..Default::default()
         },
+        // RTL8852AE M1: the AX daemon takes `quit` on stdin, checks the exit
+        // code and powers the card off; it is single-stream legacy only.
+        ChipKind::Rtw8852a => ChipTraits {
+            stop: RadioStop::QuitCheckExit,
+            single_stream: true,
+            ..Default::default()
+        },
         ChipKind::Mt7902 => ChipTraits {
             stop: RadioStop::Quit,
             slow_scan: true,
@@ -379,6 +386,7 @@ pub const fn chip_exe_name(chip: ChipKind) -> &'static str {
             "nekodrop-radio-rtl.exe"
         }
         ChipKind::Rtw89 => "nekodrop-radio-rtw89.exe",
+        ChipKind::Rtw8852a => "nekodrop-radio-rtw8852a.exe",
         ChipKind::Mt7902 | ChipKind::Mt7925 | ChipKind::Mt7927 => "nekodrop-radio-mt.exe",
         ChipKind::Mt792x => "nekodrop-radio-mtk.exe",
         ChipKind::QcaWcn7850 => "nekodrop-radio-qca.exe",
@@ -459,6 +467,10 @@ pub fn chip_channel_for(chip: ChipKind, channel: i32, country: Option<&str>) -> 
                 default_5ghz_social_channel(country)
             }
         }
+        // RTL8852AE M1 is fixed to 2.4 GHz channel 6 (20 MHz). Peers, saved
+        // settings and fallback logic all land here, so nothing can move it
+        // to a 5 GHz or 40/80 MHz start the daemon cannot bring up.
+        ChipKind::Rtw8852a => 6,
         _ => channel,
     }
 }
@@ -490,6 +502,9 @@ pub fn supported_options(profile: &AdapterProfile) -> RadioOptions {
         ChipKind::Rtl8852 | ChipKind::Rtl8852Usb | ChipKind::Rtw89 => {
             RadioOptions::HIGH_THROUGHPUT
         }
+        // RTL8852AE M1: no experimental options (no HE80, no fast unlock, no
+        // coex plan, no data-plane acceleration, no Wi-Fi 6 station).
+        ChipKind::Rtw8852a => RadioOptions::NONE,
         ChipKind::Rtl8821 | ChipKind::Iwm => RadioOptions::NONE,
         ChipKind::Rtl8821Usb | ChipKind::Rtl8851Usb => RadioOptions::HIGH_THROUGHPUT,
         // WCN7850 runs 2SS VHT80 A-MPDU natively without AWDL HE80 (-H).
@@ -528,6 +543,22 @@ fn adapt_start(start: &RadioStart) -> RadioStart {
         ChipKind::Rtl8821Usb | ChipKind::Rtl8821 => {
             s.width = if s.channel > 14 { 40 } else { 20 };
         }
+        // RTL8852AE M1 (`nekodrop-radio-rtw8852a.exe`): the daemon only brings
+        // up 2.4 GHz channel 6 at 20 MHz, legacy rates, single stream, with
+        // static worldwide TX power (no regulatory country applied). Force the
+        // whole shape here so no saved setting or option reaches the daemon.
+        ChipKind::Rtw8852a => {
+            s.channel = 6;
+            s.width = 20;
+            s.high_throughput = false;
+            s.aggregate = false;
+            s.fast_unlock = false;
+            s.coex_plan = false;
+            s.bt_coex_balanced = false;
+            s.sta_conf = None;
+            s.country.clear();
+            s.awdl_he80_off = true;
+        }
         _ => {}
     }
     s
@@ -542,6 +573,8 @@ pub fn channel_widths(profile: &AdapterProfile, narrow_sof: bool) -> &'static [i
         ChipKind::Rtl8821 | ChipKind::Rtl8821Usb => &[20, 40],
         ChipKind::Rtl8851Usb => &[20, 40, 80],
         ChipKind::QcaWcn7850 => &[20, 80],
+        // Fixed 2.4 GHz channel 6 at 20 MHz for the RTL8852AE M1 daemon.
+        ChipKind::Rtw8852a => &[20],
         ChipKind::Iwx | ChipKind::Iwm | ChipKind::Mt7902 | ChipKind::Mt792x | ChipKind::Mt7925
         | ChipKind::Mt7927 | ChipKind::Rtl8852 | ChipKind::Rtl8852Usb | ChipKind::Rtw89 => &[20, 40, 80],
     }
@@ -698,6 +731,13 @@ pub fn build_radio_launch_with_width(start: &RadioStart, width: i32) -> RadioLau
                 args.push(inst.to_string());
             }
         }
+        // RTL8852AE M1 daemon (`nekodrop-radio-rtw8852a.exe`): only the channel
+        // and `--width 20`. No `--country` (regulatory/TPC/SAR are not applied;
+        // --country would only warn), no `--he80`, no `--aggregate`, no
+        // `--sta-config`, no `--no-rx-block-ack` flag. The daemon always runs
+        // its built-in safe coex 0x7ef + WONLY grant; aggregation and RX Block
+        // Ack are absent by construction (single stream, no BA/A-MPDU).
+        ChipKind::Rtw8852a => {}
         ChipKind::Plugin => {
             if let Some(meta) = &adapted.profile.plugin_launch {
                 exe_name = Path::new(&meta.exe)
@@ -752,7 +792,7 @@ mod tests {
     use super::*;
     use crate::card_catalog::{
         ax201_sof_hr_7a70_profile, ax201_sof_hr_profile, ax211_bz_profile, builtin_profiles,
-        manual_profile, match_active, profiles_from_radio_plugin, RadioBusKind,
+        manual_profile, match_active, profiles_from_radio_plugin, AdapterCapabilities, RadioBusKind,
     };
     use nekodrop_contracts::radio_manifest::RadioPluginManifest;
 
@@ -885,6 +925,14 @@ mod tests {
                 ChipKind::Rtw89,
                 ChipTraits {
                     stop: RadioStop::QuitCheckExit,
+                    ..Default::default()
+                },
+            ),
+            (
+                ChipKind::Rtw8852a,
+                ChipTraits {
+                    stop: RadioStop::QuitCheckExit,
+                    single_stream: true,
                     ..Default::default()
                 },
             ),
@@ -1579,6 +1627,87 @@ mod tests {
             ],
         );
         assert_eq!(rtl8821_vht40.awdl_he80_override, Some(false));
+    }
+
+    #[test]
+    fn rtw8852ae_m1_is_fixed_channel6_20mhz_single_stream_without_country() {
+        // Lenovo F0G00130CD: RTL8852AE on 10EC:8852, SUBSYS 485217AA.
+        let p = match_active(r"PCI\VEN_10EC&DEV_8852&SUBSYS_485217AA&REV_00\4&1").unwrap();
+        assert_eq!(p.chip, ChipKind::Rtw8852a);
+        assert_eq!(p.vendor_name, "Realtek");
+        assert_eq!(p.family_name, "Lenovo F0G00130CD / RTL8852AE");
+        assert_eq!(p.capabilities, AdapterCapabilities::RTW8852A);
+        assert!(!p.capabilities.supports_concurrent_wifi, "on-demand only");
+        assert!(!p.capabilities.supports_aggregate);
+        assert_eq!(p.capabilities.min_bar_bytes, 0x100000);
+        assert_eq!(vendor_of(p.chip), Some(RadioVendor::Realtek));
+        assert_eq!(chip_exe_name(p.chip), "nekodrop-radio-rtw8852a.exe");
+        assert_eq!(supported_options(&p), RadioOptions::NONE);
+        assert_eq!(channel_widths(&p, false), &[20]);
+
+        // Chip-explicit and manual selection both reach the AX M1 profile.
+        let manual = manual_profile(r"PCI\VEN_10EC&DEV_8852", "rtl8852ae").unwrap();
+        assert_eq!(manual.chip, ChipKind::Rtw8852a);
+        assert_eq!(manual.capabilities, AdapterCapabilities::RTW8852A);
+        assert_eq!(manual.family_name, "Lenovo F0G00130CD / RTL8852AE (chosen in settings)");
+
+        // Every requested channel lands on 6.
+        for ch in [1, 6, 11, 36, 44, 149, 165] {
+            assert_eq!(chip_channel_for(ChipKind::Rtw8852a, ch, Some("US")), 6);
+        }
+
+        // Even with every experimental flag, a country and a station config on
+        // the request, only `6 --width 20` reaches the new daemon: no
+        // --country, no --he80, no --aggregate, no --sta-config.
+        let all_on = plan(
+            p.clone(),
+            149,
+            "CA",
+            Some(r"C:\run\sta.conf"),
+            true,
+            true,
+            true,
+            true,
+            true,
+            false,
+        );
+        assert_launch(&all_on, "nekodrop-radio-rtw8852a.exe", &["6", "--width", "20"]);
+        assert_eq!(all_on.awdl_he80_override, Some(false));
+        assert_eq!(all_on.exe_path, None);
+        assert_eq!(all_on.args.len(), 3);
+
+        let manual_launch = plan(
+            manual,
+            44,
+            "US",
+            Some(r"C:\run\sta.conf"),
+            true,
+            true,
+            true,
+            true,
+            true,
+            false,
+        );
+        assert_launch(&manual_launch, "nekodrop-radio-rtw8852a.exe", &["6", "--width", "20"]);
+        assert_eq!(manual_launch.awdl_he80_override, Some(false));
+
+        // Manual-width requests (20/40/80) cannot widen the fixed 20 MHz start.
+        let mut s = RadioStart::new(p.clone(), 149);
+        s.high_throughput = true;
+        for width in [0, 20, 40, 80] {
+            let l = build_radio_launch_with_width(&s, width);
+            assert_launch(&l, "nekodrop-radio-rtw8852a.exe", &["6", "--width", "20"]);
+            assert_eq!(l.awdl_he80_override, Some(false));
+        }
+
+        // The 8922 path is untouched: same exe, same args, still ch149/80.
+        let r89 = match_active(r"PCI\VEN_10EC&DEV_8922&SUBSYS_892210EC&REV_01\4&1").unwrap();
+        assert_eq!(r89.chip, ChipKind::Rtw89);
+        assert_launch(
+            &plan(r89, 149, "CA", None, true, true, true, true, true, false),
+            "nekodrop-radio-rtw89.exe",
+            &["149", "--width", "80", "--country", "CA"],
+        );
     }
 
     #[test]

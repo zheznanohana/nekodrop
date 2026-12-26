@@ -66,6 +66,10 @@ pub enum ChipKind {
     /// RTL8851BU (0BDA:B851, AX 1SS): native 8851B BB/RF on the Kestrel USB daemon.
     Rtl8851Usb,
     Rtw89,
+    /// RTL8852AE (10EC:8852, Lenovo F0G00130CD): the M1 AX radio daemon
+    /// `nekodrop-radio-rtw8852a.exe`. On-demand only, 2.4 GHz channel 6 at
+    /// 20 MHz, legacy single-stream frames, no aggregation/Block Ack/HE80.
+    Rtw8852a,
     Mt7902,
     Mt7925,
     Mt7927,
@@ -85,6 +89,7 @@ impl ChipKind {
         ChipKind::Rtl8821Usb,
         ChipKind::Rtl8851Usb,
         ChipKind::Rtw89,
+        ChipKind::Rtw8852a,
         ChipKind::Mt7902,
         ChipKind::Mt7925,
         ChipKind::Mt7927,
@@ -209,6 +214,18 @@ impl AdapterCapabilities {
         supports_fast_send: false,
         supports_aggregate: false,
         min_bar_bytes: 0x200000,
+        station_on_24ghz: true,
+    };
+    /// RTL8852AE (10EC:8852, Lenovo F0G00130CD, SUBSYS 485217AA): the AX M1
+    /// daemon needs a 1 MiB BAR and is on-demand only. Fixed 2.4 GHz channel 6
+    /// at 20 MHz, one spatial stream, legacy rates, no aggregation/Block Ack,
+    /// no high-throughput, no country/TPC. `station_on_24ghz` describes the
+    /// 2.4 GHz radio only: there is no concurrent station in M1.
+    pub const RTW8852A: Self = Self {
+        supports_concurrent_wifi: false,
+        supports_fast_send: false,
+        supports_aggregate: false,
+        min_bar_bytes: 0x100000,
         station_on_24ghz: true,
     };
     pub const MT7902: Self = Self {
@@ -717,6 +734,18 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             REALTEK_PROVIDERS,
             None,
         ),
+        // Realtek RTL8852AE (10EC:8852, Lenovo F0G00130CD): independent AX M1
+        // daemon `nekodrop-radio-rtw8852a.exe`, on-demand, fixed 2.4 GHz ch6.
+        pcie(
+            "10EC",
+            "8852",
+            "Realtek",
+            "Lenovo F0G00130CD / RTL8852AE",
+            ChipKind::Rtw8852a,
+            AdapterCapabilities::RTW8852A,
+            REALTEK_PROVIDERS,
+            None,
+        ),
         // MediaTek MT7902 / MT7925 / MT7927 (6)
         pcie(
             "14C3",
@@ -1176,6 +1205,16 @@ pub fn manual_models() -> Vec<ManualModel> {
             vendor_name: "",
         },
         ManualModel {
+            key: "rtl8852ae",
+            name: "Lenovo F0G00130CD / RTL8852AE",
+            vendor_id: "10EC",
+            chip: ChipKind::Rtw8852a,
+            capabilities: AdapterCapabilities::RTW8852A,
+            vendor_provider_patterns: REALTEK_PROVIDERS,
+            bus: RadioBus::Pci,
+            vendor_name: "",
+        },
+        ManualModel {
             key: "mt7902",
             name: "MediaTek MT7902",
             vendor_id: "14C3",
@@ -1281,6 +1320,11 @@ pub fn manual_profile(instance_or_hw_id: &str, model_key: &str) -> Option<Adapte
         return None;
     }
     if m.chip == ChipKind::Rtl8821Usb && d == "B851" {
+        return None;
+    }
+    // RTL8852AE has its own AX M1 daemon; other Realtek 8852-class IDs
+    // (RTL8852BE/CE, RTL8852B, ...) stay on their own backends.
+    if m.chip == ChipKind::Rtw8852a && d != "8852" {
         return None;
     }
     // An MT7925 or MT7927 picked as its MT7902 sibling still runs its own path (--mt7925 / --mt7927).
@@ -1399,9 +1443,9 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_46_active_unique_valid_profiles() {
+    fn catalog_has_47_active_unique_valid_profiles() {
         let profiles = builtin_profiles();
-        assert_eq!(profiles.len(), 46);
+        assert_eq!(profiles.len(), 47);
         assert!(profiles.iter().all(|p| p.active));
 
         let mut seen = HashSet::new();
@@ -1708,7 +1752,7 @@ mod tests {
     #[test]
     fn manual_models_and_rules_match_csharp() {
         let models = manual_models();
-        assert_eq!(models.len(), 16);
+        assert_eq!(models.len(), 17);
         let keys: HashSet<_> = models.iter().map(|m| m.key).collect();
         assert_eq!(keys.len(), models.len(), "duplicate manual model keys");
 
@@ -1751,6 +1795,14 @@ mod tests {
         // RTW89 device ID restriction
         assert!(manual_profile(r"PCI\VEN_10EC&DEV_8922", "rtl8922ae").is_some());
         assert!(manual_profile(r"PCI\VEN_10EC&DEV_C852", "rtl8922ae").is_none());
+        // RTL8852AE is its own AX M1 model, not the devourer RTL8852CE/BE.
+        let m8852a = manual_profile(r"PCI\VEN_10EC&DEV_8852&SUBSYS_485217AA&REV_00\4&1", "rtl8852ae").unwrap();
+        assert_eq!(m8852a.chip, ChipKind::Rtw8852a);
+        assert_eq!(m8852a.capabilities, AdapterCapabilities::RTW8852A);
+        assert_eq!(m8852a.family_name, "Lenovo F0G00130CD / RTL8852AE (chosen in settings)");
+        assert!(manual_profile(r"PCI\VEN_10EC&DEV_C852", "rtl8852ae").is_none());
+        assert!(manual_profile(r"PCI\VEN_10EC&DEV_B852", "rtl8852ae").is_none());
+        assert!(manual_profile(r"PCI\VEN_10EC&DEV_8922", "rtl8852ae").is_none());
 
         // USB manual model & bus/vendor boundaries
         let musb = manual_profile(r"USB\VID_2357&PID_0150", "rtl8832cu").unwrap();

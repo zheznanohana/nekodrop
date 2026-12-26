@@ -71,9 +71,10 @@ void set_detail(std::string *detail, const std::string &message) {
   return entry.type == FirmwareType::Normal && entry.mp == 0;
 }
 
-[[nodiscard]] std::string file_name(unsigned suffix) {
+[[nodiscard]] std::string file_name(unsigned suffix,
+                                    FirmwareFamily family = FirmwareFamily::Rtw8922a) {
   std::ostringstream name;
-  name << "rtw8922a_fw";
+  name << (family == FirmwareFamily::Rtw8852a ? "rtw8852a_fw" : "rtw8922a_fw");
   if (suffix != 0) {
     name << '-' << suffix;
   }
@@ -116,7 +117,11 @@ void set_detail(std::string *detail, const std::string &message) {
   }
   out.section_count = static_cast<std::uint8_t>(section_count);
   out.part_size = w7 & 0xffffu;
-  if (out.part_size == 0) {
+  if (out.family == FirmwareFamily::Rtw8852a) {
+    // AX-generation FWDL ignores the value stored in w7 and always sends 2020
+    // payload bytes per packet.  build_fwdl_header() writes this back to w7.
+    out.part_size = kFwdlAxPartSize;
+  } else if (out.part_size == 0) {
     out.part_size = kFwdlDefaultPartSize;
   }
   out.dynamic_header = (w7 & (1u << 16)) != 0;
@@ -344,8 +349,9 @@ const char *firmware_error_string(FirmwareError error) noexcept {
 
 FirmwareError parse_firmware(std::span<const std::uint8_t> input,
                              std::uint8_t device_cv, FirmwareImage &out,
-                             std::string *detail) {
+                             std::string *detail, FirmwareFamily family) {
   out = FirmwareImage{};
+  out.family = family;
   out.requested_cv = device_cv;
   if (input.empty()) {
     return fail(FirmwareError::Empty, detail, "firmware buffer is empty");
@@ -431,7 +437,7 @@ FirmwareError parse_firmware(std::span<const std::uint8_t> input,
     elm.payload_offset = static_cast<std::uint32_t>(element + kFwElementHeaderSize);
     std::copy_n(bytes + element + 8, 4, elm.version);
     elm.aid = le16(bytes + element + 12);
-    if ((id == 0 || id == 1) && size != 0) {
+    if (family == FirmwareFamily::Rtw8922a && (id == 0 || id == 1) && size != 0) {
       // struct rtw89_fw_element_hdr::u.bbmcu.cv sits at byte 24 (after rsvd2).
       elm.cv = bytes[element + 24];
       if (id == 0 && out.bbmcu0_element == kNoElement && elm.cv <= device_cv) {
@@ -451,7 +457,8 @@ FirmwareError parse_firmware(std::span<const std::uint8_t> input,
 }
 
 FirmwareError load_firmware(const std::filesystem::path &path, std::uint8_t device_cv,
-                            FirmwareImage &out, std::string *detail) {
+                            FirmwareImage &out, std::string *detail,
+                            FirmwareFamily family) {
   std::ifstream file(path, std::ios::binary);
   if (!file) {
     return fail(FirmwareError::FileOpen, detail, path.string());
@@ -470,7 +477,7 @@ FirmwareError load_firmware(const std::filesystem::path &path, std::uint8_t devi
       return fail(FirmwareError::FileRead, detail, path.string());
     }
   }
-  FirmwareError error = parse_firmware(bytes, device_cv, out, detail);
+  FirmwareError error = parse_firmware(bytes, device_cv, out, detail, family);
   if (error == FirmwareError::None) {
     out.source = path;
   }
@@ -478,17 +485,20 @@ FirmwareError load_firmware(const std::filesystem::path &path, std::uint8_t devi
 }
 
 FirmwareError select_firmware(const std::filesystem::path &directory, std::uint8_t device_cv,
-                              FirmwareImage &out, std::string *detail) {
+                              FirmwareImage &out, std::string *detail,
+                              FirmwareFamily family) {
   FirmwareError last = FirmwareError::NoMatchingFirmware;
   std::string last_detail;
-  for (unsigned suffix = 4; suffix != 0; --suffix) {
-    const std::filesystem::path path = directory / file_name(suffix);
+  const unsigned max_suffix = family == FirmwareFamily::Rtw8852a ? 1u : 4u;
+  for (unsigned suffix = max_suffix; suffix != 0; --suffix) {
+    const std::filesystem::path path = directory / file_name(suffix, family);
     if (!std::filesystem::is_regular_file(path)) {
       continue;
     }
     FirmwareImage candidate;
     std::string candidate_detail;
-    const FirmwareError error = load_firmware(path, device_cv, candidate, &candidate_detail);
+    const FirmwareError error =
+        load_firmware(path, device_cv, candidate, &candidate_detail, family);
     if (error == FirmwareError::None) {
       out = std::move(candidate);
       return FirmwareError::None;
@@ -496,11 +506,12 @@ FirmwareError select_firmware(const std::filesystem::path &directory, std::uint8
     last = error;
     last_detail = candidate_detail;
   }
-  const std::filesystem::path path = directory / file_name(0);
+  const std::filesystem::path path = directory / file_name(0, family);
   if (std::filesystem::is_regular_file(path)) {
     FirmwareImage candidate;
     std::string candidate_detail;
-    const FirmwareError error = load_firmware(path, device_cv, candidate, &candidate_detail);
+    const FirmwareError error =
+        load_firmware(path, device_cv, candidate, &candidate_detail, family);
     if (error == FirmwareError::None) {
       out = std::move(candidate);
       return FirmwareError::None;
@@ -522,7 +533,9 @@ FirmwareError build_fwdl_header(const FirmwareImage &image, std::vector<std::uin
       image.header_length > image.bytes.size() - image.selected_offset) {
     return fail(FirmwareError::BadFirmwareHeader, detail, "image has no complete FWDL header");
   }
-  if (image.part_size > std::numeric_limits<std::uint16_t>::max()) {
+  const std::size_t part_size =
+      image.family == FirmwareFamily::Rtw8852a ? kFwdlAxPartSize : image.part_size;
+  if (part_size > std::numeric_limits<std::uint16_t>::max()) {
     return fail(FirmwareError::BadFirmwareHeader, detail, "FWDL part size does not fit header field");
   }
   // Matches __rtw89_fw_download_hdr() in fw.c: exclude dynamic_hdr_len and
@@ -533,7 +546,7 @@ FirmwareError build_fwdl_header(const FirmwareImage &image, std::vector<std::uin
   if (header.size() < 32) {
     return fail(FirmwareError::BadFirmwareHeader, detail, "FWDL header is shorter than w7");
   }
-  put_le16(header.data() + 28, static_cast<std::uint16_t>(image.part_size));
+  put_le16(header.data() + 28, static_cast<std::uint16_t>(part_size));
   if (image.header_version == 1 && !image.sections.empty()) {
     const std::size_t table_offset = 48;
     std::size_t dst_sec = 0;
@@ -558,6 +571,10 @@ FirmwareError build_fwdl_header(const FirmwareImage &image, std::vector<std::uin
 FirmwareError parse_bbmcu0(const FirmwareImage &image, FirmwareImage &out,
                            std::string *detail) {
   out = FirmwareImage{};
+  if (image.family == FirmwareFamily::Rtw8852a) {
+    return fail(FirmwareError::NoMatchingFirmware, detail,
+                "RTL8852A firmware does not use a BBMCU0 download stage");
+  }
   if (image.bbmcu0_element == kNoElement || image.bbmcu0_element >= image.elements.size()) {
     return fail(FirmwareError::NoMatchingFirmware, detail,
                 "firmware image contains no matching BBMCU0 element");
@@ -568,6 +585,7 @@ FirmwareError parse_bbmcu0(const FirmwareImage &image, FirmwareImage &out,
     return fail(FirmwareError::BadElement, detail, "BBMCU0 element payload is empty");
   }
   out.source = image.source;
+  out.family = image.family;
   out.bytes.assign(payload.begin(), payload.end());
   out.requested_cv = image.requested_cv;
   out.selected_cv = elm.cv;

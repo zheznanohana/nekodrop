@@ -49,6 +49,8 @@ TX / RX: best concurrent AirDrop race averages, not peaks. Unsupported examples 
 | Realtek RTL8852CE | 10EC:C852 | On demand | Gold | Two-way on-demand tests.  |
 | Realtek RTL8922AE | 10EC:8922 | On demand | Gold | 22–33 MB/s. Does not include 892B. [#256](https://github.com/zheznanohana/nekodrop/issues/256) |
 | Realtek RTL8922AE-VS | 10EC:892B | On demand | Bronze | Separate ID. Needs two-way and restore tests. [#533](https://github.com/zheznanohana/nekodrop/issues/533) [#534](https://github.com/zheznanohana/nekodrop/issues/534) |
+| Realtek RTL8852AE · Lenovo F0G00130CD | 10EC:8852 · 485217AA | On demand | Silver | Automatic takeover is limited to F0G00130CD (SUBSYS_485217AA&REV_00). On-demand only, fixed 2.4 GHz channel 6 / 20 MHz. Two-way with an iPhone 11 verified on small files; throughput pending. [#382](https://github.com/zheznanohana/nekodrop/issues/382) [#716](https://github.com/zheznanohana/nekodrop/issues/716) |
+| Realtek RTL8852AE · other boards | 10EC:8852 | On demand | In progress | Other subsystems/boards are not taken over automatically (the OEM Realtek driver stays). Board-specific testing is needed. [#382](https://github.com/zheznanohana/nekodrop/issues/382) |
 | Realtek RTL8852BE | 10EC:B852 | On demand | Silver | B852: 32–40 MB/s both ways on one device; confirm B85B separately.  |
 | Realtek RTL8852BE · B85B | 10EC:B85B | On demand | Bronze | Built-in ID. Retest this variant separately.  |
 | Realtek RTL8822CE | 10EC:C822 | On demand | Silver | One two-way setup. More samples needed.  |

@@ -119,6 +119,12 @@ public static class CardCatalog
     static readonly AdapterCapabilities Mt7927Caps = new(false, false, false, 0x200000, StationOn24GHz: false, SupportsHotMacRotation: false);
     static readonly AdapterCapabilities Rtw89Caps = new(false, false, false, 0x100000);
     static readonly AdapterCapabilities QcaWcn7850Caps = new(false, false, false, 0x200000);
+    /* RTL8852AE (10EC:8852, Lenovo F0G00130CD, SUBSYS 485217AA): the independent AX M1
+     * daemon (nekodrop-radio-rtw8852a.exe) needs a 1 MiB BAR and is on-demand only.
+     * Fixed 2.4 GHz channel 6 at 20 MHz, one spatial stream, legacy rates, no
+     * aggregation/Block Ack, no high-throughput, no country/TPC. StationOn24GHz only
+     * describes the 2.4 GHz radio: there is no concurrent station in M1. */
+    static readonly AdapterCapabilities Rtw8852aCaps = new(false, false, false, 0x100000);
     /* winawdl_radio (RTL8852 PCIe / RTL8832CU USB) does not reset outgoing BA /
      * reorder state on a second RADIO_LINK_SET_ADDRESS, so keep hot rotation off (-R). */
     static readonly AdapterCapabilities Rtl8852Caps = new(false, false, false, 0x10000, SupportsHotMacRotation: false);
@@ -215,6 +221,10 @@ public static class CardCatalog
         new AdapterProfile("10EC", "8922", "Realtek", "RTL8922AE", ChipKind.Rtw89, Rtw89Caps,
             ProxyInf, ProxyService, ProxyProvider, ["Realtek"], Active: true),
         new AdapterProfile("10EC", "892B", "Realtek", "RTL8922AE-VS", ChipKind.Rtw89, Rtw89Caps,
+            ProxyInf, ProxyService, ProxyProvider, ["Realtek"], Active: true),
+        // Built-in Realtek RTL8852AE (10EC:8852, Lenovo F0G00130CD): independent AX M1
+        // daemon nekodrop-radio-rtw8852a.exe, on-demand, fixed 2.4 GHz ch6/20 MHz.
+        new AdapterProfile("10EC", "8852", "Realtek", "Lenovo F0G00130CD / RTL8852AE", ChipKind.Rtw8852a, Rtw8852aCaps,
             ProxyInf, ProxyService, ProxyProvider, ["Realtek"], Active: true),
         // MediaTek MT7902 (nekodrop-radio-mt.exe, ported from Linux mt76/mt7921):
         // Concurrent with a 5 GHz network (the radio's host-side station shares the
@@ -497,6 +507,7 @@ public static class CardCatalog
         new("rtl8852ce", "Realtek RTL8852CE", "10EC", ChipKind.Rtl8852, RealtekCaps, ["Realtek"]),
         new("rtl8852be", "Realtek RTL8852BE", "10EC", ChipKind.Rtl8852, RealtekCaps, ["Realtek"]),
         new("rtl8922ae", "Realtek RTL8922AE", "10EC", ChipKind.Rtw89, Rtw89Caps, ["Realtek"]),
+        new("rtl8852ae", "Lenovo F0G00130CD / RTL8852AE", "10EC", ChipKind.Rtw8852a, Rtw8852aCaps, ["Realtek"]),
         new("mt7902", "MediaTek MT7902", "14C3", ChipKind.Mt7902, MediaTekCaps, MediaTekProviders),
         new("mt7925", "MediaTek MT7925", "14C3", ChipKind.Mt7925, Mt7925Caps, MediaTekProviders),
         new("mt7927", "MediaTek MT7927 (experimental)", "14C3", ChipKind.Mt7927, Mt7927Caps, MtkRadioProviders),
@@ -527,6 +538,8 @@ public static class CardCatalog
         // Keep manual overrides from starting the 88xx radio beside its live
         // MI_00 Bluetooth function.
         if (m.Chip == ChipKind.Rtl8821Usb && d == "B851") return null;
+        // RTL8852AE has its own AX M1 daemon; other 8852-class Realtek IDs stay on their own backends.
+        if (m.Chip == ChipKind.Rtw8852a && d != "8852") return null;
         // An MT7925 or MT7927 picked as its MT7902 sibling still runs its own path (same daemon, --mt7925 / --mt7927).
         var chip = m.Chip == ChipKind.Mt7902 && d is "7925" or "0717" ? ChipKind.Mt7925
                  : m.Chip == ChipKind.Mt7902 && d is "7927" or "6639" or "0738" ? ChipKind.Mt7927 : m.Chip;
@@ -578,6 +591,7 @@ public static class CardCatalog
             (ChipKind.Rtl8821Usb, new() { Stop = RadioStop.ExitsOnPipeClose, SingleStream = true }),
             (ChipKind.Rtl8851Usb, new() { Stop = RadioStop.ExitsOnPipeClose, SingleStream = true }),
             (ChipKind.Rtw89, new() { Stop = RadioStop.QuitCheckExit }),
+            (ChipKind.Rtw8852a, new() { Stop = RadioStop.QuitCheckExit, SingleStream = true }),
             (ChipKind.Mt7902, new() { Stop = RadioStop.Quit, SlowScan = true, SingleStream = true }),
             (ChipKind.Mt7925, new() { Stop = RadioStop.Quit, SlowScan = true, PanelHints = true, RestoreDriverOnFailedStart = true, PassiveChannelFallback = false,
                                       ReportsFirmwareMac = true, LiveStationModeSwitch = true }),
@@ -597,13 +611,13 @@ public static class CardCatalog
               "chip start channels");
 
         // The Intel IDs checked below, plus the Ma AX211 (7E40), BE200, AC 9560 (A370),
-        // RTL8852CE, RTL8852BE (B852/B85B), RTL8922AE (8922/892B), RTL8821CE (C821),
-        // MT7902, MT7925 and its RZ717 ID (#195), five MT7922/MT7921/MT7920 IDs,
+        // RTL8852CE, RTL8852BE (B852/B85B), RTL8922AE (8922/892B), RTL8852AE (8852),
+        // RTL8821CE (C821), MT7902, MT7925 and its RZ717 ID (#195), five MT7922/MT7921/MT7920 IDs,
         // three MT7927 IDs, Qualcomm WCN7850 (17CB:1107), the RTL8832CU USB adapter
-        // and the RTL8821CU and RTL8811CU USB adapters: 44 active profiles.
+        // and the RTL8821CU and RTL8811CU USB adapters: 47 active profiles.
         string[] intel = ["43F0", "A0F0", "02F0", "06F0", "34F0", "3DF0", "4DF0",
                           "2723", "2725", "7A70", "7AF0", "51F0", "51F1", "54F0", "7F70", "7740", "A840", "7E40", "E440"];
-        Check(ActiveProfiles.Count == intel.Length + 25, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 25}");
+        Check(ActiveProfiles.Count == intel.Length + 28, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 28}");
         Check(AllProfiles.Count == ActiveProfiles.Count, $"{AllProfiles.Count} total profiles, expected {ActiveProfiles.Count}");
         foreach (var dev in intel)
         {
@@ -940,6 +954,63 @@ public static class CardCatalog
             var diag = Classify(unknownQca);
             Check(diag is { Active: false, Chip: ChipKind.QcaWcn7850 }, $"unknown WCN7850 {unknownQca} must classify inactive");
             Check(MatchActive(unknownQca) is null, $"unknown WCN7850 {unknownQca} must not be taken automatically");
+        }
+        // Built-in Realtek RTL8852AE (10EC:8852, Lenovo F0G00130CD): independent AX M1 daemon,
+        // on-demand only, fixed 2.4 GHz channel 6 at 20 MHz, legacy single stream, no options.
+        const string rtw8852aId = @"PCI\VEN_10EC&DEV_8852&SUBSYS_485217AA&REV_00\4&1";
+        var r8852 = MatchActive(rtw8852aId);
+        if (r8852 is null) fail.Add("10EC:8852 is not active");
+        else
+        {
+            Check(Classify(rtw8852aId) == r8852, "10EC:8852 Classify and MatchActive disagree");
+            Check(MatchActive(@"pci\ven_10ec&dev_8852&subsys_485217aa&rev_00\4&1") == r8852, "lower-case 10EC:8852 not taken");
+            Check(r8852.HardwareId == @"PCI\VEN_10EC&DEV_8852", $"10EC:8852 hardware ID {r8852.HardwareId}");
+            Check(r8852.VendorName == "Realtek" && r8852.FamilyName == "Lenovo F0G00130CD / RTL8852AE" &&
+                  r8852.Chip == ChipKind.Rtw8852a,
+                  $"10EC:8852 vendor {r8852.VendorName} family {r8852.FamilyName} backend {r8852.Chip}");
+            Check(r8852.Capabilities == Rtw8852aCaps && !r8852.Capabilities.SupportsConcurrentWifi &&
+                  !r8852.Capabilities.SupportsFastSend && !r8852.Capabilities.SupportsAggregate &&
+                  r8852.Capabilities.StationOn24GHz && r8852.Capabilities.MinBarBytes == 0x100000,
+                  $"10EC:8852 capabilities {r8852.Capabilities}");
+            Check(EffectiveMode(NetMode.Concurrent, r8852.Capabilities) == NetMode.OnDemand, "10EC:8852 Concurrent not forced to OnDemand");
+            Check(EffectiveMode(NetMode.OnDemand, r8852.Capabilities) == NetMode.OnDemand, "10EC:8852 OnDemand changed");
+            Check(EffectiveMode(NetMode.Off, r8852.Capabilities) == NetMode.Off, "10EC:8852 Off changed");
+            Check(SupportedOptions(r8852) == RadioOptions.None, "10EC:8852 supported options");
+            Check(IsVendorProviderMatch(r8852, "Realtek Semiconductor Corp."), "10EC:8852 Realtek provider not matched");
+            Check(!IsVendorProviderMatch(r8852, "Intel"), "Intel provider matched as RTL8852AE's");
+            Check(!IsVendorProviderMatch(r8852, "winairdrop project"), "proxy provider matched as RTL8852AE's");
+            var rtw8852aAll = BuildRadioLaunch(r8852, 149, "CA", @"C:\run\sta.conf", true, true, true, true, highThroughput: true);
+            Check(rtw8852aAll.AwdlHe80Override is false &&
+                  SameLaunch(rtw8852aAll, "nekodrop-radio-rtw8852a.exe", "6", "--width", "20"),
+                  $"RTL8852AE launch must be fixed 6/20 without country/flags, got {rtw8852aAll.ExeName} {string.Join(' ', rtw8852aAll.Args)}");
+            Check(SameLaunch(BuildRadioLaunch(r8852, 6, "ZZ", null, false, false),
+                             "nekodrop-radio-rtw8852a.exe", "6", "--width", "20") &&
+                  BuildRadioLaunch(r8852, 44, "US", null, false, false).Args.SequenceEqual(["6", "--width", "20"]) &&
+                  BuildRadioLaunch(r8852, 149, "00", null, false, false).Args.SequenceEqual(["6", "--width", "20"]),
+                  "RTL8852AE every requested channel must land on channel 6 at 20 MHz");
+            Check(RadioBackends.Chip(ChipKind.Rtw8852a).ChannelFor(1, "US") == 6 &&
+                  RadioBackends.Chip(ChipKind.Rtw8852a).ChannelFor(6, null) == 6 &&
+                  RadioBackends.Chip(ChipKind.Rtw8852a).ChannelFor(44, "JP") == 6 &&
+                  RadioBackends.Chip(ChipKind.Rtw8852a).ChannelFor(149, "TW") == 6,
+                  "RTL8852AE ChannelFor must always be 6");
+        }
+        var mr8852a = ManualProfile(@"PCI\VEN_10EC&DEV_8852", "rtl8852ae");
+        Check(mr8852a is { Chip: ChipKind.Rtw8852a, RadioFamily: null } &&
+              mr8852a.FamilyName == "Lenovo F0G00130CD / RTL8852AE (chosen in settings)" &&
+              mr8852a.Capabilities == Rtw8852aCaps &&
+              SameLaunch(BuildRadioLaunch(mr8852a, 44, "US", @"C:\run\sta.conf", true, true, true, true, highThroughput: true),
+                         "nekodrop-radio-rtw8852a.exe", "6", "--width", "20"),
+              "manual rtl8852ae profile");
+        Check(ManualProfile(@"PCI\VEN_10EC&DEV_C852", "rtl8852ae") is null &&
+              ManualProfile(@"PCI\VEN_10EC&DEV_B852", "rtl8852ae") is null &&
+              ManualProfile(@"PCI\VEN_10EC&DEV_8922", "rtl8852ae") is null,
+              "manual rtl8852ae must accept only 10EC:8852");
+        // The 8922 path is untouched: same exe, same channel/width/country.
+        if (r89 is not null)
+        {
+            Check(SameLaunch(BuildRadioLaunch(r89, 149, "CA", @"C:\run\sta.conf", true, true, true, true, highThroughput: true),
+                             "nekodrop-radio-rtw89.exe", "149", "--width", "80", "--country", "CA"),
+                  "Rtw89 ch 149 launch args changed beside RTL8852AE");
         }
 
         // Built-in TP-Link RTL8832CU (USB 2357:0150): active, the devourer radio over WinUSB,

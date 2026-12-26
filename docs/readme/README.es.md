@@ -172,6 +172,7 @@ Usa la tarjeta PCIe / CNVi integrada en tu portátil o PC — sin adaptador USB 
 | **Realtek** | `devourer` | RTL8852CE<br><sub>10EC:C852</sub> | Bajo demanda | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | RTL8922AE<br><sub>10EC:8922</sub> | Bajo demanda | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>[#256](https://github.com/zheznanohana/nekodrop/issues/256)</sub> |
 | **Realtek** | `rtw89radio` | RTL8922AE-VS<br><sub>10EC:892B</sub> | Bajo demanda | <img src="../badges/tier-bronze.png" alt="Bronze" height="24"><br><sub>[#533](https://github.com/zheznanohana/nekodrop/issues/533) [#534](https://github.com/zheznanohana/nekodrop/issues/534)</sub> |
+| **Realtek** | `rtw89radio` | RTL8852AE · Lenovo F0G00130CD<br><sub>10EC:8852 · 485217AA</sub> | Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>[#382](https://github.com/zheznanohana/nekodrop/issues/382) [#716](https://github.com/zheznanohana/nekodrop/issues/716)</sub> |
 | **Realtek** | `devourer` | RTL8852BE<br><sub>10EC:B852</sub> | Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"> |
 | **Realtek** | `devourer` | RTL8852BE · B85B<br><sub>10EC:B85B</sub> | Bajo demanda | <img src="../badges/tier-bronze.png" alt="Bronze" height="24"> |
 | **Realtek** | `devourer` | RTL8822CE<br><sub>10EC:C822</sub> | Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"> |

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause OR GPL-2.0-only
-// Offline RTL8922AE firmware, DMA, monitor RX, and PHY table self-test.
+// Offline RTL8922AE / RTL8852AE firmware, DMA, monitor RX, and PHY table self-test.
 #include "../src/rtw8922a.h"
+#include "../src/rtw8852a_coex.h"
+#include "../src/rtw8852a_early.h"
+#include "../src/rtw8852a_dma.h"
+#include "../src/rtw8852a_tx.h"
 #include "../src/rtw89_awdl_ba.h"
 #include "../src/rtw89_elm.h"
 #include "../src/rtw89_fw.h"
@@ -21,9 +25,258 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace {
+
+// RTL8852AE firmware is optional in this test binary so a workspace that only
+// staged the RTL8922AE blobs keeps its existing result.  When the two AX files
+// are present, both are checked; a half-staged pair is a failure rather than a
+// silent skip.  No hardware or firmware writes are performed here.
+int run_rtw8852a_firmware_selftest(const std::filesystem::path &directory) {
+  int failures = 0;
+  const auto check = [&failures](bool condition, const char *message) {
+    if (!condition) {
+      std::cout << "FAIL " << message << '\n';
+      ++failures;
+    } else {
+      std::cout << "ok   " << message << '\n';
+    }
+  };
+  const auto regular_file = [](const std::filesystem::path &path) {
+    std::error_code error;
+    return std::filesystem::is_regular_file(path, error);
+  };
+  const std::filesystem::path base_path = directory / "rtw8852a_fw.bin";
+  const std::filesystem::path elm_path = directory / "rtw8852a_fw-1.bin";
+  const bool has_base = regular_file(base_path);
+  const bool has_elm = regular_file(elm_path);
+  if (!has_base && !has_elm) {
+    std::cout << "skip RTL8852AE firmware selftest: rtw8852a_fw.bin and "
+                 "rtw8852a_fw-1.bin are not present in "
+              << directory.string() << '\n';
+    return 0;
+  }
+  if (has_base != has_elm) {
+    std::cout << "FAIL RTL8852AE firmware selftest needs both rtw8852a_fw.bin "
+                 "and rtw8852a_fw-1.bin in "
+              << directory.string() << '\n';
+    return 1;
+  }
+
+  using rtw89::FirmwareError;
+  using rtw89::FirmwareFamily;
+  using rtw89::FirmwareImage;
+  std::string detail;
+
+  FirmwareImage base;
+  const FirmwareError base_error = rtw89::load_firmware(
+      base_path, 1, base, &detail, FirmwareFamily::Rtw8852a);
+  check(base_error == FirmwareError::None, "load rtw8852a_fw.bin for CV 1");
+  if (base_error == FirmwareError::None) {
+    check(base.family == FirmwareFamily::Rtw8852a,
+          "rtw8852a_fw.bin records the RTL8852AE firmware family");
+    check(base.mfw_entries.size() == 4,
+          "rtw8852a_fw.bin has four MFW entries (CV1/CV2 normal and wowlan)");
+    check(base.major_version == 0 && base.minor_version == 13 &&
+              base.sub_version == 36 && base.subindex == 2,
+          "rtw8852a_fw.bin reports WCPU version 0.13.36.2");
+    check(base.header_version == 0 && base.header_length == 80 &&
+              base.sections.size() == 3 && base.selected_cv == 1,
+          "rtw8852a_fw.bin v0 header has 80 bytes, three sections and selects CV1");
+    check(base.part_size == rtw89::kFwdlAxPartSize && !base.chunks.empty() &&
+              base.chunks.front().size == rtw89::kFwdlAxPartSize,
+          "rtw8852a_fw.bin forces 2020-byte AX FWDL chunks despite header w7=2040");
+    bool chunks_bounded = !base.chunks.empty();
+    for (const auto &chunk : base.chunks) {
+      if (chunk.size == 0 || chunk.size > rtw89::kFwdlAxPartSize) chunks_bounded = false;
+    }
+    check(chunks_bounded && base.chunks.size() == 193,
+          "rtw8852a_fw.bin yields 193 non-empty chunks of at most 2020 bytes");
+    check(base.elements.empty() && base.bbmcu0_element == rtw89::kNoElement,
+          "rtw8852a_fw.bin has no ELM records and no BBMCU0 stage");
+    std::vector<std::uint8_t> header;
+    const FirmwareError header_error = rtw89::build_fwdl_header(base, header, &detail);
+    check(header_error == FirmwareError::None && header.size() == 80 &&
+              header[28] == 0xe4 && header[29] == 0x07,
+          "rtw8852a_fw.bin FWDL header w7 is rewritten to 2020");
+  }
+
+  FirmwareImage image;
+  detail.clear();
+  const FirmwareError image_error = rtw89::load_firmware(
+      elm_path, 1, image, &detail, FirmwareFamily::Rtw8852a);
+  check(image_error == FirmwareError::None, "load rtw8852a_fw-1.bin for CV 1");
+  if (image_error == FirmwareError::None) {
+    check(image.family == FirmwareFamily::Rtw8852a,
+          "rtw8852a_fw-1.bin records the RTL8852AE firmware family");
+    check(image.mfw_entries.size() == 4,
+          "rtw8852a_fw-1.bin has four MFW entries (CV1/CV2 normal and wowlan)");
+    check(image.major_version == 0 && image.minor_version == 13 &&
+              image.sub_version == 36 && image.subindex == 2,
+          "rtw8852a_fw-1.bin reports WCPU version 0.13.36.2");
+    check(image.header_version == 0 && image.header_length == 80 &&
+              image.sections.size() == 3 && image.selected_cv == 1,
+          "rtw8852a_fw-1.bin v0 header has 80 bytes, three sections and selects CV1");
+    check(image.part_size == rtw89::kFwdlAxPartSize && !image.chunks.empty() &&
+              image.chunks.front().size == rtw89::kFwdlAxPartSize,
+          "rtw8852a_fw-1.bin forces 2020-byte AX FWDL chunks despite header w7=2040");
+    bool chunks_bounded = !image.chunks.empty();
+    for (const auto &chunk : image.chunks) {
+      if (chunk.size == 0 || chunk.size > rtw89::kFwdlAxPartSize) chunks_bounded = false;
+    }
+    check(chunks_bounded && image.chunks.size() == 193,
+          "rtw8852a_fw-1.bin yields 193 non-empty chunks of at most 2020 bytes");
+
+    constexpr std::array<std::uint32_t, 10> expected_ids{
+        2, 4, 5, 8, 9, 10, 11, 13, 14, 18};
+    constexpr std::array<std::uint32_t, 10> expected_sizes{
+        10136, 230952, 233008, 8288, 216, 15288, 16289, 5460, 9750, 600};
+    bool elements_match = image.elements.size() == expected_ids.size();
+    if (elements_match) {
+      for (std::size_t i = 0; i < expected_ids.size(); ++i) {
+        if (image.elements[i].id != expected_ids[i] ||
+            image.elements[i].size != expected_sizes[i]) {
+          elements_match = false;
+        }
+      }
+    }
+    check(elements_match,
+          "rtw8852a_fw-1.bin has exactly ten ELM records with the AX BB/RF/NCTL/TXPWR ids and sizes");
+    check(image.bbmcu0_element == rtw89::kNoElement,
+          "rtw8852a_fw-1.bin needs no BBMCU0 element for a successful parse");
+    FirmwareImage bbmcu0;
+    detail.clear();
+    check(rtw89::parse_bbmcu0(image, bbmcu0, &detail) ==
+              FirmwareError::NoMatchingFirmware,
+          "parse_bbmcu0 rejects RTL8852AE firmware instead of inventing a BBMCU0 stage");
+
+    std::vector<std::uint8_t> header;
+    const FirmwareError header_error = rtw89::build_fwdl_header(image, header, &detail);
+    check(header_error == FirmwareError::None && header.size() == 80 &&
+              header[28] == 0xe4 && header[29] == 0x07,
+          "rtw8852a_fw-1.bin FWDL header w7 is rewritten to 2020");
+    std::vector<std::uint8_t> h2c_header;
+    const FirmwareError h2c_error =
+        rtw89::build_fwdl_h2c_header(image, 0, h2c_header, &detail);
+    check(h2c_error == FirmwareError::None && h2c_header.size() == 88 &&
+              h2c_header[8 + 28] == 0xe4 && h2c_header[8 + 29] == 0x07,
+          "rtw8852a_fw-1.bin FWDL H2C header carries the forced 2020 part size");
+
+    rtw89::ElmImage tables;
+    detail.clear();
+    const rtw89::ElmError elm_error =
+        rtw89::parse_elm(image, {1, 1, 0}, tables, &detail);
+    check(elm_error == rtw89::ElmError::None,
+          "rtw8852a_fw-1.bin ELM parses with RFE 1 / CV 1 and skips TXPWR ids");
+    if (elm_error == rtw89::ElmError::None) {
+      using rtw89::ElmId;
+      check(tables.elements.size() == 4,
+            "RTL8852AE ELM retains only BB_REG, RADIO_A, RADIO_B and RF_NCTL");
+      const auto *bb = tables.selected_element(ElmId::BbReg);
+      const auto *radio_a = tables.selected_element(ElmId::RadioA);
+      const auto *radio_b = tables.selected_element(ElmId::RadioB);
+      const auto *nctl = tables.selected_element(ElmId::RfNctl);
+      check(bb && bb->raw_entries.size() == 1267 &&
+                bb->selected_entries.size() == 933 && bb->metadata.headline_size == 6 &&
+                bb->metadata.headline_target == 0xff0001u,
+            "RTL8852AE BB_REG ELM selects 933 of 1267 entries for RFE 1 / CV 1");
+      check(radio_a && radio_a->raw_entries.size() == 28869 &&
+                radio_a->selected_entries.size() == 1412 &&
+                radio_a->metadata.headline_size == 21 &&
+                radio_a->metadata.headline_target == 0x10001u,
+            "RTL8852AE RADIO_A ELM selects 1412 of 28869 entries for RFE 1 / CV 1");
+      check(radio_b && radio_b->raw_entries.size() == 29126 &&
+                radio_b->selected_entries.size() == 1417 &&
+                radio_b->metadata.headline_size == 21 &&
+                radio_b->metadata.headline_target == 0x10001u,
+            "RTL8852AE RADIO_B ELM selects 1417 of 29126 entries for RFE 1 / CV 1");
+      check(nctl && nctl->raw_entries.size() == 1036 &&
+                nctl->selected_entries.size() == 1036 &&
+                nctl->metadata.headline_size == 0,
+            "RTL8852AE RF_NCTL ELM keeps all 1036 entries");
+      check(tables.selected_element(ElmId::BbGain) == nullptr,
+            "RTL8852AE ELM succeeds without an optional BB_GAIN table");
+    }
+  }
+
+  FirmwareImage selected;
+  detail.clear();
+  const FirmwareError select_error = rtw89::select_firmware(
+      directory, 1, selected, &detail, FirmwareFamily::Rtw8852a);
+  check(select_error == FirmwareError::None &&
+            selected.family == FirmwareFamily::Rtw8852a &&
+            selected.source.filename() == "rtw8852a_fw-1.bin",
+        "RTL8852AE selects rtw8852a_fw-1.bin before rtw8852a_fw.bin");
+  return failures == 0 ? 0 : 1;
+}
+
+int run_rtw8852a_m2_txwd_selftest() {
+  int failures = 0;
+  const auto check = [&failures](bool condition, const char *message) {
+    if (!condition) {
+      std::cerr << "FAIL " << message << "\n";
+      ++failures;
+    }
+  };
+  using namespace rtw89::ax;
+  const Rtw8852aMacAddress self{0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+  const Rtw8852aMacAddress ap{0xe2, 0xd7, 0xe5, 0xaf, 0xcc, 0x8d};
+  const auto make_qos = [&](std::uint8_t tid, std::size_t length,
+                            std::uint8_t qos_flags = 0, std::uint8_t fc_hi = 0x01) {
+    std::vector<std::uint8_t> f(length, 0);
+    f[0] = 0x88; f[1] = fc_hi;
+    std::copy(ap.begin(), ap.end(), f.begin() + 4);
+    std::copy(self.begin(), self.end(), f.begin() + 10);
+    std::copy(ap.begin(), ap.end(), f.begin() + 16);
+    f[22] = 0x40; f[24] = static_cast<std::uint8_t>(tid | qos_flags); f[25] = 0xa5;
+    for (std::size_t i = 26; i < length; ++i) f[i] = static_cast<std::uint8_t>(i * 37u + 11u);
+    return f;
+  };
+  const auto rd32 = [](const std::uint8_t *p) {
+    return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
+           (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
+  };
+  const auto rd16 = [](const std::uint8_t *p) {
+    return static_cast<std::uint16_t>(p[0] | (p[1] << 8));
+  };
+  std::array<std::uint8_t, 64> page{};
+  std::uint16_t txwd_len = 0; std::uint8_t channel = 0xff, qsel = 0xff; std::string error;
+  const auto build = [&](const std::vector<std::uint8_t> &f, bool no_ack = false) {
+    return rtw8852a_build_txwd_page(f, 6, 0xabc, 0x10046000ull, 0x10046000u, 0,
+                                    page.data(), page.size(), txwd_len, channel,
+                                    no_ack, error, &qsel);
+  };
+  const auto f1500 = make_qos(0, 1500);
+  check(build(f1500) && txwd_len == 64 && channel == 0 && qsel == 0 &&
+            rd32(page.data()) == 0x00406880u && rd32(page.data() + 8) == 1500u &&
+            rd32(page.data() + 28) == 0x00060000u && rd32(page.data() + 40) == 0x80000000u &&
+            rd16(page.data() + 56) == 1500 && rd16(page.data() + 58) == 0x8001 &&
+            rd32(page.data() + 60) == 0x10046000u,
+        "AX M2 1500B QoS Data TID0 uses ACH0 qsel0 hdr_llc13 normal ACK; no A-MPDU/AMSDU");
+  const auto f2346 = make_qos(3, 2346, 0x10 /* EOSP is allowed; high QoS byte is TXOP */);
+  check(build(f2346) && qsel == 0 && rd32(page.data() + 8) == (0x00800000u | 2346u) &&
+            rd32(page.data() + 28) == 0x00060000u && rd16(page.data() + 56) == 2346,
+        "AX M2 2346B QoS Data TID3 sets tid_indicate=1, qsel0/tid_indicate1 and full length");
+  const auto f4095 = make_qos(0, 4095);
+  check(build(f4095, true) && qsel == 0 && rd32(page.data() + 8) == 4095u &&
+            rd32(page.data() + 28) == 0x82060000u && rd16(page.data() + 56) == 4095 &&
+            kCoexTxDefaultGroups == 0x7efu && kDataTxMaxPayloadBytes == 4096 &&
+            kDataTxMaxFrameBytes == 4095,
+        "AX M2 4095B max legacy QoS Data fits 4096B page, TXPKT/AddrInfo and no-ACK cap");
+  check(!build(make_qos(0, 4096)) && !build(make_qos(0, 4095, 0x20)) &&
+            !build(make_qos(0, 4095, 0x80)) && !build(make_qos(1, 1500)) &&
+            !build(make_qos(6, 1500)) && !build(make_qos(0, 1500, 0, 0x03)),
+        "AX M2 rejects over-4095, non-normal QoS ACK, A-MSDU, ACH1..3 TIDs and DS=3");
+  const auto qn = rtw8852a_build_qos_null(ap, self, 0xabc);
+  check(build(qn) && qsel == 0 && rd32(page.data() + 0) == 0x00406880u &&
+            rd32(page.data() + 8) == 0x1au && rd16(page.data() + 56) == 26,
+        "AX M2 preserves QoS Null TID0 ACH0 qsel0 hdr_llc13 26B descriptor");
+  std::cout << (failures == 0 ? "rtw8852a M2 TXWD selftest: PASS\n"
+                              : "rtw8852a M2 TXWD selftest: FAIL\n");
+  return failures == 0 ? 0 : 1;
+}
 
 int run_hardware_packing_selftest(const std::filesystem::path &directory) {
   int failures = 0;
@@ -136,6 +389,9 @@ int run_hardware_packing_selftest(const std::filesystem::path &directory) {
   const auto err4 = rtw89::load_firmware(directory / "rtw8922a_fw-4.bin", 1, fw4, &detail);
   check(err4 == rtw89::FirmwareError::None, "load rtw8922a_fw-4.bin for CV 1");
   if (err4 == rtw89::FirmwareError::None) {
+    check(fw4.family == rtw89::FirmwareFamily::Rtw8922a &&
+              fw4.part_size == 2020,
+          "rtw8922a_fw-4.bin keeps the RTL8922AE default family and its original part size");
     check(fw4.dynamic_header && fw4.dynamic_header_length == 80 && fw4.header_length == 192,
           "rtw8922a_fw-4.bin reports dynamic header length 80");
     std::vector<uint8_t> h2c_hdr;
@@ -1793,5 +2049,14 @@ int main(int argc, char **argv) {
     directory = argv[1];
   }
   if (rtw89::run_firmware_selftest(directory) != 0) return 1;
+  if (run_rtw8852a_firmware_selftest(directory) != 0) return 1;
+  {
+    std::string ax_report;
+    const int ax_failures = rtw89::ax::rtw8852a_early_selftest(&ax_report);
+    std::cout << (ax_failures == 0 ? "rtw8852a early power/eFuse offline selftest: PASS (45 checks)\n"
+                                   : "rtw8852a early power/eFuse offline selftest: FAIL\n");
+    if (ax_failures != 0) { std::cout << ax_report; return 1; }
+  }
+  if (run_rtw8852a_m2_txwd_selftest() != 0) return 1;
   return run_hardware_packing_selftest(directory);
 }

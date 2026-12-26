@@ -12,7 +12,7 @@ public sealed class RealtekBackend : IVendorBackend
     public string VendorId => "10EC";
     /// <summary>TP-Link sells the RTL8832CU (C8852C die) under its own USB VID.</summary>
     public IReadOnlyList<string> UsbVendorIds { get; } = ["2357", "0BDA"];
-    public IReadOnlyList<IChipModule> Chips { get; } = [new Rtl8852Chip(), new Rtl8821Chip(), new Rtl8852UsbChip(), new Rtl8821UsbChip(), new Rtl8851UsbChip(), new Rtw89Chip()];
+    public IReadOnlyList<IChipModule> Chips { get; } = [new Rtl8852Chip(), new Rtl8821Chip(), new Rtl8852UsbChip(), new Rtl8821UsbChip(), new Rtl8851UsbChip(), new Rtw89Chip(), new Rtw8852aChip()];
 
     public IReadOnlyList<string> BuildArgs(IChipModule chip, RadioStart s)
     {
@@ -111,4 +111,37 @@ public sealed class Rtw89Chip : IChipModule
     public ChipTraits Traits { get; } = new() { Stop = RadioStop.QuitCheckExit };
     public RadioOptions Supported(AdapterProfile profile) => RadioOptions.HighThroughput;
     public IEnumerable<string> ChipArgs(RadioStart s) => s.FirmwareCountry is { } c ? ["--country", c] : [];
+}
+
+/// <summary>
+/// RTL8852AE M1 (rtw89radio/ AX daemon, nekodrop-radio-rtw8852a.exe): fixed
+/// 2.4 GHz channel 6 at 20 MHz, legacy single stream, static worldwide TX power.
+/// The daemon takes only the channel and `--width 20`: no --country (regulatory/
+/// TPC/SAR are not applied; --country would only warn), no --he80, no --aggregate,
+/// no --sta-config and no Block Ack flag. It always uses its built-in safe coex
+/// 0x7ef + WONLY grant, so the start is narrowed here regardless of settings.
+/// </summary>
+public sealed class Rtw8852aChip : IChipModule
+{
+    public ChipKind Kind => ChipKind.Rtw8852a;
+    public RadioVendor Vendor => RadioVendor.Realtek;
+    public string ExeName => "nekodrop-radio-rtw8852a.exe";
+    // The AX daemon takes "quit" on stdin, checks the exit code and powers the card off.
+    public ChipTraits Traits { get; } = new() { Stop = RadioStop.QuitCheckExit, SingleStream = true };
+    public RadioOptions Supported(AdapterProfile profile) => RadioOptions.None;
+    /// <summary>Every requested channel (peer, saved pin or fallback) starts on 6.</summary>
+    public int ChannelFor(int channel, string? country) => 6;
+    public RadioStart Adapt(RadioStart s) => s with
+    {
+        Channel = 6,
+        Width = 20,
+        HighThroughput = false,
+        Aggregate = false,
+        FastUnlock = false,
+        CoexPlan = false,
+        BtCoexBalanced = false,
+        StaConf = null,
+        Country = "",
+        AwdlHe80Off = true,
+    };
 }

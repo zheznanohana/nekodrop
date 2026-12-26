@@ -49,6 +49,8 @@ TX / RX：竞速榜同时模式 AirDrop 累计均速各方向最高值，非峰�
 | Realtek RTL8852CE | 10EC:C852 | 按需 | Gold | 按需双向实测。  |
 | Realtek RTL8922AE | 10EC:8922 | 按需 | Gold | 双向 22–33 MB/s；不含 892B。 [#256](https://github.com/zheznanohana/nekodrop/issues/256) |
 | Realtek RTL8922AE-VS | 10EC:892B | 按需 | Bronze | 独立硬件 ID，待补双向与还卡实测。 [#533](https://github.com/zheznanohana/nekodrop/issues/533) [#534](https://github.com/zheznanohana/nekodrop/issues/534) |
+| Realtek RTL8852AE · Lenovo F0G00130CD | 10EC:8852 · 485217AA | 按需 | Silver | 仅自动接管 SUBSYS_485217AA&REV_00 的 F0G00130CD；按需模式，固定 2.4 GHz ch6 / 20 MHz；iPhone 11 双向小文件实测通过，吞吐待测。 [#382](https://github.com/zheznanohana/nekodrop/issues/382) [#716](https://github.com/zheznanohana/nekodrop/issues/716) |
+| Realtek RTL8852AE · other boards | 10EC:8852 | 按需 | 适配中 | 其他子系统/板型不自动接管（保持原厂 Realtek 驱动）；需补充相应板型的实测。 [#382](https://github.com/zheznanohana/nekodrop/issues/382) |
 | Realtek RTL8852BE | 10EC:B852 | 按需 | Silver | B852 单机双向 32–40 MB/s；B85B 待复核。  |
 | Realtek RTL8852BE · B85B | 10EC:B85B | 按需 | Bronze | 已内置，需独立验证 B85B。  |
 | Realtek RTL8822CE | 10EC:C822 | 按需 | Silver | 单机双向，仍需更多样本。  |

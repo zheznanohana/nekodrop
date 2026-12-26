@@ -689,6 +689,73 @@ fn only_a_chip_without_ldpc_tells_awdld_so() {
         assert_eq!(h.state().ops.iter().any(|op| op == "awdld -L"), wants, "{chip:?}");
     }
 }
+fn rtw8852ae_is_on_demand_fixed_channel6_pinned_single_stream() {
+    // Saved settings from another card (country, 5 GHz pin, every option on)
+    // must all be neutralised when the RTL8852AE AX M1 card is adopted.
+    let stale = ServiceConfig {
+        mode: NetMode::Concurrent,
+        start_channel: 149,
+        country: "US".into(),
+        pin_channel: 0,
+        high_throughput: true,
+        fast_unlock: true,
+        coex_plan: true,
+        data_plane_accel: true,
+        station_wifi6: true,
+        ..Default::default()
+    };
+    let (s, h, t) = setup(stale, ChipKind::Rtw8852a);
+    s.boot();
+    s.tick(t);
+    let initial = s.snapshot();
+    assert_eq!(initial["effectiveMode"], "ondemand", "on-demand only");
+    assert_eq!(initial["supportedWidths"], json!([20]));
+    assert_eq!(initial["supportedOptions"], json!([]));
+    assert_eq!(initial["pinChannel"], 6);
+    assert_eq!(initial["highThroughput"], false);
+    assert_eq!(initial["country"], "");
+    assert_eq!(s.lock().config.start_channel, 6);
+    assert_eq!(s.lock().config.pin_channel, 6);
+    assert_eq!(s.lock().config.peer_channel, 0);
+    assert!(!s.lock().config.fast_unlock && !s.lock().config.coex_plan);
+    assert!(!s.lock().config.data_plane_accel && !s.lock().config.station_wifi6);
+    assert!(h.state().last_launch.is_none(), "on-demand card stays off until a transfer");
+
+    // Waking a transfer launches the dedicated AX M1 daemon with only 6/20.
+    s.dispatch(1, &json!({"do":"wake"}), t);
+    s.tick(t + sec(1));
+    let launch = h.state().last_launch.clone().expect("radio launched on wake");
+    assert_eq!(launch.exe_name, "nekodrop-radio-rtw8852a.exe");
+    assert_eq!(launch.args, vec!["6", "--width", "20"]);
+    assert_eq!(launch.awdl_he80_override, Some(false));
+    assert_eq!(s.snapshot()["channel"], 6);
+    // Once the daemon announces ready, awdld is started beside it.
+    h.line("ready on channel 6");
+    s.tick(t + sec(2));
+    let awdl = h.state().ops.iter().filter(|o| o.as_str() == "awdld").count();
+    assert!(awdl >= 1, "awdld starts beside the radio");
+
+    // Neither legacy commands nor the 5 GHz trial can move the pin or enable
+    // an experimental option on this fixed-channel card.
+    let hw = initial["hardwareId"].clone();
+    for cmd in [
+        json!({"do":"pin-channel","channel":44}),
+        json!({"do":"pin-channel","channel":0}),
+        json!({"do":"radio-trial","key":"pinChannel","on":44}),
+        json!({"do":"radio-trial","key":"highThroughput","on":true}),
+        json!({"do":"high-throughput","on":true}),
+        json!({"do":"fast-unlock","on":true}),
+        json!({"do":"radio-profile","card":hw,"options":{"pinChannel":44}}),
+        json!({"do":"radio-profile","card":hw,"options":{"highThroughput":true}}),
+    ] {
+        s.dispatch(1, &cmd, t + sec(3));
+    }
+    assert_eq!(s.snapshot()["pinChannel"], 6);
+    assert_eq!(s.snapshot()["highThroughput"], false);
+    assert_eq!(s.lock().effective_pin(), 6);
+    assert!(s.lock().trial.is_none());
+    assert_eq!(s.lock().config.pin_channel, 6);
+}
 
 #[cfg_attr(test, test)]
 fn imported_radio_profile() {

@@ -4,6 +4,10 @@
       "backend": "mtkradio",
       "family": "MT7922"
     },
+    "PCI:10EC:8852": {
+      "backend": "rtw89radio",
+      "family": "Lenovo F0G00130CD / RTL8852AE"
+    },
     "PCI:10EC:8922": {
       "backend": "rtw89radio",
       "family": "RTL8922AE"

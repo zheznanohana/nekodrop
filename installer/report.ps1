@@ -1,4 +1,4 @@
-﻿# nekodrop diagnostic report: everything a bug report needs, in one file.
+# nekodrop diagnostic report: everything a bug report needs, in one file.
 # Start menu -> "nekodrop - diagnostic report", the tray menu, or run this.
 # Needs administrator rights (the service's logs and the driver state are
 # readable by administrators only); it asks for them itself.
@@ -134,7 +134,7 @@ $WifiKinds = @{
   'supported-mt7925' = @('supported by nekodrop (5 GHz Wi-Fi beside AirDrop, or on-demand; built-in MediaTek MT7925 backend)', 'Joins 5 GHz Wi-Fi beside AirDrop, or runs on demand while Windows keeps Wi-Fi.')
   'supported-mt7927' = @('supported by nekodrop (experimental, on-demand AirDrop; built-in MediaTek MT7927 backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers. Please post a diagnostic report in an issue whether it works or not.')
   'supported-rtl' = @('supported by nekodrop (on-demand AirDrop, built-in Realtek devourer backend: RTL8821CE/RTL8822CE/RTL8852BE/RTL8852CE)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
-  'supported-rtw89' = @('supported by nekodrop (on-demand AirDrop, built-in RTL8922AE backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
+  'supported-rtw89' = @('supported by nekodrop (on-demand AirDrop, built-in RTL8922AE backend; RTL8852AE experimental on Lenovo F0G00130CD)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
   'supported-qca' = @('supported by nekodrop (on-demand AirDrop, built-in Qualcomm WCN7850 backend; boards E0F7105B and 80001EAC)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers. Uses the exact BDF of the board (subsystem 105b:e0f7, or 1eac:8000, experimental; qmi-chip-id=2,qmi-board-id=255), never a generic one.')
   'qcom-unverified' = @('not supported: unverified Qualcomm WCN7850 OEM board (keeping qcwlan)', 'Automatic takeover is currently restricted to subsystems E0F7105B and 80001EAC. Keep Qualcomm qcwlan in place on other OEM boards until an exact BDF and hand-back are verified.')
   'supported-rtl-usb' = @('supported by nekodrop (on-demand AirDrop, USB WinUSB backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the adapter only during AirDrop transfers.')
@@ -144,7 +144,7 @@ $WifiKinds = @{
   'intel-be211'   = @('not supported: Intel BE211 uses an unported WH radio', 'The BE211 needs different firmware from the BE201 despite sharing PCI ID 8086:A840.')
   'intel-be'      = @('not supported: this Intel Wi-Fi 7 card is not ported yet', 'Among Intel Wi-Fi 7 cards nekodrop runs only the BE200, the BE201 and the Panther Lake BE211, all experimental; others need a port (docs/BE200.md).')
   'intel-other'   = @('not supported: an Intel device ID nekodrop does not know', 'Please post this report in an issue: if upstream ships firmware for this card, its ID can be added.')
-  'rtl'           = @('not supported: Realtek', 'Among Realtek chips, nekodrop currently has built-in support for RTL8852BE (10EC:B852/B85B), RTL8852CE (10EC:C852), and RTL8922AE (10EC:8922) only.')
+  'rtl'           = @('not supported: Realtek', 'Among Realtek chips, nekodrop currently has built-in support for RTL8852BE (10EC:B852/B85B), RTL8852CE (10EC:C852), RTL8922AE (10EC:8922), and RTL8852AE on the Lenovo F0G00130CD (10EC:8852, experimental) only.')
   'mtk'           = @('not supported: MediaTek', 'Among MediaTek chips, nekodrop currently has built-in support for MT7902, MT7920, MT7921 (RZ608), MT7922 (RZ616), MT7925 (14C3:7925 / RZ717 14C3:0717), and MT7927 (14C3:7927 / 6639 / RZ738 14C3:0738, experimental) only.')
   'qcom'          = @('not supported: Qualcomm', 'Among Qualcomm chips, nekodrop currently has built-in support for WCN7850 (17CB:1107) only.')
   'bcm'           = @('not supported: Broadcom', 'There is no open Windows driver path for Broadcom Wi-Fi.')
@@ -200,6 +200,10 @@ function Classify-WifiCard([string]$InstanceId, [string]$FriendlyName = '') {
       else { $kind = 'qcom-unverified'; $chip = 'Qualcomm WCN7850 (unverified OEM board)' }
     }
     elseif (Test-UnportedBe211 $id $FriendlyName) { $kind = 'intel-be211'; $chip = 'Intel BE211 (Wi-Fi 7, CNVi)' }
+    # RTL8852AE on the validated Lenovo F0G00130CD board (10EC:8852, SUBSYS 485217AA,
+    # REV 00) has its own AX M1 daemon: experimental on-demand AirDrop. Every other
+    # 10EC:8852 board/revision keeps the generic table entry below (rtl, unsupported).
+    elseif ($id -match '^PCI\\VEN_10EC&DEV_8852&SUBSYS_485217AA&REV_00(?=&|\\|$)') { $kind = 'supported-rtw89'; $chip = 'Realtek RTL8852AE (experimental)' }
     elseif ($WifiChips.ContainsKey($key)) { $kind = $WifiChips[$key][0]; $chip = $WifiChips[$key][1] }
     elseif ($vendor -eq '8086' -and $SupportedIntelIds -contains $device) { $kind = 'supported'; $chip = 'Intel Wi-Fi 6/6E' }
     else {
@@ -558,11 +562,16 @@ if ($SelfTest) {
     @('pci\ven_10ec&dev_c852&subsys_c85210ec', 'supported-rtl', 'Realtek RTL8852CE'),
     @('PCI\VEN_10EC&DEV_8922&SUBSYS_892210EC&REV_01\4&1', 'supported-rtw89', 'Realtek RTL8922AE'),
     @('pci\ven_10ec&dev_8922&subsys_892210ec', 'supported-rtw89', 'Realtek RTL8922AE'),
+    @('PCI\VEN_10EC&DEV_8852&SUBSYS_485217AA&REV_00\4&1', 'supported-rtw89', 'Realtek RTL8852AE (experimental)'),
+    @('pci\ven_10ec&dev_8852&subsys_485217aa&rev_00\4&1', 'supported-rtw89', 'Realtek RTL8852AE (experimental)'),
     @('PCI\VEN_10EC&DEV_C821&SUBSYS_C02417AA&REV_00\00E04CFFFEC8210100', 'supported-rtl', 'Realtek RTL8821CE (experimental)'),
     @('pci\ven_10ec&dev_c821&subsys_c02417aa', 'supported-rtl', 'Realtek RTL8821CE (experimental)'),
     @('PCI\VEN_10EC&DEV_B852&SUBSYS_B85217AA\4&1', 'supported-rtl', 'Realtek RTL8852BE'),
     @('PCI\VEN_10EC&DEV_B85B&SUBSYS_B85B17AA\4&1', 'supported-rtl', 'Realtek RTL8852BE'),
     @('PCI\VEN_10EC&DEV_8852&SUBSYS_885210EC\4&1', 'rtl', 'Realtek RTL8852AE'),
+    @('PCI\VEN_10EC&DEV_8852&SUBSYS_485217AA&REV_01\4&1', 'rtl', 'Realtek RTL8852AE'),
+    @('PCI\VEN_10EC&DEV_8852&SUBSYS_485217AA\4&1', 'rtl', 'Realtek RTL8852AE'),
+    @('PCI\VEN_10EC&DEV_8852', 'rtl', 'Realtek RTL8852AE'),
     @('PCI\VEN_10EC&DEV_ABCD&SUBSYS_000010EC', 'rtl', 'Realtek ABCD (not in nekodrop''s table)'),
     @('PCI\VEN_14C3&DEV_7922&SUBSYS_7922103C\4&1', 'supported-mtk', 'MediaTek MT7922'),
     @('PCI\VEN_14C3&DEV_0616&SUBSYS_E0CD1A3B\4&1', 'supported-mtk', 'MediaTek MT7922 (AMD RZ616)'),
@@ -636,6 +645,10 @@ if ($SelfTest) {
   if (Test-KnownWifiId 'PCI\VEN_10EC&DEV_C8210&SUBSYS_C02417AA') { $fail += '5-digit DEV_C8210 matched as a known Wi-Fi ID' }
   $rtw89Card = Classify-WifiCard 'PCI\VEN_10EC&DEV_8922&SUBSYS_892210EC&REV_01\4&1'
   if ($rtw89Card.Status -notmatch 'on-demand' -or $rtw89Card.Status -notmatch 'RTL8922AE') { $fail += "10EC:8922 status missing on-demand/RTL8922AE: $($rtw89Card.Status)" }
+  $rtw8852aCard = Classify-WifiCard 'PCI\VEN_10EC&DEV_8852&SUBSYS_485217AA&REV_00\4&1'
+  if ($rtw8852aCard.Kind -ne 'supported-rtw89' -or $rtw8852aCard.Chip -ne 'Realtek RTL8852AE (experimental)' -or $rtw8852aCard.Status -notmatch 'on-demand' -or $rtw8852aCard.Status -notmatch 'RTL8852AE') { $fail += "10EC:8852 (485217AA REV 00) not classified as experimental on-demand RTL8852AE: $($rtw8852aCard.Kind) / $($rtw8852aCard.Chip) / $($rtw8852aCard.Status)" }
+  $other8852 = Classify-WifiCard 'PCI\VEN_10EC&DEV_8852&SUBSYS_885217AA&REV_00\4&1'
+  if ($other8852.Kind -ne 'rtl') { $fail += "another RTL8852AE board was classified as $($other8852.Kind), expected unsupported rtl" }
   $iwmCard = Classify-WifiCard 'PCI\VEN_8086&DEV_A370&SUBSYS_00348086&REV_10\3&1'
   if ($iwmCard.Status -notmatch 'on-demand' -or $iwmCard.Status -notmatch 'experimental') { $fail += "8086:A370 status missing on-demand/experimental: $($iwmCard.Status)" }
   $qcaCard = Classify-WifiCard 'PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1'

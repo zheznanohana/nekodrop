@@ -251,6 +251,21 @@ const RTW8922A_4: FirmwareBlob = FirmwareBlob {
     origin: FirmwareOrigin::LinuxFirmware("rtw89/rtw8922a_fw-4.bin"),
 };
 
+// ---- Realtek RTL8852AE blobs (rtw89 M1 AX daemon `nekodrop-radio-rtw8852a.exe`) ----
+// CV=1 selects `rtw8852a_fw-1.bin`; CV=0 selects `rtw8852a_fw.bin`. Both are
+// staged and downloaded so the daemon's own CV -> suffix choice always finds
+// its file. Digests match `scripts/fetch-deps.ps1` (linux-firmware pin).
+const RTW8852A_0: FirmwareBlob = FirmwareBlob {
+    name: "rtw8852a_fw.bin",
+    sha256: "7EB1FE457F5A704B7A4F05A66C67CFA6AF2F1142566B640C8E402445D04B0159",
+    origin: FirmwareOrigin::LinuxFirmware("rtw89/rtw8852a_fw.bin"),
+};
+const RTW8852A_1: FirmwareBlob = FirmwareBlob {
+    name: "rtw8852a_fw-1.bin",
+    sha256: "FDB5513CF7372440D7980A61AA4B753B192B056734A978458AE4A4EF7F4B2C1E",
+    origin: FirmwareOrigin::LinuxFirmware("rtw89/rtw8852a_fw-1.bin"),
+};
+
 // ---- MediaTek MT7902 / MT7920 / MT7921 / MT7922 / MT7925 / MT7927 blobs ----
 const MT7902_RAM: FirmwareBlob = FirmwareBlob {
     name: "WIFI_RAM_CODE_MT7902_1.bin",
@@ -363,6 +378,8 @@ const INTEL_SC_E440_SET: &[FirmwareBlob] = &[IWL_SC_GF, IWL_SC_WH];
 const INTEL_9000_SET: &[FirmwareBlob] = &[IWL_9000_JF];
 const INTEL_9260_SET: &[FirmwareBlob] = &[IWL_9260_JF];
 const RTW8922A_SET: &[FirmwareBlob] = &[RTW8922A_0, RTW8922A_1, RTW8922A_2, RTW8922A_3, RTW8922A_4];
+/// RTL8852AE: `-1` first (CV=1, the F0G00130CD board), then the unsuffixed CV=0 image.
+const RTW8852A_SET: &[FirmwareBlob] = &[RTW8852A_1, RTW8852A_0];
 const MT7902_SET: &[FirmwareBlob] = &[MT7902_RAM, MT7902_PATCH];
 const MT7921_SET: &[FirmwareBlob] = &[MT7961_PATCH_1A, MT7961_RAM_1A, MT7961_PATCH_1, MT7961_RAM_1];
 const MT7922_SET: &[FirmwareBlob] = &[MT7922_PATCH, MT7922_RAM];
@@ -440,6 +457,8 @@ pub fn blobs_for_vid_pid(vid: &str, pid: &str) -> Option<&'static [FirmwareBlob]
         ("8086", "2526") => Some(INTEL_9260_SET),
         // Realtek RTL8922AE / RTL8922AE-VS
         ("10EC", "8922" | "892B") => Some(RTW8922A_SET),
+        // Realtek RTL8852AE (Lenovo F0G00130CD, 10EC:8852): separate AX M1 daemon
+        ("10EC", "8852") => Some(RTW8852A_SET),
         // Realtek devourer-based PCIe & USB adapters (embedded firmware)
         ("10EC", "B852" | "B85B" | "C852" | "C821" | "C822") | ("2357", "0150") | ("0BDA", "C820" | "C811" | "B851") => {
             Some(EMBEDDED_SET)
@@ -775,6 +794,21 @@ mod tests {
         let rtw89 = plan_for_devices(&["PCI\\VEN_10EC&DEV_8922&SUBSYS_892210EC".into()]).unwrap();
         assert_eq!(rtw89.len(), 5);
         assert_eq!(rtw89[0].name, "rtw8922a_fw.bin");
+        assert_eq!(rtw89[1].name, "rtw8922a_fw-1.bin");
+
+        // RTL8852AE: own blobs, `-1` (CV=1) first; the unsuffixed CV=0 image
+        // follows. No 8922 blob leaks into the 8852A plan.
+        for spec in ["10EC:8852", "PCI\\VEN_10EC&DEV_8852&SUBSYS_485217AA&REV_00\\4&1"] {
+            let rtw8852a = plan_for_devices(&[spec.into()]).unwrap();
+            assert_eq!(rtw8852a.len(), 2);
+            assert_eq!(rtw8852a[0].name, "rtw8852a_fw-1.bin");
+            assert_eq!(rtw8852a[1].name, "rtw8852a_fw.bin");
+            assert_eq!(rtw8852a[0].sha256, "FDB5513CF7372440D7980A61AA4B753B192B056734A978458AE4A4EF7F4B2C1E");
+            assert_eq!(rtw8852a[1].sha256, "7EB1FE457F5A704B7A4F05A66C67CFA6AF2F1142566B640C8E402445D04B0159");
+            assert_eq!(rtw8852a[0].origin, FirmwareOrigin::LinuxFirmware("rtw89/rtw8852a_fw-1.bin"));
+            assert_eq!(rtw8852a[1].origin, FirmwareOrigin::LinuxFirmware("rtw89/rtw8852a_fw.bin"));
+            assert!(rtw8852a[0].urls(None)[0].ends_with("/rtw8852a_fw-1.bin"));
+        }
 
         let rtl_embedded =
             plan_for_devices(&["10EC:C821".into(), "10EC:C852".into(), "2357:0150".into(), "0BDA:C820".into(), "0BDA:B851".into()]).unwrap();
@@ -811,14 +845,14 @@ mod tests {
             "8086:02F0", "8086:06F0", "8086:34F0", "8086:3DF0", "8086:4DF0", "8086:43F0",
             "8086:A0F0", "8086:2723", "8086:2725", "8086:7A70", "8086:7AF0", "8086:51F0",
             "8086:51F1", "8086:54F0", "8086:7F70", "8086:272B", "8086:7740", "8086:A840",
-            "8086:7E40", "8086:E440", "8086:A370", "8086:2526", "10EC:8922", "10EC:892B", "10EC:B852", "10EC:B85B", "10EC:C852",
+            "8086:7E40", "8086:E440", "8086:A370", "8086:2526", "10EC:8922", "10EC:892B", "10EC:8852", "10EC:B852", "10EC:B85B", "10EC:C852",
             "10EC:C821", "10EC:C822", "2357:0150", "0BDA:C820", "0BDA:B851", "14C3:7902", "14C3:7920", "14C3:7961", "14C3:0608",
             "14C3:7922", "0B48:7922", "14C3:0616", "14C3:7925", "14C3:0717", "14C3:7927", "14C3:6639",
             "14C3:0738", "17CB:1107",
         ];
         let plan = plan_for_devices(&all_ids.iter().map(|s| s.to_string()).collect::<Vec<_>>())
             .expect("every supported card must map");
-        assert_eq!(plan.len(), 48);
+        assert_eq!(plan.len(), 50);
         for b in &plan {
             assert_eq!(b.sha256.len(), 64, "bad sha256 len for {}", b.name);
             assert!(
