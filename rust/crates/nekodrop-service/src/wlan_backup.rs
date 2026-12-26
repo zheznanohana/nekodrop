@@ -405,17 +405,32 @@ pub fn restore_and_connect(
                 if is_connected(id) || connect_default(id, preferred, cancel) {
                     return wait_for_ipv4(id, Duration::from_secs(10), cancel);
                 }
-                // A wired uplink is not a substitute for the Wi-Fi connection the claim
-                // interrupted; restore the saved profile too. After the first attempt, a
-                // saved WPA3SAE profile may not match an AP that now offers WPA2-PSK (see
-                // retry_wpa3_profile_as_wpa2): retry with its WPA2 form before giving up.
-                if !cancel()
-                    && retry_wpa3_profile_as_wpa2(id, preferred)
-                    && connect_default(id, preferred, cancel)
-                {
-                    return wait_for_ipv4(id, Duration::from_secs(10), cancel);
+                // Retry a WPA3SAE profile once in its WPA2PSK form. Restore the
+                // original authentication after this attempt (success or failure):
+                // a timed-out connect is not proof of a mismatch, and must not
+                // permanently downgrade a genuine WPA3-only profile.
+                if !cancel() {
+                    if let Some(name) = retry_wpa3_profile_as_wpa2(id, preferred) {
+                        let connected = connect_default(id, preferred, cancel);
+                        let ok = connected && wait_for_ipv4(id, Duration::from_secs(10), cancel);
+                        // A successful WPA2 association is the confirmation that
+                        // this AP accepts WPA2-PSK. If it did not associate, this
+                        // was not evidence of a mismatch: undo the temporary
+                        // downgrade instead of leaving a real WPA3 profile changed.
+                        if !connected && !restore_wpa3_profile(id, &name) {
+                            tracing::warn!("WLAN fallback: could not restore WPA3SAE profile");
+                        }
+                        if ok {
+                            return true;
+                        }
+                    }
                 }
-                return false;
+                if cancel() {
+                    return false;
+                }
+                // Wired was the previous success condition; after trying Wi-Fi,
+                // keep it so recovery::complete still runs with a working uplink.
+                return wired_up();
             }
         }
         std::thread::sleep(Duration::from_secs(1))

@@ -589,18 +589,30 @@ pub fn connect_default(id: Uuid, preferred: &str, cancel: &dyn Fn() -> bool) -> 
 /// Windows can save a profile as WPA3-SAE for a network it previously joined in
 /// WPA2/WPA3 transition mode. If the AP now offers WPA2-PSK, WlanConnect stops
 /// at the "network security settings changed" prompt although the passphrase
-/// is still valid. For an idle hand-back, retry the same profile with its WPA2
-/// form (same name and key) once before giving up.
-pub fn retry_wpa3_profile_as_wpa2(id: Uuid, preferred: &str) -> bool {
-    let Some(name) = default_profile(&saved_profiles(id), profile_names(id), preferred) else {
-        return false;
-    };
-    let Ok(xml) = get_profile(id, &name, false) else {
-        return false;
-    };
+/// is still valid. For an idle hand-back, temporarily set the same profile's
+/// WPA2 form and return its name; the caller must call `restore_wpa3_profile`
+/// after the connection attempt, so a timeout for an unrelated reason cannot
+/// leave a genuine WPA3 profile downgraded.
+pub fn retry_wpa3_profile_as_wpa2(id: Uuid, preferred: &str) -> Option<String> {
+    let name = default_profile(&saved_profiles(id), profile_names(id), preferred)?;
+    let xml = get_profile(id, &name, false).ok()?;
     if value(&xml, "authentication").as_deref() != Some("WPA3SAE") {
-        return false;
+        return None;
     }
+    if !set_profile_authentication(id, &name, "WPA2PSK") {
+        return None;
+    }
+    Some(name)
+}
+/// Undo `retry_wpa3_profile_as_wpa2` after its connection attempt. Never
+/// touches a profile unless it is currently WPA2PSK, and verifies the restore.
+pub fn restore_wpa3_profile(id: Uuid, name: &str) -> bool {
+    get_profile(id, name, false)
+        .ok()
+        .is_some_and(|xml| value(&xml, "authentication").as_deref() == Some("WPA2PSK"))
+        && set_profile_authentication(id, name, "WPA3SAE")
+}
+fn set_profile_authentication(id: Uuid, name: &str, authentication: &str) -> bool {
     let Some(windows) = std::env::var_os("SystemRoot") else {
         return false;
     };
@@ -610,15 +622,13 @@ pub fn retry_wpa3_profile_as_wpa2(id: Uuid, preferred: &str) -> bool {
         "set",
         "profileparameter",
         &format!("name={name}"),
-        "authentication=WPA2PSK",
+        &format!("authentication={authentication}"),
         "encryption=AES",
     ]);
-    if run(cmd, 15).is_err() {
-        return false;
-    }
-    get_profile(id, &name, false).is_ok_and(|x| {
-        value(&x, "authentication").as_deref() == Some("WPA2PSK")
-    })
+    run(cmd, 15).is_ok()
+        && get_profile(id, name, false).is_ok_and(|x| {
+            value(&x, "authentication").as_deref() == Some(authentication)
+        })
 }
 #[repr(u32)]
 #[derive(PartialEq, Clone, Copy)]
