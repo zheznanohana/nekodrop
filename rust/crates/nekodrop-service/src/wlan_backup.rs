@@ -399,12 +399,23 @@ pub fn restore_and_connect(
                     || ipv4_ready(id)
                     || radio == Some(false)
                     || software_radio_enabled(id) == Some(false)
-                    || wired_up()
                 {
                     return true;
                 }
-                return (is_connected(id) || connect_default(id, preferred, cancel))
-                    && wait_for_ipv4(id, Duration::from_secs(10), cancel);
+                if is_connected(id) || connect_default(id, preferred, cancel) {
+                    return wait_for_ipv4(id, Duration::from_secs(10), cancel);
+                }
+                // A wired uplink is not a substitute for the Wi-Fi connection the claim
+                // interrupted; restore the saved profile too. After the first attempt, a
+                // saved WPA3SAE profile may not match an AP that now offers WPA2-PSK (see
+                // retry_wpa3_profile_as_wpa2): retry with its WPA2 form before giving up.
+                if !cancel()
+                    && retry_wpa3_profile_as_wpa2(id, preferred)
+                    && connect_default(id, preferred, cancel)
+                {
+                    return wait_for_ipv4(id, Duration::from_secs(10), cancel);
+                }
+                return false;
             }
         }
         std::thread::sleep(Duration::from_secs(1))

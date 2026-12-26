@@ -586,6 +586,40 @@ pub fn connect_default(id: Uuid, preferred: &str, cancel: &dyn Fn() -> bool) -> 
     }
     false
 }
+/// Windows can save a profile as WPA3-SAE for a network it previously joined in
+/// WPA2/WPA3 transition mode. If the AP now offers WPA2-PSK, WlanConnect stops
+/// at the "network security settings changed" prompt although the passphrase
+/// is still valid. For an idle hand-back, retry the same profile with its WPA2
+/// form (same name and key) once before giving up.
+pub fn retry_wpa3_profile_as_wpa2(id: Uuid, preferred: &str) -> bool {
+    let Some(name) = default_profile(&saved_profiles(id), profile_names(id), preferred) else {
+        return false;
+    };
+    let Ok(xml) = get_profile(id, &name, false) else {
+        return false;
+    };
+    if value(&xml, "authentication").as_deref() != Some("WPA3SAE") {
+        return false;
+    }
+    let Some(windows) = std::env::var_os("SystemRoot") else {
+        return false;
+    };
+    let mut cmd = std::process::Command::new(PathBuf::from(windows).join(r"System32\netsh.exe"));
+    cmd.args([
+        "wlan",
+        "set",
+        "profileparameter",
+        &format!("name={name}"),
+        "authentication=WPA2PSK",
+        "encryption=AES",
+    ]);
+    if run(cmd, 15).is_err() {
+        return false;
+    }
+    get_profile(id, &name, false).is_ok_and(|x| {
+        value(&x, "authentication").as_deref() == Some("WPA2PSK")
+    })
+}
 #[repr(u32)]
 #[derive(PartialEq, Clone, Copy)]
 pub enum Dot11RadioState {
