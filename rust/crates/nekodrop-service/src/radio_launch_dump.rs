@@ -6,8 +6,8 @@
 //! against Rust `nekodrop-service.exe` line-for-line.
 
 use crate::card_catalog::{
-    ax211_bz_profile, be201_arl_profile, builtin_profiles, manual_models, manual_profile,
-    match_active, AdapterProfile, ManualModel,
+    ax211_arl_profile, ax211_bz_profile, be201_arl_profile, builtin_profiles, manual_models,
+    manual_profile, match_active, AdapterProfile, ManualModel,
 };
 use crate::radio_backends::{build_radio_launch, supported_options, RadioOptions, RadioStart};
 use nekodrop_contracts::radio_manifest::RadioBus;
@@ -61,6 +61,7 @@ pub fn lines() -> Vec<String> {
         profiles.push(p);
     }
     profiles.push(ax211_bz_profile());
+    profiles.push(ax211_arl_profile());
     profiles.push(be201_arl_profile());
     for m in manual_models() {
         if let Some(p) = manual_profile(&manual_id(&m), m.key) {
@@ -130,7 +131,7 @@ mod tests {
         let a = lines();
         let b = lines();
         assert_eq!(a, b);
-        // 35 built-in + 1 SoF + 1 AX211 Bz + manual models + 3 sibling overrides
+        assert!(a.iter().any(|l| l.starts_with("8086:7740 AX211 (Bz, experimental) supported=")));
         assert!(a.len() > 30_000, "unexpectedly small dump: {}", a.len());
         assert!(a[0].contains("supported="));
         assert!(a.iter().any(|l| l.contains("8086:E440")));
