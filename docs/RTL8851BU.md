@@ -1,6 +1,6 @@
-# RTL8851BU（`0BDA:B851`）— 实验性适配
+# RTL8851BU（`0BDA:B851`）— Gold 适配
 
-状态：**内置、实验性、按需接管（On-Demand / dedicated，只用 AirDrop）**。
+状态：**内置、Gold、仅按需接管（On-Demand，只用 AirDrop）**。
 已在 Windows 10 Pro 22H2（19045）+ iPhone（iOS 27.2.1）上实测：
 
 - iPhone → PC 与 PC → iPhone 的 **1 GB 双向 AirDrop 均完整成功**（`confirmed:true` / 已存储）；
@@ -10,6 +10,17 @@
 
 NekoDrop 只把 WLAN 的 `MI_02` 绑定到 WinUSB，`MI_00` 蓝牙保留给 Windows（必须保留；不要禁用/替换它）。
 `nekodrop-radio-rtl.exe --usb 0bda:b851 --retries 62` 启动无线电后端。需要外置 BLE 适配器的时代在这张卡上结束。
+
+## 分级与验证
+
+当前分级：**Gold** — 要求见 [CARD-LAB.md](CARD-LAB.md)：On-Demand 下稳定双向 AirDrop，并能干净归还 Windows Wi‑Fi。
+
+2026-12-26 在 NekoDrop v3.7.0 Preview（已含 #775 / #776）上复测（Windows 10 22H2 19045 + iPhone）：
+
+- 按需模式双向 96 MiB（100,663,296 B）均成功：iPhone→PC `receive_ms=21598`、4.4 MiB/s；PC→iPhone `upload_ms=20156`、4.8 MiB/s（`confirmed:true`）。
+- 空闲 90 秒后 `radio=off`，Windows 侧重新出现 `Realtek 8851BU Wireless LAN WiFi 6 USB NIC`（`rtwlanu6`，驱动 5001.19.128.2 / `oem135.inf`，`Radio Hardware On / Software On`），重连 8‑201 后 `IPv4/IPv6 Connectivity=Internet`；绑定 WLAN 源地址的 `ping 1.1.1.1` 与 HTTP/HTTPS 访问成功。
+- 注意：第一次从 dedicated 切到 on-demand 后的 idle 归还，Windows 的 WLAN 查询（`netsh` / `Get-NetAdapter`）曾挂起约 5 分钟（`WlanSvc` / `RTUsbSwSrvc` 运行中，PNP 无错误码，`NetEnabled=False`）；`wake` 后恢复，之后两次 idle 归还都正常。另有一次 idle 后 Windows 未在 30 秒内自动连回，已有 `8-201` 配置下 `netsh wlan connect` 2 秒成功。
+- 仍不支持同卡并发 Wi‑Fi（Concurrent）。
 
 ## 硬件与冷启动
 

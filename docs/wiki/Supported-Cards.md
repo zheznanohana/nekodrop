@@ -55,7 +55,7 @@ TX / RX：竞速榜同时模式 AirDrop 累计均速各方向最高值，非峰�
 | Realtek RTL8821CE | 10EC:C821 | 按需 | Silver | Mac 双向已验证，3.5.0 正式版复测通过。 [#565](https://github.com/zheznanohana/nekodrop/issues/565) |
 | Realtek RTL8832CU / RTL8852CU · USB | 2357:0150 | 按需 · USB | Gold | TP-Link，200 MB 双向实测。 [#531](https://github.com/zheznanohana/nekodrop/issues/531) |
 | Realtek RTL8821CU · USB | 0BDA:C820 · MI_02 | 按需 · USB | Silver | 仅 MI_02；须禁用内置 MI_00 蓝牙，并搭配支持 BLE 外设角色的外置蓝牙。 [#525](https://github.com/zheznanohana/nekodrop/issues/525) [#599](https://github.com/zheznanohana/nekodrop/issues/599) |
-| Realtek RTL8851BU · USB | 0BDA:B851 · MI_02 | 按需 · USB | Bronze | 实验性：原生 8851B 射频；BLE/AWDL 共存、双向 1 GB AirDrop（PC→iPhone 4.6 MiB/s，iPhone→PC 7.5 MiB/s）和内置蓝牙配对均已验证。仅按需接管；不支持同卡并发 Wi-Fi。详见 RTL8851BU.md。  |
+| Realtek RTL8851BU · USB | 0BDA:B851 · MI_02 | 按需 · USB | Gold | 按需双向 96 MiB 实测（iPhone→PC 4.4 / PC→iPhone 4.8 MiB/s）；空闲 90 秒后干净归还 Windows，WLAN 可重连上网。1 GB 双向 4.6 / 7.5 MiB/s、内置蓝牙配对已验证；不支持同卡并发 Wi-Fi。详见 RTL8851BU.md。 [#775](https://github.com/zheznanohana/nekodrop/issues/775) |
 | Realtek RTL8811CU · USB | 0BDA:C811 | 按需 · USB | Silver | 单 Wi-Fi 接口，已有照片双向实测；大文件待测。 [#614](https://github.com/zheznanohana/nekodrop/issues/614) |
 | Intel AC 9560 · Jefferson Peak | 8086:A370 | 按需 | Silver | 实验性按需，社区有双向记录，仅 A370。 [#653](https://github.com/zheznanohana/nekodrop/issues/653) [#659](https://github.com/zheznanohana/nekodrop/issues/659) |
 | Qualcomm WCN7850 · FastConnect 7800 | 17CB:1107 · E0F7105B | 按需 | Silver | 仅自动接管已验证的 E0F7105B（BDF：bus=pci,vendor=17cb,device=1107,subsystem-vendor=105b,subsystem-device=e0f7,qmi-chip-id=2,qmi-board-id=255）；单机双向实测（收 23.1 / 发 30.8 MiB/s）及 qcwlan 归还。 [#670](https://github.com/zheznanohana/nekodrop/issues/670) |
