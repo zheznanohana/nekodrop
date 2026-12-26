@@ -846,6 +846,12 @@ impl PublicSession {
             .open_express()
             .await
             .map_err(|e| public_err("express", e))?;
+        eprintln!(
+            "Lyra public express: peer={} local={} port={port} lanes={count} channel={:?}",
+            job.peer,
+            job.local,
+            self.channel
+        );
         let mut lanes = Vec::new();
         for _ in 0..count {
             let sock = TcpSocket::new_v4()?;
@@ -929,21 +935,61 @@ impl PublicSession {
                 begin.num(1)? == stream && matches!(mode, 1 | 2),
                 "stream mode",
             )?;
+            eprintln!(
+                "Lyra public stream: stream={stream} size={} mode={mode} lanes={}",
+                *size,
+                lanes.len()
+            );
             let mut file = tokio::fs::File::open(path).await?;
             let mut buf = vec![0u8; 256 * 1024];
             let mut offset = 0u64;
             let mut lane_index = 0usize;
+            let mut chunk_index = 0usize;
+            let stream_start = Instant::now();
             loop {
                 let n = file.read(&mut buf).await?;
-                if n == 0 {
+                let eof = n == 0;
+                if eof {
                     ensure(offset == *size, "file changed while sending")?;
-                    self.keep_alive(express::chunk(&mut lanes[lane_index], &key, stream, offset, &[]))
-                        .await?;
+                } else {
+                    ensure(offset + n as u64 <= *size, "file grew while sending")?;
+                }
+                let started = Instant::now();
+                let sent = self
+                    .keep_alive(express::chunk(
+                        &mut lanes[lane_index],
+                        &key,
+                        stream,
+                        offset,
+                        &buf[..n],
+                    ))
+                    .await;
+                let chunk_ms = started.elapsed().as_millis();
+                let elapsed_ms = stream_start.elapsed().as_millis();
+                if let Err(e) = sent {
+                    let detail = io_detail(e.as_ref());
+                    let msg = format!(
+                        "chunk stream={stream} offset={offset} bytes={n} lane={lane_index}/{} chunk_ms={chunk_ms} elapsed_ms={elapsed_ms}{}: {e}",
+                        lanes.len(),
+                        if detail.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" {detail}")
+                        }
+                    );
+                    eprintln!("Lyra public send failed: {msg}");
+                    return Err(msg.into());
+                }
+                if eof {
                     break;
                 }
-                ensure(offset + n as u64 <= *size, "file grew while sending")?;
-                self.keep_alive(express::chunk(&mut lanes[lane_index], &key, stream, offset, &buf[..n]))
-                    .await?;
+                if chunk_index < 16 || chunk_index % 8 == 0 {
+                    eprintln!(
+                        "Lyra public chunk: stream={stream} offset={offset} bytes={n} lane={lane_index}/{} chunk_ms={chunk_ms} elapsed_ms={elapsed_ms} done={done}/{total}",
+                        lanes.len()
+                    );
+                }
+                chunk_index += 1;
                 if mode == 2 {
                     lane_index = (lane_index + 1) % lanes.len();
                 }
@@ -1059,6 +1105,18 @@ fn public_err(
     e: impl std::fmt::Display,
 ) -> Box<dyn std::error::Error + Send + Sync> {
     format!("Lyra public {stage}: {e}").into()
+}
+
+/// Preserve the underlying WinSock error code in diagnostics: 10053 is
+/// WSAECONNABORTED and 10054 is WSAECONNRESET on the Express TCP lanes.
+fn io_detail(e: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
+    if let Some(io) = e.downcast_ref::<std::io::Error>() {
+        format!("io kind={:?} raw={:?}", io.kind(), io.raw_os_error())
+    } else if e.downcast_ref::<tokio::time::error::Elapsed>().is_some() {
+        "timeout".to_string()
+    } else {
+        String::new()
+    }
 }
 
 async fn open_public_session(
@@ -1621,6 +1679,13 @@ mod tests {
         assert_eq!(&ad[19..], b"\x0a\x03\x01\x13\x88");
         let long = advertisement([1, 2, 3, 4], 5000, "一个非常非常非常长的设备名");
         assert!(long[11] <= 15);
+    }
+
+    #[test]
+    fn public_chunk_error_reports_winsock_code() {
+        let boxed: Box<dyn std::error::Error + Send + Sync> =
+            std::io::Error::from_raw_os_error(10053).into();
+        assert!(io_detail(boxed.as_ref()).contains("10053"));
     }
 
     #[test]
