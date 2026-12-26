@@ -402,26 +402,33 @@ pub fn restore_and_connect(
                 {
                     return true;
                 }
-                if is_connected(id) || connect_default(id, preferred, cancel) {
+                if is_connected(id) {
                     return wait_for_ipv4(id, Duration::from_secs(10), cancel);
                 }
-                // Retry a WPA3SAE profile once in its WPA2PSK form. Restore the
-                // original authentication after this attempt (success or failure):
-                // a timed-out connect is not proof of a mismatch, and must not
-                // permanently downgrade a genuine WPA3-only profile.
+                let selected = selected_profile(id, preferred);
+                if selected
+                    .as_deref()
+                    .is_some_and(|name| connect_profile(id, name, cancel))
+                {
+                    return wait_for_ipv4(id, Duration::from_secs(10), cancel);
+                }
+                // Retry the same selected WPA3SAE profile once in WPA2PSK form (by
+                // GUID through the WLAN API). If it does not associate, restore the
+                // exact original XML; a timed-out connect is not proof of a mismatch.
                 if !cancel() {
-                    if let Some(name) = retry_wpa3_profile_as_wpa2(id, preferred) {
-                        let connected = connect_default(id, preferred, cancel);
-                        let ok = connected && wait_for_ipv4(id, Duration::from_secs(10), cancel);
-                        // A successful WPA2 association is the confirmation that
-                        // this AP accepts WPA2-PSK. If it did not associate, this
-                        // was not evidence of a mismatch: undo the temporary
-                        // downgrade instead of leaving a real WPA3 profile changed.
-                        if !connected && !restore_wpa3_profile(id, &name) {
-                            tracing::warn!("WLAN fallback: could not restore WPA3SAE profile");
-                        }
-                        if ok {
-                            return true;
+                    if let Some(name) = selected.as_deref() {
+                        if retry_wpa3_profile_as_wpa2(id, name, cancel) {
+                            let connected = connect_profile(id, name, cancel);
+                            let ok = connected && wait_for_ipv4(id, Duration::from_secs(10), cancel);
+                            // A successful WPA2 association confirms this AP accepts
+                            // WPA2-PSK, so keep it. Only undo the temporary change when
+                            // it did not connect (unrelated failure; genuine WPA3 AP).
+                            if !connected && !restore_wpa3_profile(id, name) {
+                                tracing::warn!("WLAN fallback: could not restore WPA3SAE profile");
+                            }
+                            if ok {
+                                return true;
+                            }
                         }
                     }
                 }
