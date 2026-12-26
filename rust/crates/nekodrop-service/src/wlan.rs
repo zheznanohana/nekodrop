@@ -606,7 +606,14 @@ pub fn retry_wpa3_profile_as_wpa2(id: Uuid, name: &str, cancel: &dyn Fn() -> boo
     if value(&xml, "authentication").as_deref() != Some("WPA3SAE") {
         return false;
     }
-    set_profile_authentication(id, name, "WPA2PSK")
+    if set_profile_authentication(id, name, "WPA2PSK") {
+        true
+    } else {
+        // netsh may have written the WPA2 form even though the read-back check failed.
+        // restore_wpa3_profile only touches a profile that is currently WPA2PSK.
+        let _ = restore_wpa3_profile(id, name);
+        false
+    }
 }
 /// Undo `retry_wpa3_profile_as_wpa2` when the WPA2 attempt did not connect.
 /// Never touches a profile unless it is currently WPA2PSK.

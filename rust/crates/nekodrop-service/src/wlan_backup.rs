@@ -403,14 +403,16 @@ pub fn restore_and_connect(
                     return true;
                 }
                 if is_connected(id) {
-                    return wait_for_ipv4(id, Duration::from_secs(10), cancel);
+                    return wait_for_ipv4(id, Duration::from_secs(10), cancel)
+                        || (!cancel() && wired_up());
                 }
                 let selected = selected_profile(id, preferred);
                 if selected
                     .as_deref()
                     .is_some_and(|name| connect_profile(id, name, cancel))
                 {
-                    return wait_for_ipv4(id, Duration::from_secs(10), cancel);
+                    return wait_for_ipv4(id, Duration::from_secs(10), cancel)
+                        || (!cancel() && wired_up());
                 }
                 // Retry the same selected WPA3SAE profile once in WPA2PSK form (by
                 // GUID through the WLAN API). If it does not associate, restore the
