@@ -627,25 +627,11 @@ pub fn restore_wpa3_profile(id: Uuid, name: &str) -> bool {
 /// syntax takes this alias, so passing it keeps a same-named profile on another
 /// radio untouched.
 fn interface_alias(id: Uuid) -> Option<String> {
-    let guid = format!("{{{}}}", id.hyphenated().to_string().to_uppercase());
-    let script = format!(
-        "Get-NetAdapter | Where-Object {{ $_.InterfaceGuid -eq '{}' }} | Select-Object -First 1 -ExpandProperty Name",
-        guid
-    );
-    let Some(windows) = std::env::var_os("SystemRoot") else {
-        return None;
-    };
-    let out = std::process::Command::new(
-        PathBuf::from(windows).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
-    )
-    .args(["-NoProfile", "-NonInteractive", "-Command", script.as_str()])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let alias = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!alias.is_empty()).then_some(alias)
+    adapters()
+        .into_iter()
+        .find(|a| a.id == id)
+        .map(|a| a.name)
+        .filter(|n| !n.is_empty())
 }
 fn set_profile_authentication(id: Uuid, name: &str, authentication: &str) -> bool {
     let Some(interface) = interface_alias(id) else {
