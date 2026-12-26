@@ -551,16 +551,11 @@ fn default_profile(saved: &[SavedProfile], names: Vec<String>, preferred: &str) 
         })
         .or_else(|| names.into_iter().next())
 }
-/// Pick the Windows profile once; the caller reuses this name for both the
-/// normal connect and the one WPA2 fallback (no second decrypt-all pass).
-pub fn selected_profile(id: Uuid, preferred: &str) -> Option<String> {
-    default_profile(&saved_profiles(id), profile_names(id), preferred)
-}
 pub fn connect_default(id: Uuid, preferred: &str, cancel: &dyn Fn() -> bool) -> bool {
-    selected_profile(id, preferred).is_some_and(|n| connect_profile(id, &n, cancel))
-}
-pub fn connect_profile(id: Uuid, name: &str, cancel: &dyn Fn() -> bool) -> bool {
-    let w = wide(name);
+    let Some(n) = default_profile(&saved_profiles(id), profile_names(id), preferred) else {
+        return false;
+    };
+    let w = wide(&n);
     let p = Connect {
         mode: 0,
         name: w.as_ptr(),
@@ -590,70 +585,6 @@ pub fn connect_profile(id: Uuid, name: &str, cancel: &dyn Fn() -> bool) -> bool 
         std::thread::sleep(Duration::from_secs(1))
     }
     false
-}
-/// Windows can save a profile as WPA3-SAE for a network it previously joined in
-/// WPA2/WPA3 transition mode. If the AP now offers WPA2-PSK, WlanConnect stops
-/// at the "network security settings changed" prompt although the passphrase
-/// is still valid. For an idle hand-back, retry the already selected profile
-/// once in WPA2PSK form (by name, scoped to this interface).
-pub fn retry_wpa3_profile_as_wpa2(id: Uuid, name: &str, cancel: &dyn Fn() -> bool) -> bool {
-    if cancel() {
-        return false;
-    }
-    let Ok(xml) = get_profile(id, name, false) else {
-        return false;
-    };
-    if value(&xml, "authentication").as_deref() != Some("WPA3SAE") {
-        return false;
-    }
-    if set_profile_authentication(id, name, "WPA2PSK") {
-        true
-    } else {
-        // netsh may have written the WPA2 form even though the read-back check failed.
-        // restore_wpa3_profile only touches a profile that is currently WPA2PSK.
-        let _ = restore_wpa3_profile(id, name);
-        false
-    }
-}
-/// Undo `retry_wpa3_profile_as_wpa2` when the WPA2 attempt did not connect.
-/// Never touches a profile unless it is currently WPA2PSK.
-pub fn restore_wpa3_profile(id: Uuid, name: &str) -> bool {
-    get_profile(id, name, false)
-        .ok()
-        .is_some_and(|xml| value(&xml, "authentication").as_deref() == Some("WPA2PSK"))
-        && set_profile_authentication(id, name, "WPA3SAE")
-}
-/// Name of the Windows interface owning this WLAN GUID. netsh's profileparameter
-/// syntax takes this alias, so passing it keeps a same-named profile on another
-/// radio untouched.
-fn interface_alias(id: Uuid) -> Option<String> {
-    adapters()
-        .into_iter()
-        .find(|a| a.id == id)
-        .map(|a| a.name)
-        .filter(|n| !n.is_empty())
-}
-fn set_profile_authentication(id: Uuid, name: &str, authentication: &str) -> bool {
-    let Some(interface) = interface_alias(id) else {
-        return false;
-    };
-    let Some(windows) = std::env::var_os("SystemRoot") else {
-        return false;
-    };
-    let mut cmd = std::process::Command::new(PathBuf::from(windows).join(r"System32\netsh.exe"));
-    cmd.args([
-        "wlan",
-        "set",
-        "profileparameter",
-        &format!("name={name}"),
-        &format!("interface={interface}"),
-        &format!("authentication={authentication}"),
-        "encryption=AES",
-    ]);
-    run(cmd, 15).is_ok()
-        && get_profile(id, name, false).is_ok_and(|x| {
-            value(&x, "authentication").as_deref() == Some(authentication)
-        })
 }
 #[repr(u32)]
 #[derive(PartialEq, Clone, Copy)]
