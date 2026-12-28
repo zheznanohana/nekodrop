@@ -19,7 +19,13 @@ MinVersion=10.0.19041
 #ifdef WpfRollback
 OutputBaseFilename=rollback-wpf-{#AppVersion}-setup
 #else
+#ifdef Rtw8922Sta
+#define NativeStage "stage-rtw8922"
+OutputBaseFilename=experimental-rtw8922-nekodrop-{#AppVersion}-setup
+#else
+#define NativeStage "stage"
 OutputBaseFilename=nekodrop-{#AppVersion}-setup
+#endif
 #endif
 OutputDir=..\build
 SolidCompression=yes
@@ -107,8 +113,8 @@ Name: "desktop"; Description: "{cm:Desktop}"
 #ifdef WpfRollback
 Source: "..\build\stage-wpf\*"; DestDir: "{tmp}\nekodrop-stage"; Flags: recursesubdirs ignoreversion deleteafterinstall
 #else
-Source: "..\build\stage\nekodrop-mcp.exe"; DestDir: "{tmp}\nekodrop-stage"; Tasks: mcp; Flags: ignoreversion deleteafterinstall
-Source: "..\build\stage\*"; Excludes: "nekodrop-mcp.exe"; DestDir: "{tmp}\nekodrop-stage"; Flags: recursesubdirs ignoreversion deleteafterinstall
+Source: "..\build\{#NativeStage}\nekodrop-mcp.exe"; DestDir: "{tmp}\nekodrop-stage"; Tasks: mcp; Flags: ignoreversion deleteafterinstall
+Source: "..\build\{#NativeStage}\*"; Excludes: "nekodrop-mcp.exe"; DestDir: "{tmp}\nekodrop-stage"; Flags: recursesubdirs ignoreversion deleteafterinstall
 #endif
 
 [Icons]

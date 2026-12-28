@@ -7,6 +7,9 @@
 #include "rtw89_gain.h"
 #include "rtw89_mac_phy.h"
 #include "rtw89_rx.h"
+#ifdef RTW89_EXPERIMENTAL_STA
+#include "rtw_station_flow.h"
+#endif
 #include "dma.h"
 
 #include <array>
@@ -105,7 +108,20 @@ public:
     enum class TxPublish { Immediate, BatchData };
     // AdaptiveBulk is deliberately separate from batching: callers must opt
     // into rate changes independently of the existing producer batching.
-    enum class TxRatePolicy { Fixed, AdaptiveBulk, AggregateBulk };
+    enum class TxRatePolicy {
+        Fixed, AdaptiveBulk, AggregateBulk,
+#ifdef RTW89_EXPERIMENTAL_STA
+        Station,
+#endif
+    };
+#ifdef RTW89_EXPERIMENTAL_STA
+    void set_station_rx(RawRxHandler handler) { station_rx_ = std::move(handler); }
+    const rtw89::StationFlow& station_flow() const { return tx_[0].station; }
+    bool awdl_aggregate_blocked() const {
+        return rtw89::StationFlow::aggregate_blocked(tx_[0].releases, tx_ba_window_);
+    }
+    uint16_t awdl_ba_limit() const { return tx_ba_window_; }
+#endif
     explicit Rtw8922a(Logger logger);
     ~Rtw8922a();
 
@@ -149,6 +165,10 @@ public:
     void close();
 
 private:
+#ifdef RTW89_EXPERIMENTAL_STA
+    friend class RtwStation;
+    RawRxHandler station_rx_;
+#endif
     static constexpr uint16_t ring_size = rtw89::TxReleaseTracker::ring_size;
     static constexpr size_t txwd_slot_stride = 128;
     static_assert(DmaPool::kPageBytes % txwd_slot_stride == 0);
@@ -178,6 +198,9 @@ private:
         rtw89::TxReleaseTracker releases;
         std::array<bool, ring_size> no_ack{};
         std::array<BulkTx, ring_size> bulk{};
+#ifdef RTW89_EXPERIMENTAL_STA
+        rtw89::StationFlow station;
+#endif
     };
     struct PeerRates {
         rtw89::MacAddress address{};

@@ -20,6 +20,7 @@ mod beacon_room;
 mod experiments;
 pub(super) mod race;
 mod options;
+mod rtl8922;
 pub(super) mod mcp;
 mod plugins {
     include!("../../nekodrop-desktop/src/desktop/plugins_shared.rs");
@@ -1025,6 +1026,7 @@ async fn run(
     let mut mtav1_hold = false;
     let mut requests = tokio::task::JoinSet::new();
     let mut recent = TransferTrace::default();
+    let mut mode_queue = rtl8922::ModeQueue::default();
     let mut engine_log = EngineLog::open(
         cfg!(not(test)).then(|| d.core.paths().settings.with_file_name("engine.log")),
     );
@@ -1221,7 +1223,14 @@ async fn run(
                     }
                     Action::Request("hardware_options",args,tx)=>{
                         let result=(||->Reply{
-                            for command in args.as_array().ok_or_else(|| L::t("set.card.missingOptions"))? {
+                            let commands = args.as_array().ok_or_else(|| L::t("set.card.missingOptions"))?;
+                            // The UI knows about pending offers and uploads before
+                            // the service has a new traffic sample. Check the
+                            // entire batch before sending even the first change.
+                            if tr.has_air_work() && rtl8922::conflicts(&s.wifi, commands) {
+                                return Err(L::t("mode.rtw8922.busy"));
+                            }
+                            for command in commands {
                                 if command["do"]=="experiment-transfer"{
                                     access.experiment(&d,&s.wifi,command,!tr.finished()).map_err(|_|L::t("mcp.invalid"))?;
                                     continue
@@ -1229,6 +1238,7 @@ async fn run(
                                 #[cfg(test)]
                                 if fixture.is_some(){println!("QA hardware {command}");continue;}
                                 let link=d.core.service_link().filter(|v|v.is_connected()).ok_or_else(|| L::t("status.noService"))?;
+                                if mode_queue.defer(&s.wifi, command, tr.has_air_work()) { continue }
                                 if !link.try_send_command(command.clone()){return Err(L::t("mode.notSent"))}
                             }
                             Ok(Value::Null)
@@ -1580,7 +1590,9 @@ async fn run(
                         } else if !d
                             .core
                             .service_link()
-                            .is_some_and(|l| l.is_connected() && l.try_send_command(v))
+                            .is_some_and(|l| l.is_connected() && (
+                                mode_queue.defer(&s.wifi, &v, tr.has_air_work()) || l.try_send_command(v)
+                            ))
                         {
                             s.error = L::t("status.noService")
                         }
@@ -1864,6 +1876,17 @@ async fn run(
                         }
                     }
                 }
+                if mode_queue.target().is_some() {
+                    let link = d.core.service_link().filter(|v| v.is_connected());
+                    if let Some(pending) = mode_queue.poll(
+                        &s.wifi, link.is_some(), tr.has_air_work(), std::time::Instant::now(),
+                    ) {
+                        if !pending.is_ok_and(|cmd| link.is_some_and(|v| v.try_send_command(cmd))) {
+                            s.error = L::t("mode.notSent");
+                        }
+                        dirty = true;
+                    }
+                }
                 if counter % 50 == 1 || dirty && s.wifi["wifi"] != "connected" {
                     let a = if cfg!(test) {
                         (String::new(), String::new())
@@ -2025,7 +2048,11 @@ async fn run(
                         s.mcp.saved=access.buffers.saved();
                         s.mcp.trial=access.buffers.active();
                     }
-                    *out.lock().unwrap() = s.clone();
+                    let mut published = s.clone();
+                    if let Some(target) = mode_queue.target() {
+                        published.wifi["deferredMode"] = json!(target);
+                    }
+                    *out.lock().unwrap() = published;
                     dirty = false
                 }
             }

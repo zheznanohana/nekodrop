@@ -69,6 +69,9 @@ impl Supervisor {
             let mut s = self.lock();
             let generation = s.rt.generation;
             s.rt.generation += 1;
+            if s.fixed_station_active() {
+                s.note("rtw8922-sta: handback");
+            }
             s.rt.station = false;
             s.rt.retained = false;
             let preferred =
@@ -98,13 +101,16 @@ impl Supervisor {
             )
         };
         let (stopped, off_bus) = self.stop_radio(traits, generation, epoch);
-        let reset = {
+        let (reset, already_native) = {
             let mut s = self.lock();
             s.rt.unclean |= !stopped && traits.finish_scan_before_stop;
             if s.rt.epoch != epoch {
                 return Ok(());
             }
-            s.rt.unclean
+            if !stopped {
+                s.cancel_reentry();
+            }
+            (s.rt.unclean, s.rt.vendor_returned && s.fixed_native_idle())
         };
         if let Some(id) = cfg.station_tap_id {
             match self.hw.release(id) {
@@ -120,7 +126,11 @@ impl Supervisor {
             return Err(OFF_BUS_DETAIL.into());
         }
         let selected_card = card.is_some();
-        if let Some(c) = card.or_else(|| self.hw.find(None)) {
+        // Shutdown always queues a return. Do not replay a native preflight
+        // rejection or completed hand-back, but still recover a stale proxy.
+        if let Some(c) = card.or_else(|| self.hw.find(None)).filter(|c| {
+            !already_native || !c.profile.requires_fixed_station() || card::bound_to_proxy(c)
+        }) {
             let current = self.hw.find(Some(&c.instance_id));
             let ours = card::bound_to_proxy(&c)
                 || current.as_ref().is_some_and(card::bound_to_proxy)
@@ -179,17 +189,23 @@ impl Supervisor {
             let inner = self.inner.clone();
             let task = self.hw.background(Box::new(move || {
                 let cancel = || inner.lock().unwrap_or_else(|e| e.into_inner()).rt.epoch != epoch;
-                if !cancel()
-                    && !hw.restore(&c, &preferred, before, reconnect && ours, &cancel)
-                    && ours
-                    && !cancel()
-                    && hw.restart(&c)
-                    && !cancel()
-                {
-                    hw.restore(&c, &preferred, before, reconnect, &cancel);
+                if cancel() {
+                    return;
+                }
+                let mut restored = hw.restore(&c, &preferred, before, reconnect && ours, &cancel);
+                if !restored && ours && !cancel() && hw.restart(&c) && !cancel() {
+                    restored = hw.restore(&c, &preferred, before, reconnect, &cancel);
                 }
                 if !cancel() {
-                    hw.sync_wake(&c, &cancel)
+                    hw.sync_wake(&c, &cancel);
+                    let mut s = inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if s.rt.epoch == epoch {
+                        if !restored {
+                            s.cancel_reentry();
+                        } else if let Some(plan) = s.rt.reentry.as_mut() {
+                            plan.restored = true;
+                        }
+                    }
                 }
             }));
             *self.reconnect.lock().unwrap_or_else(|e| e.into_inner()) = task;

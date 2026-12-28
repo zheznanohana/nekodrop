@@ -18,6 +18,10 @@ use std::{
 /// multicast routes and break Bonjour/mDNSResponder; AirDrop binds awdl0 explicitly.
 const AWDL_METRIC: u32 = 9999;
 
+fn station_capability(success: bool, output: &[u8]) -> bool {
+    success && output.trim_ascii() == b"rtw8922-sta-v1"
+}
+
 fn probe_off_bus(cmd: std::process::Command) -> Result<bool> {
     let output = storage::run_output(cmd, 8)
         .map_err(|error| format!("radio recovery probe failed: {error}"))?;
@@ -162,6 +166,51 @@ impl WindowsHardwareBackend {
         }
     }
 }
+// A router may rate-limit ICMP while traffic keeps flowing through the
+// station TAP. Require both Windows' per-interface Internet hint and a
+// reachable IPv4 neighbour on this exact interface. Neither the host-wide
+// Internet status nor a stale ARP entry is sufficient. No extra packets.
+fn station_path_online(a: &Adapter, gateway: std::net::Ipv4Addr) -> bool {
+    use windows_sys::Win32::{
+        NetworkManagement::IpHelper::{
+            ConvertInterfaceGuidToLuid, ConvertInterfaceLuidToIndex, GetIpNetEntry2,
+            GetNetworkConnectivityHintForInterface, MIB_IPNET_ROW2,
+        },
+        Networking::WinSock::{AF_INET, NL_NETWORK_CONNECTIVITY_HINT},
+    };
+
+    if a.index == 0 || a.id.is_nil() || a.pair().map(|(_, dst)| dst) != Some(gateway) {
+        return false;
+    }
+    let guid = windows_sys::core::GUID::from_u128(a.id.as_u128());
+    // SAFETY: these SDK records have zero-valid fields. Both queries write
+    // only to live stack records. Read the IPv4 union arm only for AF_INET.
+    unsafe {
+        let mut row: MIB_IPNET_ROW2 = std::mem::zeroed();
+        let mut hint: NL_NETWORK_CONNECTIVITY_HINT = std::mem::zeroed();
+        let mut index = 0;
+        if ConvertInterfaceGuidToLuid(&guid, &mut row.InterfaceLuid) != 0
+            || ConvertInterfaceLuidToIndex(&row.InterfaceLuid, &mut index) != 0
+            || index != a.index
+        {
+            return false;
+        }
+        row.Address.Ipv4.sin_family = AF_INET;
+        row.Address.Ipv4.sin_addr.S_un.S_addr = u32::from_ne_bytes(gateway.octets());
+        GetNetworkConnectivityHintForInterface(index, &mut hint) == 0
+            && GetIpNetEntry2(&mut row) == 0
+            && row.InterfaceIndex == index
+            && station_path_matches(hint.ConnectivityLevel, row.State)
+    }
+}
+
+fn station_path_matches(internet: i32, neighbour: i32) -> bool {
+    use windows_sys::Win32::Networking::WinSock::{
+        NetworkConnectivityLevelHintInternetAccess, NlnsReachable,
+    };
+    internet == NetworkConnectivityLevelHintInternetAccess && neighbour == NlnsReachable
+}
+
 impl HardwareBackend for WindowsHardwareBackend {
     fn bind_pending(&self, c: &CardInfo) -> bool {
         card::pending_bind(Self::bind_key(c)).is_some()
@@ -263,10 +312,28 @@ impl HardwareBackend for WindowsHardwareBackend {
         Native {
             current,
             current_denied,
-            saved: id.map(wlan::saved_profiles).unwrap_or_default(),
+            // Only the live Windows link is supported by the RTL station.
+            saved: if c.profile.requires_fixed_station() {
+                Vec::new()
+            } else {
+                id.map(wlan::saved_profiles).unwrap_or_default()
+            },
             mac: id.and_then(tap_mac::windows_wifi_mac),
             radio: id.and_then(wlan::software_radio_enabled),
         }
+    }
+    fn supports_rtw8922_station(&self) -> bool {
+        let name = radio_backends::chip_exe_name(crate::card_catalog::ChipKind::Rtw89);
+        let mut cmd = std::process::Command::new(self.root.join("radio").join(name));
+        cmd.arg("--station-capability");
+        storage::run_output(cmd, 3)
+            .is_ok_and(|out| station_capability(out.status.success(), &out.stdout))
+    }
+    fn current_link(&self, c: &CardInfo) -> Option<WlanNetwork> {
+        wlan::current(false, Some(c.network_interface_id?))
+    }
+    fn native_ipv4_ready(&self, id: Uuid) -> bool {
+        wlan::ipv4_ready(id)
     }
     fn wired(&self) -> bool {
         wlan::wired_up()
@@ -422,6 +489,9 @@ impl HardwareBackend for WindowsHardwareBackend {
         } else {
             Gateway::Silent(dst)
         }
+    }
+    fn station_online(&self, id: Uuid, gateway: std::net::Ipv4Addr) -> bool {
+        tap_net::station_tap_find(Some(id)).is_some_and(|a| station_path_online(&a, gateway))
     }
     fn dns(&self, id: Uuid, joined: Instant) {
         if let Some(a) = tap_net::station_tap_find(Some(id)) {
@@ -616,6 +686,15 @@ mod tests {
     }
 
     #[test]
+    fn rtw8922_requires_a_positive_compatible_station_probe() {
+        assert!(station_capability(true, b"rtw8922-sta-v1\r\n"));
+        assert!(!station_capability(false, b"rtw8922-sta-v1"));
+        assert!(!station_capability(true, b""));
+        assert!(!station_capability(true, b"rtw8922-sta-v10"));
+        assert!(!station_capability(true, b"unsupported rtw8922-sta-v1"));
+    }
+
+    #[test]
     fn nonzero_probe_preserves_off_bus_stderr() {
         let cmd = probe_command("[Console]::Error.WriteLine('PROBE FAILED: the card stopped answering on PCIe (every register reads 0xffffffff)'); exit 1");
         assert_eq!(probe_off_bus(cmd), Ok(true));
@@ -671,6 +750,40 @@ mod tests {
         };
         let error = hw.still_off_bus(&card).unwrap_err();
         assert!(error.contains("radio recovery probe failed"));
+    }
+
+    #[test]
+    fn fixed_station_needs_both_internet_and_a_reachable_gateway() {
+        use windows_sys::Win32::Networking::WinSock::*;
+        let yes = NetworkConnectivityLevelHintInternetAccess;
+        assert!(station_path_matches(yes, NlnsReachable));
+        for state in [
+            NlnsUnreachable, NlnsIncomplete, NlnsProbe, NlnsDelay, NlnsStale, NlnsPermanent,
+        ] {
+            assert!(!station_path_matches(yes, state));
+        }
+        for level in [
+            NetworkConnectivityLevelHintNone, NetworkConnectivityLevelHintUnknown,
+            NetworkConnectivityLevelHintLocalAccess, NetworkConnectivityLevelHintHidden,
+            NetworkConnectivityLevelHintConstrainedInternetAccess,
+        ] {
+            assert!(!station_path_matches(level, NlnsReachable));
+        }
+        let gateway = std::net::Ipv4Addr::new(192, 0, 2, 1);
+        let mut tap = Adapter {
+            up: true,
+            id: Uuid::from_u128(10),
+            index: 42,
+            addresses: vec![(std::net::Ipv4Addr::new(192, 0, 2, 2), 24)],
+            gateways: vec![gateway],
+            ..Default::default()
+        };
+        assert!(!station_path_online(&tap, std::net::Ipv4Addr::new(192, 0, 2, 3)));
+        tap.up = false;
+        assert!(!station_path_online(&tap, gateway));
+        tap.up = true;
+        tap.index = 0;
+        assert!(!station_path_online(&tap, gateway));
     }
 
     #[test]

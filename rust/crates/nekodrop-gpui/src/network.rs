@@ -7,6 +7,57 @@ const MODES: [&str; 4] = mode_picture::ORDER;
 const ACCEPT: [&str; 3] = ["off", "contacts", "everyone"];
 const IDLE: [u64; 4] = [15, 30, 60, 90];
 
+// The paired service advertises this only for its opt-in PCI 10EC:8922
+// profile. Never infer station support from a friendly name or device ID.
+pub(super) fn concurrent_key(frame: &Value) -> &'static str {
+    if frame["fixedStation"] == true { "mode.rtw8922" } else { "mode.concurrent" }
+}
+
+pub(super) fn selected_mode(frame: &Value) -> &Value {
+    if frame["fixedStation"] == true && MODES.iter().any(|&m| frame["deferredMode"] == m) {
+        &frame["deferredMode"]
+    } else {
+        &frame["mode"]
+    }
+}
+
+pub(super) fn station_rejoining(frame: &Value) -> bool {
+    frame["fixedStation"] == true && frame["mode"] == "concurrent"
+        && frame["radio"] == "on" && frame["stationRejoining"] == true
+}
+
+// Allow only known protocol labels and numeric channel values on the radar. A failed
+// preflight still has radio channel 0; this is the Windows AP, not AWDL.
+pub(super) fn station_mismatch(frame: &Value) -> Option<(&str, Option<u64>)> {
+    if frame["fixedStation"] != true || frame["mode"] != "concurrent" || frame["radio"] != "error" {
+        return None;
+    }
+    let ap = frame.get("stationMismatch")?.as_object()?;
+    let security = match ap.get("security").and_then(Value::as_str) {
+        Some(s @ ("WPA3" | "WPA2-Personal" | "WPA2-Enterprise" | "WPA3-Enterprise" | "OWE" | "Open")) => s,
+        _ => "?",
+    };
+    let channel = ap.get("channel").and_then(Value::as_u64).filter(|ch| (1..=233).contains(ch));
+    Some((security, channel))
+}
+
+pub(super) fn station_notice(frame: &Value) -> Option<&'static str> {
+    if frame["fixedStation"] != true {
+        return None;
+    }
+    if frame["stationRestorePending"] == true {
+        Some("mode.rtw8922.wait")
+    } else if frame["mode"] == "concurrent" && frame["radio"] == "error" {
+        Some("mode.rtw8922.retry")
+    } else if station_rejoining(frame) {
+        Some("mode.rtw8922.rejoining")
+    } else if selected_mode(frame) != &frame["mode"] {
+        Some("mode.rtw8922.queued")
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Preferences {
     mode: Option<usize>,
@@ -38,7 +89,11 @@ impl Preferences {
     pub fn collect(&self, s: &live::Snapshot, patch: &mut Value, out: &mut Vec<Value>) {
         let frame = &s.wifi;
         if let Some(i) = self.mode {
-            if frame["mode"] != MODES[i] {
+            // Explicitly re-selecting Concurrent retries a rejected preflight.
+            // Off must cancel a pending resume even while Windows owns Wi-Fi.
+            let repeat = matches!((MODES[i], station_notice(frame)),
+                ("concurrent", Some("mode.rtw8922.retry")) | ("off", Some("mode.rtw8922.wait")));
+            if selected_mode(frame) != MODES[i] || repeat {
                 out.push(json!({"do":"mode","mode":MODES[i]}))
             }
         }
@@ -125,25 +180,40 @@ impl Ui {
         let selected = n.mode.unwrap_or_else(|| {
             MODES
                 .iter()
-                .position(|k| frame["mode"] == *k)
+                .position(|k| selected_mode(frame) == *k)
                 .unwrap_or_default()
         });
         let mut top = 16.;
         let mut d = div().relative().w_full();
         let mut modes = forms::Group::new().title(L::t("set.network"));
         for (i, mode) in MODES.into_iter().enumerate() {
-            let key = format!("mode.{mode}");
+            let key = if mode == "concurrent" {
+                concurrent_key(frame).to_owned()
+            } else {
+                format!("mode.{mode}")
+            };
             let on = i == selected;
             let mut hint = L::t(&format!("{key}.hint"));
             // The mode in use stays readable; it says what runs instead.
             let enabled = on || mode_picture::selectable(frame, mode);
             if !enabled {
                 hint = L::t("mode.concurrent.unsupported");
-            } else if mode == "concurrent" && mode_picture::selectable(frame, mode) {
+            } else if key == "mode.concurrent" && mode_picture::selectable(frame, mode) {
                 hint = format!("{} · {hint}", L::t("mode.recommended"));
+            }
+            if let Some(status) = station_notice(frame) {
+                let show = if status == "mode.rtw8922.queued" {
+                    selected_mode(frame) == mode
+                } else {
+                    mode == "concurrent"
+                };
+                if show {
+                    hint = format!("{} · {hint}", L::t(status));
+                }
             }
             let more = match mode {
                 _ if !on => String::new(),
+                "concurrent" if key == "mode.rtw8922" => String::new(),
                 "concurrent" => L::t(mode_picture::fallback(frame).unwrap_or("mode.concurrent.more")),
                 "ondemand" => L::t("mode.ondemand.more"),
                 _ => String::new(),
@@ -444,6 +514,49 @@ mod tests {
         patch = json!({});
         prefs.collect(&s, &mut patch, &mut vec![]);
         assert_eq!(patch, json!({}));
+    }
+
+    #[test]
+    fn fixed_mode_uses_service_capability_and_only_retries_on_explicit_selection() {
+        let mut s = crate::live::Snapshot::default();
+        s.wifi = json!({"hardwareId":"PCI\\VEN_10EC&DEV_8922","mode":"concurrent","radio":"error"});
+        assert_eq!(super::concurrent_key(&s.wifi), "mode.concurrent");
+        assert_eq!(super::station_notice(&s.wifi), None);
+        s.wifi["fixedStation"] = json!(true);
+        assert_eq!(super::concurrent_key(&s.wifi), "mode.rtw8922");
+        assert_eq!(super::station_notice(&s.wifi), Some("mode.rtw8922.retry"));
+        let mut patch = json!({});
+        let mut cmds = vec![];
+        let mut n = Preferences::default();
+        n.collect(&s, &mut patch, &mut cmds);
+        assert!(cmds.is_empty());
+        n.mode = Some(0);
+        n.collect(&s, &mut patch, &mut cmds);
+        assert_eq!(cmds, vec![json!({"do":"mode","mode":"concurrent"})]);
+        s.wifi = json!({"fixedStation":true,"mode":"off","stationRestorePending":true});
+        n.mode = MODES.iter().position(|&m| m == "off");
+        cmds.clear();
+        n.collect(&s, &mut patch, &mut cmds);
+        assert_eq!(cmds, vec![json!({"do":"mode","mode":"off"})]);
+        assert_eq!(patch, json!({}));
+    }
+
+    #[test]
+    fn pending_mode_is_not_an_applied_setting_and_can_be_cancelled() {
+        let mut s = crate::live::Snapshot::default();
+        s.wifi = json!({"fixedStation":true,"mode":"ondemand","deferredMode":"concurrent"});
+        assert_eq!(super::selected_mode(&s.wifi), "concurrent");
+        assert_eq!(super::station_notice(&s.wifi), Some("mode.rtw8922.queued"));
+        let mut n = super::Preferences::default();
+        let mut cmds = Vec::new();
+        n.mode = Some(0);
+        n.collect(&s, &mut json!({}), &mut cmds);
+        assert!(cmds.is_empty());
+        n.mode = Some(1);
+        n.collect(&s, &mut json!({}), &mut cmds);
+        assert_eq!(cmds, vec![json!({"do":"mode","mode":"ondemand"})]);
+        s.wifi["fixedStation"] = json!(false);
+        assert_eq!(super::selected_mode(&s.wifi), "ondemand");
     }
 
     #[test]
