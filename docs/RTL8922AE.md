@@ -1,8 +1,54 @@
 # Realtek RTL8922AE (`10EC:8922`) — User-Mode Radio & Integration
 
-The **Realtek RTL8922AE** (`PCI\VEN_10EC&DEV_8922`, Wi-Fi 7) supports experimental AirDrop through `rtw89radio` in **On-Demand mode only**. NekoDrop uses `nekodrop-radio-rtw89.exe` during an AirDrop session and returns the card to the native Realtek driver when the session goes idle. Windows can then reconnect to Wi-Fi.
+The **Realtek RTL8922AE** (`PCI\VEN_10EC&DEV_8922`, Wi-Fi 7) supports experimental AirDrop through `rtw89radio` in **On-Demand mode by default**. NekoDrop uses `nekodrop-radio-rtw89.exe` during an AirDrop session and returns the card to the native Realtek driver when the session goes idle. Windows can then reconnect to Wi-Fi.
 
 Two-way AirDrop was tested with an iPhone on channel 149 at 80 MHz. The Block Ack builds measured **22.0–26.8 MB/s** from Windows to iPhone and **33.1 MB/s** from iPhone to Windows. See [Bulk transfer benchmarks](#bulk-transfer-benchmarks) for the test setup and timing.
+
+---
+
+## Experimental concurrent build
+
+Only PCI `10EC:8922` can opt in. **Standard builds and the 892B (VS) stay
+On-Demand.** The benchmark table below is for On-Demand, not this experiment.
+
+- **Prerequisites:** keep the vendor driver and [recovery instructions](SUPPORT.md)
+  available. Connect Windows to a visible WPA2-Personal AP on **primary channel 44**
+  (5 GHz) and leave the channel setting on Auto. There must be a free dedicated
+  station TAP. Switching drivers briefly interrupts the connection.
+- **Use:** select **Wi-Fi + AirDrop (experimental)** in the native client.
+  A manual channel pin must match the AP. Channel 149 requires an explicit pin;
+  concurrent 149 has **only** been tested against a simulated AP. No roaming,
+  off-channel scanning, 2.4/6 GHz station, WPA3, enterprise or HE station support.
+  For unsupported networks, keep On-Demand rather than weakening Wi-Fi security.
+- **Recovery:** Windows shows the TAP as Ethernet; its uplink is still the same
+  physical Wi-Fi radio. Select Off to return the card before changing networks.
+  During an AirDrop transfer a mode change waits for idle; selecting the current
+  mode cancels the pending change. A service restart never opts in automatically.
+  After sleep, a proven channel 44 session can re-enter **once**, only after Windows
+  reconnects to the same AP and the station TAP is free. Failed recovery returns
+  control to Windows rather than cycling the driver.
+
+### Build and verify
+
+The opt-in pair uses CMake `RTW89_EXPERIMENTAL_STA` and the Rust service feature
+`rtw8922-sta`. After the usual dependency setup, use
+`scripts/build-installer.ps1 -Rtw8922Sta` on a build machine. The native installer
+has a separate `experimental-rtw8922-` prefix. No new firmware or driver is needed.
+The service checks the radio's `--station-capability` response before taking the card.
+
+The station uses `radiocommon`'s `WifiStation` / `StaDevice` and the existing TAP.
+The Realtek adapter owns a separate firmware role and address context, and
+keeps station completions out of AWDL rate control. The service checks the live
+AP before backup and again before switching drivers. A lost gateway can trigger
+one same-AP rejoin; a lost AWDL child on an otherwise healthy link can restart
+once without cycling the radio.
+
+For offline coverage, run `scripts/build-radio-rtw89.ps1` both without and with
+`-Rtw8922Sta`, plus `cargo test --locked --manifest-path rust/Cargo.toml -p nekodrop-service --features rtw8922-sta`
+in CI. The simulated station tests are not hardware results. For a hardware
+handoff, verify two-way AirDrop with an active Internet request on that same
+TAP (no other uplink), compare file hashes, check Off → Windows recovery and
+sleep/wake, and check that an unsupported AP stays on the vendor driver.
 
 ---
 

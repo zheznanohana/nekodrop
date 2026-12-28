@@ -260,6 +260,8 @@
 TX / RX 为竞速榜 AirDrop 同时模式各方向最高累计均速，非峰值；— 表示暂无记录。合并型号不拆分。 [Race](https://nekodrop.studiozhe.com/race/) · [Card Lab](../CARD-LAB.md)
 <!-- cards:end -->
 
+**RTL8922AE（10EC:8922）**：表中是常规构建的支持情况，RTL8922AE 的速度为按需模式实测。另有需主动启用的[同信道并发实验构建](../RTL8922AE.md#experimental-concurrent-build)。
+
 > **USB 网卡（实验性）**：Realtek RTL8832CU（USB，`2357:0150`）经 WinUSB 绑定后由 `nekodrop-radio-rtl.exe --usb 2357:0150` 驱动，仅按需接管：绑定与接管需管理员权限，AirDrop 期间该卡不上网，传完交还 Realtek / TP-Link 原厂驱动；断电重插后若停在驱动光盘模式，取卡时自动切回网卡模式。已与 iPhone 实测双向 AirDrop（PC→iPhone 峰值约 7.6 MB/s、iPhone→PC 约 20 MB/s），按需双向稳定、传完正常交还 Wi-Fi，定 Gold。另有 **Realtek RTL8821CU（USB，`0BDA:C820`）**，见下方注意。
 
 > **RTL8821CU 注意**：使用前**必须禁用内置 `MI_00` 蓝牙**，并搭配**支持 LE 外设角色的外置 BLE 适配器**。启用 Realtek 蓝牙驱动后 radio 会停在 `polling FW boot`，且内置蓝牙不支持 LE 外设角色；否则可能“装得上但扫不到设备”。仅按需接管（5 GHz 40 MHz HT MCS7/40、2.4 GHz 20 MHz），实测约 1.5–2.9 MB/s，仍为实验性。

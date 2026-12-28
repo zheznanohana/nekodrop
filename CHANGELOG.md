@@ -6,6 +6,16 @@
 
 ---
 
+## Unreleased
+
+### 中文
+- RTL8922AE（10EC:8922）可选实验构建：在同一信道上同时使用 Wi-Fi 和 AirDrop。常规构建及 RTL8922AE-VS 仍为按需接管。
+
+### English
+- Opt-in experimental build for same-channel Wi-Fi and AirDrop on RTL8922AE (10EC:8922). Standard builds and RTL8922AE-VS remain On-Demand.
+
+---
+
 ## v3.8.2 (Preview / 预览版)
 
 ### 中文

@@ -55,7 +55,7 @@ nekodrop 在用户态直接驱动无线网卡芯片，使 Windows 原生运行�
 | 网卡 / 系列 | PCI Device ID | 支持模式 | 状态 |
 |---|---|---|---|
 | **Realtek RTL8852CE** | `C852` | 按需接管（原厂驱动照常连 Wi-Fi） | 黄金 · 按需双向实测。 |
-| **Realtek RTL8922AE** | `8922` | 仅按需接管 | 🧪 **实验性**，已与 iPhone 真机双向验证。启用块确认（Block Ack）后，Windows → iPhone 实测 **22.0–26.8 MB/s**，iPhone → Windows 实测 **33.1 MB/s**。测试版本和配置见 [RTL8922AE 真机测试记录](RTL8922AE.md)。 |
+| **Realtek RTL8922AE** | `8922` | 默认按需；另有[同信道并发实验构建](RTL8922AE.md#experimental-concurrent-build) | 🧪 **仅按需模式测速**，已与 iPhone 真机双向验证。启用块确认（Block Ack）后，Windows → iPhone 实测 **22.0–26.8 MB/s**，iPhone → Windows 实测 **33.1 MB/s**。测试版本和配置见 [RTL8922AE 真机测试记录](RTL8922AE.md)。 |
 | **Realtek RTL8852BE** | `B852` `B85B` | 按需接管（原厂驱动照常连 Wi-Fi） | 🧪 **实验性**（`nekodrop-radio-rtl.exe` / `devourer` 8852B PCIe non-V1 AX DMA 与 32-bit `< 4 GiB` DMA）。已在 `10EC:B852` 真机验证拉起、`u2_nicce` 固件启动、信道 149 / 80 MHz 下 RXQ/RPQ DMA 收发闭环与安全交还原厂驱动；同一台电脑与 iPhone 双向 AirDrop 已实测：收约 32 MB/s、发 36–40 MB/s（372 MB 视频，信道 149 / 80 MHz）。传输进行时，这张卡自带的蓝牙会暂停 |
 | **Realtek RTL8822CE** | `C822` | 按需接管（原厂驱动照常连 Wi-Fi） | 🧪 **实验性**（`nekodrop-radio-rtl.exe` / `devourer` 8822C，88xx 环形队列）。已在一台电脑上实测固件启动、与 iPhone 双向 AirDrop、交还 Windows 驱动（[#462](https://github.com/zheznanohana/nekodrop/pull/462)）。还没有帧聚合，速度会低于 RTL8852 系列 |
 | **Realtek RTL8821CE** | `C821` | 仅按需（Windows 保留原生 Wi-Fi） | 白银 · Mac 双向已验证，3.5.0 正式版复测通过。 [#565](../../../issues/565) |
