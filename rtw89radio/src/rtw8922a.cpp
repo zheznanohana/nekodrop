@@ -4,6 +4,9 @@
 #define NOMINMAX
 #endif
 #include "rtw8922a.h"
+#ifdef RTW89_EXPERIMENTAL_STA
+#include "rtw_station.h"
+#endif
 #include "rtw89_elm.h"
 #include "rtw89_mac_phy.h"
 #include "rtw89_phy_stage.h"
@@ -50,6 +53,15 @@ bool poll_reg(Rtw89Proxy& proxy, uint32_t address, uint32_t mask, uint32_t expec
         if (!invalid_mmio(value) && (value & mask) == expected) return true;
         std::this_thread::sleep_for(1ms);
     } while (std::chrono::steady_clock::now() < deadline);
+#ifdef RTW89_EXPERIMENTAL_STA
+    // A single 1 ms sleep can exhaust the entire 2 ms DLE window on Windows.
+    // Sample these two read-only ready bits once after waking, rather than
+    // deciding from the pre-sleep value. Never retry a failed proxy operation.
+    if (!proxy.failed() && (address == R_AX_WDE_INI_STATUS || address == R_AX_PLE_INI_STATUS)) {
+        value = proxy.read32(address);
+        if (!proxy.failed() && !invalid_mmio(value) && (value & mask) == expected) return true;
+    }
+#endif
     std::ostringstream out;
     out << name << (proxy.failed() ? " MMIO failed" : " timed out")
         << " (reg 0x" << std::hex << address << ", value 0x" << value
@@ -805,6 +817,9 @@ bool Rtw8922a::release_tx_rpp(const rtw89::RppInfo& rpp) {
     if (!ring_index) return false;
     auto& ring = tx_[*ring_index];
     if (!ring.releases.release(rpp.seq)) return false;
+#ifdef RTW89_EXPERIMENTAL_STA
+    if (*ring_index == 0) ring.station.released(rpp.seq, rpp.tx_status == 0);
+#endif
     const auto bulk = ring.bulk[rpp.seq];
 
     ++tx_stats_.released;
@@ -1038,6 +1053,10 @@ bool Rtw8922a::drain_rx(rtw89::MonitorStats* stats, const rtw89::FrameHandler& f
                 raw_rx(packet, desc);
                 if (!stats) break;
             }
+#ifdef RTW89_EXPERIMENTAL_STA
+            // ACK waits also drain the DMA ring. Queue only, never run STA here.
+            if (!raw_rx && station_rx_) station_rx_(packet, desc);
+#endif
             if (!stats || !channel_) break;
             if (desc.crc32_err) {
                 ++stats->bad_fcs;
@@ -1537,7 +1556,11 @@ Rtw8922a::TxResult Rtw8922a::transmit(std::span<const uint8_t> frame, uint16_t d
         error = "TX frame exceeds DMA page";
         return TxResult::InvalidFrame;
     }
-    const bool bulk = rate_policy != TxRatePolicy::Fixed && bulk_frame_candidate(frame, *info);
+#ifdef RTW89_EXPERIMENTAL_STA
+    if (rate_policy == TxRatePolicy::Station) RtwStation::select_tx_identity(*info);
+#endif
+    const bool bulk = (rate_policy == TxRatePolicy::AdaptiveBulk || rate_policy == TxRatePolicy::AggregateBulk) &&
+                      bulk_frame_candidate(frame, *info);
     if (bulk) {
         rtw89::MacAddress peer{};
         std::memcpy(peer.data(), frame.data() + 4, peer.size());
@@ -1577,6 +1600,10 @@ Rtw8922a::TxResult Rtw8922a::transmit(std::span<const uint8_t> frame, uint16_t d
                      info->data_rate < rtw89::HwRateV1::HeNss1Mcs0;
     ring.bulk[slot] = bulk ? TxRing::BulkTx{bulk_rate_.generation(), vht, aggregate, amsdu} : TxRing::BulkTx{};
     ring.releases.commit(slot);
+#ifdef RTW89_EXPERIMENTAL_STA
+    if (rate_policy == TxRatePolicy::Station && data_ring)
+        ring.station.submitted(slot, rtw89::StationFlow::bulk(frame));
+#endif
     if (!deferred_data && !publish_tx_ring(ring, error)) {
         return TxResult::Failed;
     }
@@ -1934,3 +1961,28 @@ void Rtw8922a::close() {
     std::string error;
     close(error);
 }
+
+#ifdef RTW89_EXPERIMENTAL_STA
+RtwStation::RtwStation(Rtw8922a& d) : RtwStation(Io{
+    [&d](const auto& cmd, std::string& err) { return d.send_h2c(cmd, err); },
+    [&d](rtw89::mac::RegisterUpdate r) {
+        // RegisterUpdate here contains positioned bits; update32 shifts its input.
+        return update32(d.proxy_, r.address, r.mask, r.value >> std::countr_zero(r.mask));
+    },
+    [&d] {
+        std::string err;
+        d.tx_[0].station.reset_rate();
+        return d.wait_for_tx_idle("STA release", err);
+    },
+    [&d](std::span<const uint8_t> frame, bool kick) {
+        std::string err;
+        const auto rate = rtw89::StationFlow::bulk(frame) ? d.station_flow().rate() : rtw89::HwRateV1::Ofdm6;
+        return d.transmit(frame, rate, 0, false, err, 0, 0,
+                          kick ? Rtw8922a::TxPublish::Immediate : Rtw8922a::TxPublish::BatchData,
+                          Rtw8922a::TxRatePolicy::Station);
+    },
+    [&d] { return d.station_flow().room(d.tx_[0].releases); },
+    [&d] { std::string err; return d.flush_tx(err); },
+    [&d] { return d.current_channel(); }, [&d] { return d.mac_address(); }
+}) {}
+#endif
