@@ -3,6 +3,90 @@ use super::*;
 pub(super) fn disc(x: f32, y: f32, r: f32, c: u32) -> Div {
     at(x - r, y - r, r * 2., r * 2.).shape(Part::Dot, parts::ROUND).bg(rgb(c))
 }
+// "online" is the union of all transports. Keep them usable, but never let
+// LocalSend or a live engine mask an explicit AirDrop service fault.
+fn radio_notice(wifi: &serde_json::Value, version: u64) -> Option<(&'static str, u32)> {
+    if wifi["lanOnly"] == true {
+        return None;
+    }
+    if wifi["radio"] == "service_stopped" || (wifi.is_null() && version > 0) {
+        Some(("status.noService", RED))
+    } else if wifi["radio"] == "error" {
+        Some(("status.error", RED))
+    } else if network::station_rejoining(wifi) {
+        Some(("mode.rtw8922.rejoining", SUB))
+    } else {
+        None
+    }
+}
+
+#[::core::prelude::v1::test]
+fn fixed_station_incompatible_wifi_explains_the_live_link_without_network_names() {
+    let mut frame = serde_json::json!({
+        "mode":"concurrent","radio":"error","fixedStation":true,
+        "stationMismatch":{"security":"WPA3","channel":36},"ssid":"private-name"
+    });
+    let message = radio_detail(&frame, "old message".into());
+    for word in ["WPA3", "36", "WPA2", "44", "149"] {
+        assert!(message.contains(word), "{message}");
+    }
+    assert!(!message.contains("private-name"));
+    frame["stationMismatch"] = serde_json::json!({"security":"sensitive","channel":0});
+    let unknown = radio_detail(&frame, "old message".into());
+    assert!(!unknown.contains("sensitive") && unknown.contains('?'));
+    for (key, v) in [("mode", serde_json::json!("ondemand")),
+                     ("radio", serde_json::json!("on")),
+                     ("fixedStation", serde_json::json!(false))] {
+        let mut other = frame.clone();
+        other[key] = v;
+        assert_eq!(radio_detail(&other, "unrelated".into()), "unrelated");
+    }
+}
+
+fn radio_detail(wifi: &serde_json::Value, detail: String) -> String {
+    if let Some((security, channel)) = network::station_mismatch(wifi) {
+        let channel = channel.map_or_else(|| "?".to_owned(), |ch| ch.to_string());
+        return L::f("mode.rtw8922.network", &[&security, &channel]);
+    }
+    match (detail.as_str(), L::code()) {
+        ("RTL8922AE Wi-Fi rejoin timed out", _) if wifi["fixedStation"] == true => L::t("mode.rtw8922.timeout"),
+        ("DMA memory is fragmented. Restart Windows and try again.", "zh") =>
+            "低地址内存碎片过多，无法分配 DMA 缓冲区。请重启 Windows 后重试。".to_owned(),
+        ("DMA memory is fragmented. Restart Windows and try again.", "zh-Hant") =>
+            "低位址記憶體碎片過多，無法分配 DMA 緩衝區。請重新啟動 Windows 後再試。".to_owned(),
+        ("DMA memory is fragmented. Restart Windows and try again.", "th") =>
+            "หน่วยความจำ DMA กระจัดกระจาย ให้รีสตาร์ต Windows แล้วลองอีกครั้ง".to_owned(),
+        _ => detail,
+    }
+}
+
+#[::core::prelude::v1::test]
+fn concurrent_fault_wins_over_other_online_protocols_until_recovered() {
+    let mut s = live::Snapshot::default();
+    s.online = true;
+    s.protocols = vec!["localsend".to_string()];
+    s.version = 1;
+    s.wifi = serde_json::json!({
+        "mode":"concurrent", "fixedStation":true, "radio":"error",
+        "detail":"RTL8922AE Wi-Fi rejoin timed out"
+    });
+    assert_eq!(radio_notice(&s.wifi, s.version), Some(("status.error", RED)));
+    assert_eq!(radio_detail(&s.wifi, s.wifi["detail"].as_str().unwrap().into()), L::t("mode.rtw8922.timeout"));
+    assert_eq!(radio_detail(&s.wifi, "radio exited".into()), "radio exited");
+    s.wifi["radio"] = serde_json::json!("on");
+    s.wifi["stationRejoining"] = serde_json::json!(true);
+    assert_eq!(radio_notice(&s.wifi, s.version), Some(("mode.rtw8922.rejoining", SUB)));
+    s.wifi["stationRejoining"] = serde_json::json!(false);
+    assert_eq!(radio_notice(&s.wifi, s.version), None);
+    s.wifi = serde_json::json!({"radio":"service_stopped"});
+    assert_eq!(radio_notice(&s.wifi, s.version), Some(("status.noService", RED)));
+    s.wifi["lanOnly"] = serde_json::json!(true);
+    assert_eq!(radio_notice(&s.wifi, s.version), None);
+    s.wifi = serde_json::Value::Null;
+    assert_eq!(radio_notice(&s.wifi, s.version), Some(("status.noService", RED)));
+    assert_eq!(radio_notice(&s.wifi, 0), None);
+}
+
 // Keep the drawing and the two caption lines in one composition. The
 // lowest avatar replaces the search copy, without moving either guide.
 const TOP_INSET: f32 = 24.;
@@ -909,25 +993,17 @@ impl Ui {
         if self.channels_closed() {
             return Some((L::t("status.off"), L::t("radar.offHint"), SUB));
         }
-        if radio == Some("service_stopped") || (wifi.is_null() && self.state.version > 0) {
-            return Some((L::t("status.noService"), L::t("radar.serviceHint"), RED));
-        }
-        if radio == Some("error") {
-            let detail = wifi["detail"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| self.state.error.clone());
-            let detail = match (detail.as_str(), L::code()) {
-                ("DMA memory is fragmented. Restart Windows and try again.", "zh") =>
-                    "低地址内存碎片过多，无法分配 DMA 缓冲区。请重启 Windows 后重试。".to_owned(),
-                ("DMA memory is fragmented. Restart Windows and try again.", "zh-Hant") =>
-                    "低位址記憶體碎片過多，無法分配 DMA 緩衝區。請重新啟動 Windows 後再試。".to_owned(),
-                ("DMA memory is fragmented. Restart Windows and try again.", "th") =>
-                    "หน่วยความจำ DMA กระจัดกระจาย ให้รีสตาร์ต Windows แล้วลองอีกครั้ง".to_owned(),
-                _ => detail,
+        if let Some((key, color)) = radio_notice(wifi, self.state.version) {
+            let detail = match key {
+                "status.noService" => L::t("radar.serviceHint"),
+                "status.error" => radio_detail(wifi, wifi["detail"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| self.state.error.clone())),
+                _ => String::new(),
             };
-            return Some((L::t("status.error"), detail, RED));
+            return Some((L::t(key), detail, color));
         }
         if let Some(hint) = self.airdrop_hint() {
             return Some(hint);

@@ -42,6 +42,9 @@ fn channel_tip(wifi: &serde_json::Value, demo: bool) -> String {
     if !demo && (wifi.is_null() || wifi["radio"] == "service_stopped") {
         return L::t("status.noService");
     }
+    if let Some(key) = network::station_notice(wifi) {
+        return L::t(key);
+    }
     if wifi["mode"] == "off" {
         return L::t("pill.off");
     }
@@ -141,11 +144,15 @@ impl Ui {
                 .child(txt(16., y + 48., 226., L::t("lan.noAir"), 12., SUB));
             y += 96.;
         } else {
-        let mode = wifi["mode"]
+        let mode = network::selected_mode(wifi)
             .as_str()
             .unwrap_or(if self.demo { "concurrent" } else { "off" });
         for (i, key) in mode_picture::ORDER.into_iter().enumerate() {
-            let label = L::t(&format!("mode.{key}"));
+            let label = if key == "concurrent" {
+                L::t(network::concurrent_key(wifi))
+            } else {
+                L::t(&format!("mode.{key}"))
+            };
             let on = key == mode;
             let enabled = on || mode_picture::selectable(wifi, key);
             let mut row = at(12., y, 238., 32.).shape(Part::Chip, 6.).child(
@@ -177,7 +184,13 @@ impl Ui {
             y += 32.;
         }
         let tip = mode_picture::fallback(wifi)
-            .map_or_else(|| L::t(&format!("mode.{mode}.hint")), L::t);
+            .map_or_else(|| {
+                if mode == "concurrent" && wifi["fixedStation"] == true {
+                    L::t("mode.rtw8922.hint")
+                } else {
+                    L::t(&format!("mode.{mode}.hint"))
+                }
+            }, L::t);
         let tip = forms::wrap_hint(cx, tip, 206.);
         let tip_h = forms::height(cx, &tip, 206.);
         menu = menu.child(forms::note(40., y + 4., 206., tip_h, tip));
@@ -278,6 +291,12 @@ mod tests {
         frame["modeChanging"] = json!(true);
         assert_eq!(channel_tip(&frame, false), "正在切换…");
         assert_eq!(channel_tip(&json!(null), false), "服务未运行");
+        let wait = json!({"fixedStation":true,"stationRestorePending":true,"mode":"off","radio":"off"});
+        assert_eq!(channel_tip(&wait, false), L::t("mode.rtw8922.wait"));
+        let retry = json!({"fixedStation":true,"mode":"concurrent","radio":"error"});
+        assert_eq!(channel_tip(&retry, false), L::t("mode.rtw8922.retry"));
+        let repairing = json!({"fixedStation":true,"mode":"concurrent","radio":"on","stationRejoining":true});
+        assert_eq!(channel_tip(&repairing, false), L::t("mode.rtw8922.rejoining"));
     }
 
     #[test]

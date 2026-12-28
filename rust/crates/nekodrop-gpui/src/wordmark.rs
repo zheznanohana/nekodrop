@@ -54,6 +54,7 @@ struct Facts {
     no_card: bool,
     mode_off: bool,
     switching: bool,
+    rejoining: bool,
     no_service: bool,
     issue: bool,
     radio: String,
@@ -106,6 +107,7 @@ fn resting(f: &Facts) -> (Mood, Option<&'static str>) {
     match f.radio.as_str() {
         "error" => (Trouble, Some("status.error")),
         "starting" => (Waking, Some("status.starting")),
+        _ if f.rejoining => (Waking, Some("mode.rtw8922.rejoining")),
         _ if !f.receive => (Wink, Some("recv.off")),
         "on" | "ready" if f.air || f.others => ready,
         "on" | "ready" => (Waking, Some("pill.waiting")),
@@ -538,6 +540,7 @@ impl Ui {
             no_card: wifi["card"].as_str() == Some(""),
             mode_off: mode == "off",
             switching: wifi["modeChanging"] == true,
+            rejoining: network::station_rejoining(wifi),
             no_service: wifi.is_null() || wifi["radio"] == "service_stopped",
             issue: self.state.airdrop_issue.is_some(),
             radio: wifi["radio"].as_str().unwrap_or_default().to_owned(),
@@ -631,6 +634,9 @@ mod tests {
         is(Facts { closed: true, ..up() }, Mood::Asleep, Some("pill.off"));
         is(Facts { loading: true, ..up() }, Mood::Waking, Some("status.starting"));
         is(Facts { switching: true, ..up() }, Mood::Waking, Some("mode.switching"));
+        is(Facts { demo: true, rejoining: true, ..up() }, Mood::Ready, None);
+        is(Facts { preview: true, ..up() }, Mood::Ready, Some("pill.preview"));
+        is(Facts { rejoining: true, ..up() }, Mood::Waking, Some("mode.rtw8922.rejoining"));
         is(Facts { issue: true, ..up() }, Mood::Trouble, Some("pill.airPaused"));
         is(Facts { radio: "error".into(), ..up() }, Mood::Trouble, Some("status.error"));
         is(Facts { radio: "off".into(), ..up() }, Mood::Drowsy, Some("pill.standby"));
