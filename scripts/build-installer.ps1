@@ -12,17 +12,20 @@
 # build\downloads already holds.
 # -ClientBackend wpf is only for Phase 4 rollback. Never publish its output as Rust.
 param([switch]$Offline, [switch]$BundleFirmware, [string]$TapVersion = '9.24.7-I601',
-      [ValidateSet('rust','wpf')][string]$ClientBackend = 'rust', [switch]$CiRust)
+      [ValidateSet('rust','wpf')][string]$ClientBackend = 'rust', [switch]$CiRust,
+      [switch]$Rtw8922Sta)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\toolchain.ps1"
 $repo = Split-Path $PSScriptRoot -Parent
 $wpf = $ClientBackend -eq 'wpf'
+# No prebuilt release components: always build a matched pair.
+if ($Rtw8922Sta -and ($wpf -or $CiRust)) { throw '-Rtw8922Sta requires a native build from source' }
 # Only the workflow may supply binaries from its parallel prerequisite jobs.
 if ($CiRust -and ($wpf -or $env:GITHUB_ACTIONS -ne 'true' -or !$env:GITHUB_RUN_ID)) {
   throw '-CiRust requires a GitHub Actions native build'
 }
 if ($CiRust -and ($Offline -or $BundleFirmware)) { throw '-CiRust does not carry the radio firmware' }
-$stageName = if ($wpf) { 'stage-wpf' } else { 'stage' }
+$stageName = if ($wpf) { 'stage-wpf' } elseif ($Rtw8922Sta) { 'stage-rtw8922' } else { 'stage' }
 $stage = Join-Path "$repo\build" $stageName
 if ($wpf -and -not (Test-Path -LiteralPath "$repo\app\client\NekoDrop.csproj" -PathType Leaf)) {
   throw 'This checkout does not contain the Phase 4 WPF rollback client.'
@@ -40,7 +43,7 @@ if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -F
 New-Item -ItemType Directory -Force $stage, $downloads | Out-Null
 
 # The workflow builds these in a job of its own, next to the client, and puts them in place.
-if (!$CiRust) { & "$PSScriptRoot\build-radios.ps1" }
+if (!$CiRust) { & "$PSScriptRoot\build-radios.ps1" -Rtw8922Sta:$Rtw8922Sta }
 foreach ($built in & "$PSScriptRoot\build-radios.ps1" -List) {
   if (!(Test-Path -LiteralPath "$repo\$built" -PathType Leaf)) { throw "Missing radio build output: $built" }
 }
@@ -192,7 +195,7 @@ elseif (!$CiRust) {
 }
 
 'Rust service and protocol workers'
-if (!$CiRust) { & "$PSScriptRoot\build-rust-client.ps1" -Wpf:$wpf }
+if (!$CiRust) { & "$PSScriptRoot\build-rust-client.ps1" -Wpf:$wpf -Rtw8922Sta:$Rtw8922Sta }
 if ($wpf) {
 Copy-Item "$repo\rust\target\release\nekodrop-airdrop.exe" "$stage\nekodrop-airdrop.exe" -Force
 Copy-Item "$repo\rust\target\release\nekodrop-flclash-link.exe" "$stage\nekodrop-flclash-link.exe" -Force
@@ -260,6 +263,21 @@ if ($LASTEXITCODE -ne 0) { throw 'Rust nekodrop-cli manifest verification failed
   foreach ($binary in 'nekodrop-engine.exe','nekodrop-huaweishare.exe') {
     & "$stage\$binary" --selftest
     if ($LASTEXITCODE) { throw "$binary self-test failed" }
+  }
+  if ($Rtw8922Sta) {
+    # Validate the staged multi-call service and daemon, not just the build options.
+    $caps = & "$stage\radio\nekodrop-radio-rtw89.exe" --station-capability
+    if ($LASTEXITCODE -or "$caps" -cne 'rtw8922-sta-v1') { throw 'Missing RTW89 station daemon' }
+    $cards = & "$stage\nekodrop-engine.exe" service --dump-profiles | ConvertFrom-Json
+    if ($LASTEXITCODE) { throw 'Could not inspect packaged service' }
+    foreach ($dev in '8922','892B') {
+      $id = "PCI\VEN_10EC&DEV_$dev"
+      $card = @($cards.cards | Where-Object { $_.hardwareId -eq $id -and !$_.pluginId })
+      if ($card.Count -ne 1 -or $card[0].concurrent -ne ($dev -eq '8922')) {
+        throw "Incorrect packaged profile: $id"
+      }
+    }
+    'PASS: packaged RTL8922AE station / RTL8922AE-VS On-Demand'
   }
   & "$stage\nekodrop-engine.exe" cli verify-manifests "$repo"
   if ($LASTEXITCODE) { throw 'Manifest verification failed' }
@@ -336,9 +354,10 @@ $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\P
 if ($iscc) {
   $defines = @()
   if ($wpf) { $defines += '/DWpfRollback' }
+  if ($Rtw8922Sta) { $defines += '/DRtw8922Sta' }
   & $iscc @defines "$repo\installer\nekodrop.iss" | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed ($LASTEXITCODE)" }
-  $pattern = if ($wpf) { 'rollback-wpf-*-setup.exe' } else { 'nekodrop-*-setup.exe' }
+  $pattern = if ($wpf) { 'rollback-wpf-*-setup.exe' } elseif ($Rtw8922Sta) { 'experimental-rtw8922-nekodrop-*-setup.exe' } else { 'nekodrop-*-setup.exe' }
   Get-ChildItem "$repo\build\$pattern" | Select-Object Name, Length
 } else {
   $iss = "$repo\installer\nekodrop.iss"
@@ -346,7 +365,7 @@ if ($iscc) {
     Select-Object -First 1
   if (-not $definition) { throw "Could not parse #define AppVersion from $iss" }
   $appVersion = $definition.Matches[0].Groups[1].Value
-  $prefix = if ($wpf) { 'rollback-wpf' } else { 'nekodrop' }
+  $prefix = if ($wpf) { 'rollback-wpf' } elseif ($Rtw8922Sta) { 'experimental-rtw8922-nekodrop' } else { 'nekodrop' }
   $zip = "$repo\build\$prefix-$appVersion-windows-x64.zip"
   Compress-Archive "$stage\*" $zip -Force
   "Inno Setup not found: made $zip instead (unzip, then run install.ps1 as administrator)."

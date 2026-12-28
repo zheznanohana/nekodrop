@@ -284,6 +284,34 @@ jobs:
             }
           }
           Write-Output "PASS: --dump-radio-launches parity ($($rsOut.Count) lines identical)"
+      - name: Check opt-in station tests and isolate all other launch plans
+        shell: pwsh
+        run: |
+          $service = '.\rust\target\release\nekodrop-service.exe'
+          $before = & $service --dump-radio-launches
+          if ($LASTEXITCODE) { throw 'Default launch dump failed' }
+          cargo test --release --locked --manifest-path rust/Cargo.toml -p nekodrop-service --features rtw8922-sta
+          if ($LASTEXITCODE) { throw 'Station tests failed' }
+          cargo build --locked --release --manifest-path rust/Cargo.toml -p nekodrop-service --features rtw8922-sta
+          if ($LASTEXITCODE) { throw 'Station build failed' }
+          & $service --selftest
+          if ($LASTEXITCODE) { throw 'Station selftest failed' }
+          $after = & $service --dump-radio-launches
+          if ($LASTEXITCODE -or $before.Count -ne $after.Count) { throw 'Station launch count mismatch' }
+          $target = $false
+          $changed = 0
+          for ($i = 0; $i -lt $before.Count; ++$i) {
+            $line = $before[$i]
+            if ($line -notmatch '^ ') { $target = $line.StartsWith('10EC:8922 ') }
+            if ($target -and $line -match '^  ch(44|149) .* s1 ') {
+              if ($line -cnotmatch ' he80=-$') { throw "Unexpected smoke-test baseline: $line" }
+              $line = $line -replace ' he80=-$', ' --sta-config sta.conf he80=False'
+              $changed++
+            }
+            if ($line -cne $after[$i]) { throw "Unexpected station launch change at $($i+1): $($after[$i])" }
+          }
+          if (!$changed) { throw 'No station launches exercised' }
+          "PASS: $changed intended RTL8922AE changes, $($before.Count - $changed) unchanged launch lines"
   rtw89:
     if: github.event_name == 'pull_request'
     runs-on: windows-2025
@@ -294,7 +322,9 @@ jobs:
         run: .\scripts\fetch-deps.ps1 -Rtw89Only
       - name: Build RTL8922AE radio and self-test
         shell: pwsh
-        run: .\scripts\build-radio-rtw89.ps1
+        run: |
+          .\scripts\build-radio-rtw89.ps1
+          .\scripts\build-radio-rtw89.ps1 -Rtw8922Sta
   iwm:
     if: github.event_name == 'pull_request'
     runs-on: windows-2025

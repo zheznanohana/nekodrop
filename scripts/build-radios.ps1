@@ -2,7 +2,7 @@
 # build-installer.ps1 packages the results. In a release the workflow runs this
 # in its own job, at the same time as the client build.
 # -List only names the program files that must exist afterwards.
-param([switch]$List)
+param([switch]$List, [switch]$Rtw8922Sta)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $outputs = @(
@@ -22,7 +22,7 @@ if ($List) { return $outputs }
 'radio build (Realtek RTL8852BE/RTL8852CE and USB)'
 & "$PSScriptRoot\build-radio-rtl.ps1"
 'radio build (Realtek RTL8922AE)'
-& "$PSScriptRoot\build-radio-rtw89.ps1" | Out-Null
+& "$PSScriptRoot\build-radio-rtw89.ps1" -Rtw8922Sta:$Rtw8922Sta | Out-Null
 'radio build (Intel 9560 / 9260)'
 & "$PSScriptRoot\build-radio-iwm.ps1" | Out-Null
 'radio build (Qualcomm WCN7850)'
