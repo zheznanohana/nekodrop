@@ -211,6 +211,11 @@ impl AdapterCapabilities {
         min_bar_bytes: 0x100000,
         station_on_24ghz: true,
     };
+    pub const RTW8922: Self = Self {
+        supports_concurrent_wifi: cfg!(feature = "rtw8922-sta"),
+        station_on_24ghz: !cfg!(feature = "rtw8922-sta"),
+        ..Self::RTW89
+    };
     /// Qualcomm WCN7850 (FastConnect 7800, 17CB:1107): 2 MiB BAR0, on-demand AWDL VHT80.
     pub const QCA_WCN7850: Self = Self {
         supports_concurrent_wifi: false,
@@ -285,6 +290,15 @@ pub struct AdapterProfile {
 }
 
 impl AdapterProfile {
+    pub(crate) fn requires_fixed_station(&self) -> bool {
+        cfg!(feature = "rtw8922-sta")
+            && self.bus == RadioBus::Pci
+            && self.chip == ChipKind::Rtw89
+            && self.vendor_id == "10EC"
+            && self.device_id == "8922"
+            && self.capabilities.supports_concurrent_wifi
+    }
+
     /// The hardware ID Windows binds a driver to: `PCI\VEN_xxxx&DEV_yyyy` or `USB\VID_xxxx&PID_yyyy`.
     pub fn hardware_id(&self) -> String {
         hardware_id_of(self.bus, &self.vendor_id, &self.device_id)
@@ -711,7 +725,7 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             "Realtek",
             "RTL8922AE",
             ChipKind::Rtw89,
-            AdapterCapabilities::RTW89,
+            AdapterCapabilities::RTW8922,
             REALTEK_PROVIDERS,
             None,
         ),
@@ -1299,7 +1313,9 @@ pub fn manual_profile(instance_or_hw_id: &str, model_key: &str) -> Option<Adapte
     } else {
         m.chip
     };
-    let caps = if chip == ChipKind::Mt7927 {
+    let caps = if chip == ChipKind::Rtw89 && v == "10EC" && d == "8922" {
+        AdapterCapabilities::RTW8922
+    } else if chip == ChipKind::Mt7927 {
         AdapterCapabilities::MT7927
     } else if chip == ChipKind::Mt792x && matches!(d.as_str(), "7961" | "0608") {
         AdapterCapabilities::MTK_ONDEMAND

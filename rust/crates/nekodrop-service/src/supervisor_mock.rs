@@ -21,10 +21,24 @@ struct Sim {
     category_resets: u8,
     reset_failures: u8,
     current: Option<WlanNetwork>,
+    access_denied: bool,
     silent: bool,
+    tap_online: bool,
     no_gateway: bool,
     restore_fail: bool,
     fail_proxy: bool,
+    no_tap: bool,
+    tap_busy: bool,
+    wrong_tap: bool,
+    fail_firmware: bool,
+    stock_rtw89: bool,
+    fail_radio: bool,
+    fail_backup: bool,
+    #[cfg(test)]
+    after_backup: Option<fn(&mut Sim)>,
+    tap_id: Option<Uuid>,
+    interface_id: Option<Uuid>,
+    driver_problem: u32,
     proxy_changes_owner_on_failure: bool,
     stop_output: Option<Output>,
     on_stop: Option<Box<dyn FnOnce() + Send>>,
@@ -123,10 +137,9 @@ impl HardwareBackend for MockHardwareBackend {
     }
     fn find(&self, _: Option<&str>) -> Option<CardInfo> {
         self.record("find");
-        let (proxy, failed, provider) = {
-            let m = self.state();
-            (m.proxy, !m.proxy && m.code10 > 0, m.native_provider.clone())
-        };
+        let m = self.state();
+        let proxy = m.proxy;
+        let failed = !proxy && m.code10 > 0;
         Some(CardInfo {
             instance_id: "PCI\\mock".into(),
             hardware_id: self.profile.hardware_id(),
@@ -137,9 +150,9 @@ impl HardwareBackend for MockHardwareBackend {
                 "vendor".into()
             },
             inf_path: if proxy { "proxy.inf" } else { "vendor.inf" }.into(),
-            provider: provider.unwrap_or_else(|| "vendor".into()),
-            network_interface_id: Some(Uuid::nil()),
-            problem: if failed { 10 } else { 0 },
+            provider: m.native_provider.clone().unwrap_or_else(|| "vendor".into()),
+            network_interface_id: Some(m.interface_id.unwrap_or_else(Uuid::nil)),
+            problem: if failed { 10 } else { m.driver_problem },
             started: !failed,
         })
     }
@@ -174,21 +187,20 @@ impl HardwareBackend for MockHardwareBackend {
         }
         if private { Category::Private } else { Category::Public }
     }
-    fn native(&self, _: &CardInfo) -> Native {
+    fn native(&self, c: &CardInfo) -> Native {
         self.record("current");
-        self.record("profiles");
+        if !c.profile.requires_fixed_station() {
+            self.record("profiles");
+        }
         self.record("radio-state");
         self.record("windows-mac");
-        let (current, no_auto_saved) = {
-            let m = self.state();
-            (m.current.clone(), m.no_auto_saved)
-        };
+        let m = self.state();
         Native {
-            current_denied: false,
-            current,
+            current_denied: m.access_denied,
+            current: m.current.clone(),
             saved: vec![SavedProfile {
                 ssid: "Home".into(),
-                auto_connect: !no_auto_saved,
+                auto_connect: !m.no_auto_saved,
                 passphrase: Some("password".into()),
                 ..Default::default()
             }],
@@ -196,14 +208,50 @@ impl HardwareBackend for MockHardwareBackend {
             radio: Some(true),
         }
     }
+    fn supports_rtw8922_station(&self) -> bool {
+        self.record("station-capability");
+        !self.state().stock_rtw89
+    }
+    fn current_link(&self, _: &CardInfo) -> Option<WlanNetwork> {
+        self.record("link-only");
+        let m = self.state();
+        if m.access_denied {
+            return None;
+        }
+        let mut link = m.current.clone()?;
+        link.passphrase = None;
+        link.psk_hex = None;
+        Some(link)
+    }
+    fn native_ipv4_ready(&self, id: Uuid) -> bool {
+        self.record("native-ipv4");
+        let m = self.state();
+        m.interface_id == Some(id) && !m.no_gateway
+    }
     fn wired(&self) -> bool {
         self.record("wired");
         self.state().wired
     }
     fn backup(&self, _: &CardInfo) -> Result<()> {
         self.record("backup");
+        if self.state().fail_backup {
+            return Err("backup failed".into());
+        }
         self.record("save-ipv4");
         self.record("save-wake");
+        #[cfg(test)]
+        {
+            let mut m = self.state();
+            if let Some(change) = m.after_backup.take() {
+                change(&mut m);
+            }
+        }
+        Ok(())
+    }
+    fn ensure_firmware(&self, _: &CardInfo) -> Result<()> {
+        if self.state().fail_firmware {
+            return Err("firmware unavailable".into());
+        }
         Ok(())
     }
     fn bind_proxy(&self, _: &CardInfo) -> Result<()> {
@@ -261,8 +309,15 @@ impl HardwareBackend for MockHardwareBackend {
     }
     fn tap(&self) -> Option<Adapter> {
         self.record("tap");
+        let m = self.state();
+        if m.no_tap {
+            return None;
+        }
+        let id = m.tap_id.unwrap_or_else(|| Uuid::from_u128(10));
         Some(Adapter {
-            id: Uuid::from_u128(10),
+            id,
+            up: m.tap_busy,
+            radio_id: if m.wrong_tap { Uuid::from_u128(11) } else { id }.to_string(),
             ..Default::default()
         })
     }
@@ -291,6 +346,13 @@ impl HardwareBackend for MockHardwareBackend {
             Gateway::Alive(ip)
         }
     }
+    fn station_online(&self, id: Uuid, gateway: std::net::Ipv4Addr) -> bool {
+        self.record("station-online");
+        let m = self.state();
+        m.tap_online && !m.no_gateway && !m.wrong_tap
+            && m.tap_id.unwrap_or_else(|| Uuid::from_u128(10)) == id
+            && gateway == std::net::Ipv4Addr::new(192, 168, 1, 1)
+    }
     fn dns(&self, _: Uuid, _: Instant) {
         self.record("dns")
     }
@@ -298,6 +360,9 @@ impl HardwareBackend for MockHardwareBackend {
         self.record("radio");
         let mut m = self.state();
         m.last_launch = Some(launch);
+        if m.fail_radio {
+            return Err("radio failed to start".into());
+        }
         m.radio = true;
         m.generation = g;
         Ok(())
@@ -356,6 +421,40 @@ fn setup(cfg: ServiceConfig, chip: ChipKind) -> (Supervisor, Arc<MockHardwareBac
 fn sec(n: u64) -> Duration {
     Duration::from_secs(n)
 }
+
+#[test]
+fn intel_gateway_failure_still_uses_rejoin() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    h.state().current = Some(WlanNetwork {
+        ssid: "Home".into(),
+        channel: 44,
+        open: true,
+        ..Default::default()
+    });
+    s.boot();
+    s.tick(t);
+    h.state().awdl = true;
+    {
+        let mut inner = s.lock();
+        inner.state = RadioState::On;
+        inner.mode_changing = false;
+        inner.wifi_state("connected", "", false, t);
+    }
+    s.tick(t + sec(20));
+    h.state().silent = true;
+    h.state().tap_online = true;
+    for dt in [35, 50, 65, 80] {
+        s.tick(t + sec(dt));
+    }
+    assert!(!h.state().ops.iter().any(|op| op == "station-online"));
+    h.ordered(&["ping", "dns", "rejoin"]);
+    assert!(h.state().proxy);
+}
+
+#[cfg(all(test, feature = "rtw8922-sta"))]
+#[path = "supervisor_rtw8922_tests.rs"]
+mod rtw8922_tests;
+
 fn boot(s: &Supervisor, h: &MockHardwareBackend, t: Instant) {
     s.boot();
     s.tick(t);

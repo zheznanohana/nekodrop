@@ -112,10 +112,32 @@ impl SupervisorInner {
         }
         Some(std::borrow::Cow::Borrowed(line))
     }
-    fn fault(&mut self, detail: String, now: Instant) {
+    pub(super) fn fault(&mut self, detail: String, now: Instant) {
         self.state = RadioState::Error;
         self.detail = detail;
         self.mode_changing = false;
+        // A lost firmware ACK can leave the second identity partially applied.
+        // Return the card through the normal stop path instead of retrying it.
+        if self.fixed_concurrent() {
+            // Stable markers for the offline card lab. Do not include the
+            // process message, network name, addresses or config path.
+            if self.fixed_station_active() {
+                let reason = match self.detail.as_str() {
+                    "radio exited" => "radio-exit",
+                    "awdld exited" => "awdl-exit",
+                    "radio startup timed out" => "start-timeout",
+                    "RTL8922AE Wi-Fi association timed out" => "association-timeout",
+                    "RTL8922AE Wi-Fi gateway unavailable" if self.rt.fixed.missing => "gateway-missing",
+                    "RTL8922AE Wi-Fi gateway unavailable" => "gateway-silent",
+                    "RTL8922AE Wi-Fi rejoin timed out" => "gateway-timeout",
+                    "RTL8922AE AWDL reconnect timed out" => "awdl-timeout",
+                    "RTL8922AE cannot keep the current Wi-Fi connection" => "unsupported",
+                    _ => "other-fault",
+                };
+                self.note(format!("rtw8922-sta: {reason}"));
+            }
+            self.rt.hold = true;
+        }
         if self.rt.hold || self.rt.retries >= 5 {
             if !self.rt.hold {
                 if self.detail.to_ascii_lowercase().contains("dma")
@@ -152,7 +174,7 @@ impl SupervisorInner {
         )
     }
     /// Looks after the card once Windows has woken; true when that queued work.
-    fn wake_up(&mut self, at: Instant) -> bool {
+    fn wake_up(&mut self, at: Instant, now: Instant) -> bool {
         if self.rt.shutdown || self.rt.stopping {
             return false;
         }
@@ -167,7 +189,14 @@ impl SupervisorInner {
         if self.state == RadioState::Off || at < self.started_at + seconds(5) {
             return false;
         }
-        if self.rt.retained {
+        if self.fixed_concurrent() {
+            // Always restore Windows first. 'at' may precede a long sleep:
+            // start the bounded re-entry window on this worker tick instead.
+            let plan = resume::Reentry::after_sleep(self, now);
+            self.note("rtw8922-sta: resume");
+            self.mode(NetMode::Off, now);
+            self.rt.reentry = plan;
+        } else if self.rt.retained {
             self.stop()
         } else {
             self.rt.retries = 0;
@@ -208,7 +237,7 @@ impl SupervisorInner {
         if self.rt.pending.is_some() {
             return;
         }
-        if self.rt.woke.take().is_some_and(|at| self.wake_up(at)) {
+        if self.rt.woke.take().is_some_and(|at| self.wake_up(at, now)) {
             return;
         }
         if let Some(t) = self.rt.retry_at {
@@ -292,6 +321,44 @@ impl SupervisorInner {
             return;
         }
         if self.state != RadioState::On {
+            return;
+        }
+        if self.fixed_station_active() {
+            if let Some(deadline) = self.rt.fixed.verify_resume_by {
+                if self.rt.confirmed && self.awdl_attached && self.wifi == "connected" {
+                    self.rt.fixed.verify_resume_by = None;
+                    self.note("rtw8922-sta: resume-confirmed");
+                } else if now >= deadline {
+                    self.note("rtw8922-sta: resume-timeout");
+                    self.mode(NetMode::Off, now);
+                    return;
+                }
+            }
+            // The shared station has 15 s to associate. Probe a repaired link
+            // more often, without extending the deadline on repeated events,
+            // an absent route or an unresponsive gateway.
+            if self.rt.fixed.gateway.expired(now, seconds(50)) {
+                self.note(match self.rt.fixed.gateway {
+                    Repair::Waiting(start) if self.rt.joined.is_none_or(|j| j <= start) =>
+                        "rtw8922-sta: gateway-no-join",
+                    _ if self.rt.fixed.missing => "rtw8922-sta: gateway-no-route",
+                    _ => "rtw8922-sta: gateway-no-reply",
+                });
+                self.fault("RTL8922AE Wi-Fi rejoin timed out".into(), now);
+                return;
+            }
+            if self.rt.fixed.awdl.expired(now, seconds(15)) {
+                self.fault("RTL8922AE AWDL reconnect timed out".into(), now);
+                return;
+            }
+        }
+        // The pinned RTL8922AE experiment cannot scan for another AP. Allow
+        // the radio's 15 s association attempt, but do not hold the card forever.
+        if self.fixed_station_active() && self.wifi != "connected" {
+            let down = *self.rt.down.get_or_insert(now);
+            if age(now, down) > seconds(20) {
+                self.fault("RTL8922AE Wi-Fi association timed out".into(), now);
+            }
             return;
         }
         if age(now, self.started_at) > seconds(120) {
@@ -464,6 +531,12 @@ impl Supervisor {
                 }
                 Client { attached } => {
                     s.awdl_attached = *attached;
+                    if *attached && s.fixed_station_active() && s.rt.fixed.awdl.waiting()
+                        && !s.rt.fixed.awdl.expired(now, seconds(15))
+                    {
+                        s.rt.fixed.awdl = Repair::Used;
+                        s.note("rtw8922-sta: awdl-recovered");
+                    }
                     s.rt.version += 1
                 }
                 FactoryMac { mac } => {
@@ -745,7 +818,7 @@ impl Supervisor {
         let radio = need && self.hw.alive(true);
         let mut awdl = need && self.hw.alive(false);
         let start = {
-            let s = self.lock();
+            let mut s = self.lock();
             // RTL8821 family radios can apply PHY/RF tables for ~50 s before they
             // announce ready; awdld times out after ~15 s waiting for that
             // greeting, so start it only once the radio is ready. Faster cards
@@ -759,7 +832,7 @@ impl Supervisor {
                         | crate::card_catalog::ChipKind::Rtl8851Usb  // nekodrop: 8851BU bring-up is also slow
                 )
             });
-            need && radio
+            let can_start = need && radio
                 && !awdl
                 && (s.state == RadioState::On
                     || s.state == RadioState::Starting
@@ -767,8 +840,26 @@ impl Supervisor {
                         && !slow_start)
                 && s.rt.switch.is_none()
                 && !s.rt.retained
-                && s.rt.retry_at.is_none()
-                && !s.rt.awdl_started
+                && s.rt.retry_at.is_none();
+            // An exited AWDL child need not take down the user's working
+            // Internet link. Retry just that child once, and require a new
+            // pipe attachment. Never race an explicit return or a wake.
+            if can_start
+                && s.rt.awdl_started
+                && s.fixed_station_active()
+                && s.rt.wanted && s.rt.pending.is_none() && s.rt.woke.is_none()
+                && s.state == RadioState::On && s.wifi == "connected"
+                && s.rt.confirmed && s.rt.failures == 0
+                && s.rt.fixed.awdl == Repair::Available
+                && !s.rt.fixed.gateway.waiting()
+            {
+                s.rt.fixed.awdl = Repair::Waiting(now);
+                s.awdl_attached = false;
+                s.note("rtw8922-sta: awdl-restart");
+                true
+            } else {
+                can_start && !s.rt.awdl_started
+            }
         };
         if start {
             match self.start_awdl() {
@@ -790,6 +881,7 @@ impl Supervisor {
         if woke && self.lock().rt.pending.is_some() {
             self.log("Windows woke from sleep; checking the Wi-Fi card again")
         }
+        let reentry = self.poll_reentry(now);
         self.probe(now);
         self.log_notes();
         let (work, epoch, commands) = {
@@ -811,7 +903,9 @@ impl Supervisor {
         let result = match work {
             Some(Work::Launch(ch)) => {
                 self.lock().rt.awdl_started = false;
-                self.launch(epoch, ch, now)
+                let guard = reentry.filter(|(e, _, _)| *e == epoch)
+                    .map(|(_, target, after_sleep)| (target, after_sleep));
+                self.launch(epoch, ch, now, guard)
             }
             Some(Work::Return) => self.hand_back(epoch, now),
             Some(Work::Switch(resume)) => {
@@ -825,6 +919,7 @@ impl Supervisor {
             let mut s = self.lock();
             if s.rt.epoch == epoch {
                 if work == Some(Work::Return) {
+                    s.cancel_reentry();
                     s.rt.proxy_ready = false;
                     s.state = RadioState::Error;
                     s.rt.stopping = false;
