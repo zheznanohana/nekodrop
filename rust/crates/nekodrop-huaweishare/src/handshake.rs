@@ -161,7 +161,10 @@ pub async fn accept(stream: &mut TcpStream, me: &Identity) -> io::Result<(Sessio
         .ok_or_else(|| bad("invalid offer"))?;
     let count = usize::try_from(count).unwrap_or(0);
     if !(1..=crate::dfile::MAX_FILES).contains(&count) {
-        return Err(bad("unsupported number of files"));
+        let tags: Vec<_> = fields.iter().map(|(t, _)| *t).collect();
+        return Err(bad(format!(
+            "unsupported number of files (count={count}, total={total}, tags={tags:?})"
+        )));
     }
     Ok((
         session,

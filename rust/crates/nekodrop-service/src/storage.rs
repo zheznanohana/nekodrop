@@ -22,6 +22,46 @@ pub fn check(p: &Path) -> io::Result<()> {
         _ => Ok(()),
     }
 }
+pub fn verify_trusted_admin_owner(p: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{
+        IsWellKnownSid, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+        OWNER_SECURITY_INFORMATION, PSID,
+    };
+    check(p)?;
+    let path: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+    unsafe {
+        let mut owner: PSID = std::ptr::null_mut();
+        let mut sd = std::ptr::null_mut();
+        let status = GetNamedSecurityInfoW(
+            path.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut sd,
+        );
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let trusted = !owner.is_null()
+            && (IsWellKnownSid(owner, WinLocalSystemSid) != 0
+                || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0);
+        if !sd.is_null() {
+            LocalFree(sd);
+        }
+        if !trusted {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "path is not owned by LocalSystem or Administrators",
+            ));
+        }
+    }
+    Ok(())
+}
 pub fn secure_dir(p: &Path) -> io::Result<()> {
     check(p)?;
     if !p.exists() {

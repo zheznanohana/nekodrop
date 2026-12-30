@@ -61,14 +61,19 @@ fn apply_manual_card(cfg: &ServiceConfig) {
     card::set_manual_selection(cfg.manual_card.clone(), cfg.manual_model.clone());
 }
 
+fn load_system_radio_plugins(cfg: &ServiceConfig) -> RadioPluginHost {
+    if cfg.allow_unsigned_local_radio_plugins {
+        tracing::warn!(
+            "ignoring allowUnsignedLocalRadioPlugins in service.json: the SYSTEM service requires signed radio plugins"
+        );
+    }
+    RadioPluginHost::load_trusted(&RadioPluginHost::default_root(), None)
+}
+
 fn run_give_back() -> ExitCode {
     let cfg = ServiceConfig::load(&default_config_path());
     apply_manual_card(&cfg);
-    let plugins = RadioPluginHost::load(
-        &RadioPluginHost::default_root(),
-        cfg.allow_unsigned_local_radio_plugins,
-        None,
-    );
+    let plugins = load_system_radio_plugins(&cfg);
     let sup = Supervisor::new(cfg, &plugins);
     sup.shutdown();
     if sup.state() == supervisor::RadioState::Error {
@@ -192,11 +197,7 @@ pub fn run_from_args(args: Vec<String>) -> ExitCode {
 
     if args.iter().any(|a| a == "--dump-profiles") {
         let cfg = ServiceConfig::load(&default_config_path());
-        let plugins = RadioPluginHost::load(
-            &RadioPluginHost::default_root(),
-            cfg.allow_unsigned_local_radio_plugins,
-            None,
-        );
+        let plugins = load_system_radio_plugins(&cfg);
         println!(
             "{}",
             serde_json::to_string_pretty(&Supervisor::dump(&plugins)).unwrap()
@@ -279,11 +280,7 @@ async fn run_service_loop(
     .map_err(std::io::Error::other)??;
     let cfg_path = default_config_path();
     let cfg = ServiceConfig::load(&cfg_path);
-    let plugins = RadioPluginHost::load(
-        &RadioPluginHost::default_root(),
-        cfg.allow_unsigned_local_radio_plugins,
-        None,
-    );
+    let plugins = load_system_radio_plugins(&cfg);
     tracing::info!(
         "nekodrop-service (rust) starting: {} built-in profiles, {} radio plugin(s), {} broken",
         card_catalog::builtin_profiles().len(),

@@ -39,7 +39,9 @@ public sealed partial class Supervisor
         }
         catch (Exception) { }
         Say($"===== nekodrop service {version}; {windows}; mode {_cfg.Mode}, country \"{_cfg.Country}\" =====");
-        RadioPluginHost.Reload(_root, _cfg.AllowUnsignedLocalRadioPlugins, Say);
+        if (_cfg.AllowUnsignedLocalRadioPlugins)
+            Say("radio-plugin: ignoring AllowUnsignedLocalRadioPlugins in service.json; the SYSTEM service requires signed radio plugins");
+        RadioPluginHost.Reload(_root, allowUnsignedLocal: false, Say);
         try
         {
             Card.Manual = (_cfg.ManualCard, _cfg.ManualModel);

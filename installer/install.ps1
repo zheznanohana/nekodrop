@@ -1822,9 +1822,41 @@ if (-not $DryRun) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Missing native component: $required" }
   }
 }
+function Test-TrustedAdminOwner([string]$Path) {
+  try {
+    $sid = (Get-Acl -LiteralPath $Path).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    return $sid -in @('S-1-5-18', 'S-1-5-32-544')
+  } catch {
+    return $false
+  }
+}
+
+function Protect-PreExistingProgramDataDir([string]$Dir) {
+  if (-not (Test-Path -LiteralPath $Dir)) { return }
+  if ((Get-Item -LiteralPath $Dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    throw "Refusing reparse point: $Dir"
+  }
+  if (-not (Test-TrustedAdminOwner $Dir)) {
+    $quarantine = "$Dir.untrusted-$([DateTime]::UtcNow.ToString('yyyyMMddHHmmss'))"
+    Move-Item -LiteralPath $Dir -Destination $quarantine -Force
+    return
+  }
+  foreach ($child in @('radios', 'service.json')) {
+    $childPath = Join-Path $Dir $child
+    if (Test-Path -LiteralPath $childPath) {
+      if (((Get-Item -LiteralPath $childPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+          (-not (Test-TrustedAdminOwner $childPath))) {
+        $quarantine = "$childPath.untrusted-$([DateTime]::UtcNow.ToString('yyyyMMddHHmmss'))"
+        Move-Item -LiteralPath $childPath -Destination $quarantine -Force
+      }
+    }
+  }
+}
+
 # The setup runs this hidden: keep a log, and say what failed through the exit
 # code and install-error.txt, which the setup shows.
 $LogDir = Join-Path $env:ProgramData 'nekodrop'
+Protect-PreExistingProgramDataDir $LogDir
 New-Item -ItemType Directory -Force $LogDir | Out-Null
 if ((Get-Item -LiteralPath $LogDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
   throw "Refusing reparse point: $LogDir"

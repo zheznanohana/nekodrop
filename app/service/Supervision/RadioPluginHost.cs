@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 
 namespace NekoDrop.Service;
 
@@ -134,10 +136,13 @@ public static class RadioPluginHost
     }
 
     /// <summary>
-    /// Reloads radio plugins from trusted admin-locked directories ({installRoot}\radios and %ProgramData%\nekodrop\radios).
+    /// Reloads signed radio plugins from trusted admin-locked directories ({installRoot}\radios and %ProgramData%\nekodrop\radios).
+    /// Unsigned plugins are always rejected by the SYSTEM service even if requested via a data-file switch.
     /// </summary>
     public static IReadOnlyList<LoadedRadioPlugin> Reload(string installRoot, bool allowUnsignedLocal, Action<string>? log = null)
     {
+        if (allowUnsignedLocal)
+            log?.Invoke("radio-plugin: ignoring allowUnsignedLocal in SYSTEM service; signed plugins are required");
         var dirs = new[]
         {
             Path.Combine(installRoot, "radios"),
@@ -147,7 +152,7 @@ public static class RadioPluginHost
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var dir in dirs)
         {
-            foreach (var p in LoadFromDirectory(dir, allowUnsignedLocal, log))
+            foreach (var p in LoadFromDirectory(dir, allowUnsignedLocal: false, log, requireTrustedOwner: true))
             {
                 if (seenIds.Add(p.Manifest.Id)) result.Add(p);
                 else log?.Invoke($"radio-plugin: duplicate id '{p.Manifest.Id}' in {p.PluginDirectory} ignored");
@@ -185,7 +190,8 @@ public static class RadioPluginHost
         string radiosRoot,
         bool allowUnsignedLocal,
         Action<string>? log = null,
-        IEnumerable<string>? trustedPublicKeys = null)
+        IEnumerable<string>? trustedPublicKeys = null,
+        bool requireTrustedOwner = false)
     {
         var loaded = new List<LoadedRadioPlugin>();
         if (string.IsNullOrWhiteSpace(radiosRoot) || !Directory.Exists(radiosRoot)) return loaded;
@@ -193,6 +199,16 @@ public static class RadioPluginHost
         {
             log?.Invoke($"radio-plugin: refusing reparse point root '{radiosRoot}'");
             return loaded;
+        }
+        if (requireTrustedOwner)
+        {
+            var parentDir = Path.GetDirectoryName(Path.GetFullPath(radiosRoot));
+            if (!IsTrustedAdminOwner(radiosRoot, isDirectory: true) ||
+                (!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) && !IsTrustedAdminOwner(parentDir, isDirectory: true)))
+            {
+                log?.Invoke($"radio-plugin: refusing untrusted owner on plugin root '{radiosRoot}'");
+                return loaded;
+            }
         }
 
         foreach (var dir in Directory.EnumerateDirectories(radiosRoot).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
@@ -202,8 +218,18 @@ public static class RadioPluginHost
                 log?.Invoke($"radio-plugin: refusing reparse point plugin directory '{dir}'");
                 continue;
             }
+            if (requireTrustedOwner && !IsTrustedAdminOwner(dir, isDirectory: true))
+            {
+                log?.Invoke($"radio-plugin: refusing untrusted owner on plugin directory '{dir}'");
+                continue;
+            }
             var manifestPath = Path.Combine(dir, "radio.json");
             if (!File.Exists(manifestPath) || IsReparsePoint(manifestPath)) continue;
+            if (requireTrustedOwner && !IsTrustedAdminOwner(manifestPath, isDirectory: false))
+            {
+                log?.Invoke($"radio-plugin: refusing untrusted owner on '{manifestPath}'");
+                continue;
+            }
 
             try
             {
@@ -223,12 +249,22 @@ public static class RadioPluginHost
                     log?.Invoke($"radio-plugin '{manifest.Id}': missing or reparse-point executable '{manifest.Exe}'");
                     continue;
                 }
+                if (requireTrustedOwner && !IsTrustedAdminOwner(exePath, isDirectory: false))
+                {
+                    log?.Invoke($"radio-plugin '{manifest.Id}': untrusted owner on executable '{manifest.Exe}'; rejected");
+                    continue;
+                }
 
                 // Zero-trust signature gate (LocalSystem daemon).
                 var sigPath = Path.Combine(dir, "radio.json.sig");
                 bool verified = false;
                 if (File.Exists(sigPath) && !IsReparsePoint(sigPath))
                 {
+                    if (requireTrustedOwner && !IsTrustedAdminOwner(sigPath, isDirectory: false))
+                    {
+                        log?.Invoke($"radio-plugin '{manifest.Id}': untrusted owner on radio.json.sig; rejected");
+                        continue;
+                    }
                     var sigText = File.ReadAllText(sigPath);
                     verified = ServiceProtocol.VerifyEcdsaP256(manifestBytes, sigText, trustedPublicKeys);
                     if (!verified)
@@ -239,7 +275,7 @@ public static class RadioPluginHost
                 }
                 else if (!allowUnsignedLocal)
                 {
-                    log?.Invoke($"radio-plugin '{manifest.Id}': unsigned plugin rejected (enable AllowUnsignedLocalRadioPlugins in admin service.json for local development)");
+                    log?.Invoke($"radio-plugin '{manifest.Id}': unsigned plugin rejected (SYSTEM service requires signed radio plugins)");
                     continue;
                 }
 
@@ -299,6 +335,23 @@ public static class RadioPluginHost
             }
         }
         return loaded;
+    }
+
+    static bool IsTrustedAdminOwner(string path, bool isDirectory)
+    {
+        try
+        {
+            var owner = isDirectory
+                ? new DirectoryInfo(path).GetAccessControl().GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier
+                : new FileInfo(path).GetAccessControl().GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            return owner is not null &&
+                   (owner.IsWellKnown(WellKnownSidType.LocalSystemSid) ||
+                    owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid));
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     static bool IsReparsePoint(string path)

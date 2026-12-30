@@ -40,12 +40,49 @@ impl RadioPluginHost {
         base.join("nekodrop").join("radios")
     }
 
+    /// Production loader for the SYSTEM service: never loads unsigned radio plugins,
+    /// rejects reparse points, and requires LocalSystem or Administrators ownership
+    /// on the plugin root, its parent directory, and every plugin file.
+    pub fn load_trusted(root: &Path, trusted_keys: Option<&[&str]>) -> Self {
+        Self::load_with_options(root, false, true, trusted_keys)
+    }
+
     pub fn load(
         root: &Path,
         allow_unsigned_local: bool,
         trusted_keys: Option<&[&str]>,
     ) -> Self {
+        Self::load_with_options(root, allow_unsigned_local, false, trusted_keys)
+    }
+
+    fn load_with_options(
+        root: &Path,
+        allow_unsigned_local: bool,
+        require_trusted_owner: bool,
+        trusted_keys: Option<&[&str]>,
+    ) -> Self {
         let mut host = Self::default();
+        if !root.exists() {
+            return host;
+        }
+        if let Err(reason) = verify_path_trust(root, require_trusted_owner) {
+            host.broken.push(BrokenRadioPlugin {
+                folder: root.to_string_lossy().into_owned(),
+                reason: format!("refusing plugin root: {reason}"),
+            });
+            return host;
+        }
+        if require_trusted_owner {
+            if let Some(parent) = root.parent().filter(|p| p.exists()) {
+                if let Err(reason) = verify_path_trust(parent, true) {
+                    host.broken.push(BrokenRadioPlugin {
+                        folder: parent.to_string_lossy().into_owned(),
+                        reason: format!("refusing plugin parent directory: {reason}"),
+                    });
+                    return host;
+                }
+            }
+        }
         let Ok(entries) = std::fs::read_dir(root) else {
             return host;
         };
@@ -64,7 +101,13 @@ impl RadioPluginHost {
             if folder.starts_with('.') {
                 continue;
             }
-            match load_one(&dir, &folder, allow_unsigned_local, trusted_keys) {
+            match load_one(
+                &dir,
+                &folder,
+                allow_unsigned_local,
+                require_trusted_owner,
+                trusted_keys,
+            ) {
                 Ok(plugin) => host.plugins.push(plugin),
                 Err(reason) => host.broken.push(BrokenRadioPlugin { folder, reason }),
             }
@@ -80,13 +123,34 @@ impl RadioPluginHost {
     }
 }
 
+fn verify_path_trust(path: &Path, require_trusted_owner: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        if require_trusted_owner {
+            crate::storage::verify_trusted_admin_owner(path).map_err(|e| e.to_string())?;
+        } else {
+            crate::storage::check(path).map_err(|e| e.to_string())?;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, require_trusted_owner);
+    }
+    Ok(())
+}
+
 fn load_one(
     dir: &Path,
     folder: &str,
     allow_unsigned_local: bool,
+    require_trusted_owner: bool,
     trusted_keys: Option<&[&str]>,
 ) -> Result<LoadedRadioPlugin, String> {
+    verify_path_trust(dir, require_trusted_owner)
+        .map_err(|e| format!("untrusted plugin directory: {e}"))?;
     let manifest_path = dir.join("radio.json");
+    verify_path_trust(&manifest_path, require_trusted_owner)
+        .map_err(|e| format!("untrusted radio.json: {e}"))?;
     let raw_bytes =
         std::fs::read(&manifest_path).map_err(|e| format!("cannot read radio.json: {e}"))?;
     let raw_text =
@@ -103,6 +167,8 @@ fn load_one(
     let sig_path = dir.join("radio.json.sig");
     let signed = match std::fs::read_to_string(&sig_path) {
         Ok(sig) => {
+            verify_path_trust(&sig_path, require_trusted_owner)
+                .map_err(|e| format!("untrusted radio.json.sig: {e}"))?;
             if !verify_ecdsa_p256(&raw_bytes, &sig, trusted_keys) {
                 return Err("radio.json.sig failed ECDSA P-256 signature verification".into());
             }
@@ -111,8 +177,7 @@ fn load_one(
         Err(_) => {
             if !allow_unsigned_local {
                 return Err(
-                    "radio.json.sig missing (set allowUnsignedLocalRadioPlugins=true for local dev)"
-                        .into(),
+                    "radio.json.sig missing (SYSTEM service requires signed radio plugins)".into(),
                 );
             }
             false
@@ -130,12 +195,16 @@ fn load_one(
         .canonicalize()
         .map_err(|e| format!("cannot canonicalize plugin dir: {e}"))?;
     let candidate = dir.join(&manifest.entry.exe);
+    verify_path_trust(&candidate, require_trusted_owner)
+        .map_err(|e| format!("untrusted entry.exe: {e}"))?;
     let canon_exe = candidate
         .canonicalize()
         .map_err(|e| format!("entry.exe '{}' missing: {e}", manifest.entry.exe))?;
     if !canon_exe.starts_with(&canon_dir) {
         return Err("entry.exe escapes plugin directory".into());
     }
+    verify_path_trust(&canon_exe, require_trusted_owner)
+        .map_err(|e| format!("untrusted entry.exe: {e}"))?;
 
     let actual_sha =
         sha256_file(&canon_exe).map_err(|e| format!("cannot hash entry.exe: {e}"))?;
@@ -234,5 +303,37 @@ mod tests {
         let host_tampered = RadioPluginHost::load(tmp.path(), false, Some(&keys));
         assert!(host_tampered.plugins.is_empty());
         assert!(host_tampered.broken[0].reason.contains("SHA-256 mismatch"));
+    }
+
+    #[test]
+    fn load_trusted_never_accepts_unsigned_plugins_and_handles_missing_root() {
+        let tmp = test_tempdir("radio-host-trusted-");
+        let missing = tmp.path().join("does-not-exist");
+        let empty = RadioPluginHost::load_trusted(&missing, None);
+        assert!(empty.plugins.is_empty() && empty.broken.is_empty());
+
+        let plugin_dir = tmp.path().join("org.example.unsigned");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        let exe_path = plugin_dir.join("evil.exe");
+        std::fs::write(&exe_path, b"unsigned-payload").unwrap();
+        let exe_sha = nekodrop_contracts::service_protocol::sha256_hex(b"unsigned-payload");
+        let manifest_json = format!(
+            r#"{{
+              "api": 1,
+              "id": "org.example.unsigned",
+              "name": "Unsigned Radio",
+              "version": "1.0.0",
+              "publisher": "Untrusted",
+              "entry": {{ "exe": "evil.exe", "exeSha256": "{exe_sha}" }},
+              "hardware": [
+                {{ "bus": "usb", "vid": "0E8D", "pid": "7961", "driver": "winusb", "chipName": "MT7921U", "concurrent": false }}
+              ]
+            }}"#
+        );
+        std::fs::write(plugin_dir.join("radio.json"), &manifest_json).unwrap();
+
+        let trusted = RadioPluginHost::load_trusted(tmp.path(), None);
+        assert!(trusted.plugins.is_empty());
+        assert!(!trusted.broken.is_empty());
     }
 }
