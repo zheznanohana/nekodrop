@@ -17,6 +17,7 @@ fn manual_id(m: &ManualModel) -> String {
         "mt7925" => "7925",
         "mt7927" => "7927",
         "rtl8922ae" => "8922",
+        "rtl8852ae" => "8852",
         "rtl8832cu" => "0150",
         "wcn7850" => "1107",
         _ => "9999",
@@ -139,5 +140,10 @@ mod tests {
         assert!(a.iter().any(|l| l.contains("nekodrop-radio-mt.exe")));
         assert!(a.iter().any(|l| l.contains("nekodrop-radio-rtw89.exe")));
         assert!(a.iter().any(|l| l.contains("nekodrop-radio-qca.exe")));
+        assert!(a.iter().any(|l| l.contains("nekodrop-radio-rtw8852a.exe")));
+        let m: Vec<_> = a.iter().filter(|l| l.contains("Lenovo F0G00130CD / RTL8852AE")).collect();
+        assert!(!m.is_empty(), "RTL8852AE built-in profile and manual model are both dumped");
+        assert!(a.iter().any(|l| l.contains("nekodrop-radio-rtw8852a.exe 6 --width 20 he80=False")));
+        assert!(!a.iter().any(|l| l.contains("nekodrop-radio-rtw8852a.exe") && l.contains("--country")));
     }
 }

@@ -42,6 +42,10 @@ public enum ChipKind
     Rtl8851Usb,
     /// <summary>Realtek RTL8922AE: nekodrop-radio-rtw89.exe (rtw89radio/). Monitor and inject only.</summary>
     Rtw89,
+    /// <summary>Realtek RTL8852AE (10EC:8852, Lenovo F0G00130CD): the independent AX M1
+    /// daemon nekodrop-radio-rtw8852a.exe. Monitor and inject only, on demand, fixed
+    /// 2.4 GHz channel 6 at 20 MHz, legacy single stream, no aggregation/Block Ack/HE80.</summary>
+    Rtw8852a,
     /// <summary>MediaTek MT7902: nekodrop-radio-mt.exe (mtradio/, from Linux mt76), 5 GHz host station.</summary>
     Mt7902,
     /// <summary>MediaTek MT7925 / AMD RZ717: nekodrop-radio-mt.exe --mt7925 (Connac3 path), 5 GHz host station.</summary>
@@ -194,7 +198,7 @@ public static class RadioBackends
     public static RadioVendor VendorOf(ChipKind chip) => chip switch
     {
         ChipKind.Iwx or ChipKind.Iwm => RadioVendor.Intel,
-        ChipKind.Rtl8852 or ChipKind.Rtl8821 or ChipKind.Rtl8852Usb or ChipKind.Rtl8821Usb or ChipKind.Rtl8851Usb or ChipKind.Rtw89 => RadioVendor.Realtek,
+        ChipKind.Rtl8852 or ChipKind.Rtl8821 or ChipKind.Rtl8852Usb or ChipKind.Rtl8821Usb or ChipKind.Rtl8851Usb or ChipKind.Rtw89 or ChipKind.Rtw8852a => RadioVendor.Realtek,
         ChipKind.Mt7902 or ChipKind.Mt7925 or ChipKind.Mt792x or ChipKind.Mt7927 => RadioVendor.MediaTek,
         ChipKind.QcaWcn7850 => RadioVendor.Qualcomm,
         _ => throw new NotSupportedException($"no vendor for chip {chip}"),

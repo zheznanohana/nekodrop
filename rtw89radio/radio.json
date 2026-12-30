@@ -14,6 +14,7 @@
   },
   "adapters": [
     { "bus": "pcie", "vendorId": "10EC", "deviceId": "8922", "vendorName": "Realtek", "familyName": "RTL8922AE", "vendorProviderPatterns": ["Realtek"], "minBarBytes": "0x100000" },
-    { "bus": "pcie", "vendorId": "10EC", "deviceId": "892B", "vendorName": "Realtek", "familyName": "RTL8922AE-VS", "vendorProviderPatterns": ["Realtek"], "minBarBytes": "0x100000" }
+    { "bus": "pcie", "vendorId": "10EC", "deviceId": "892B", "vendorName": "Realtek", "familyName": "RTL8922AE-VS", "vendorProviderPatterns": ["Realtek"], "minBarBytes": "0x100000" },
+    { "bus": "pcie", "vendorId": "10EC", "deviceId": "8852", "vendorName": "Realtek", "familyName": "Lenovo F0G00130CD / RTL8852AE", "vendorProviderPatterns": ["Realtek"], "minBarBytes": "0x100000" }
   ]
 }

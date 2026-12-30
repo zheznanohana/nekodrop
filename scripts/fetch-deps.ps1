@@ -2,7 +2,7 @@
 #   winawdl         radio pipe, RTL8852CE radio, awdld (OWL), Wintun, AirDrop engine (MIT/GPL-2.0/GPL-3.0)
 #   devourer        winawdl's Realtek RTL8852CE user-mode radio library (GPL-2.0)
 #   ForbiddenItlwm  iwlwifi firmware and its licence (GPL-2.0 / Intel redistribution)
-#   linux-firmware  the MediaTek MT7902/MT7920/MT7921/MT7922/MT7925/MT7927, Realtek RTL8922AE, Qualcomm WCN7850, Intel 9560 (9000-series) and Intel BE200/BE201 firmware and their licences
+#   linux-firmware  the MediaTek MT7902/MT7920/MT7921/MT7922/MT7925/MT7927, Realtek RTL8922AE/RTL8852AE, Qualcomm WCN7850, Intel 9560 (9000-series) and Intel BE200/BE201 firmware and their licences
 #   anDrop          its Huawei Share runtime for the optional Huawei Share worker (GPL-3.0)
 #   WirDrop         its Apple ID sign-in (appleid.exe, appleid-anisette.exe) for Contacts Only (MIT)
 #   winlibs MinGW   GCC for awdld
@@ -36,6 +36,8 @@ $rtw89Firmware = @(
   @('rtw89/rtw8922a_fw-2.bin', '9CA08CD3098B954CC0D44EDD5C0B079877E5DD9B98D55CFEC1C302B41475D88C'),
   @('rtw89/rtw8922a_fw-3.bin', '484F496BC149706B92C7352925FEF4155FECB60BC61EC0F5C55A3B651ED915F4'),
   @('rtw89/rtw8922a_fw-4.bin', 'D11927F593C82879BD0437435475D7915A60932374747984B3DC906A23009DEA'),
+  @('rtw89/rtw8852a_fw.bin', '7EB1FE457F5A704B7A4F05A66C67CFA6AF2F1142566B640C8E402445D04B0159'),
+  @('rtw89/rtw8852a_fw-1.bin', 'FDB5513CF7372440D7980A61AA4B753B192B056734A978458AE4A4EF7F4B2C1E'),
   @('LICENSES/LICENCE.rtlwifi_firmware.txt', 'A61351665B4F264F6C631364F85B907D8F8F41F8B369533EF4021765F9F3B62E')
 )
 function Get-Rtw89Firmware {
@@ -45,7 +47,7 @@ function Get-Rtw89Firmware {
     Get-File "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$lfw/$($f[0])" `
              (Join-Path $rtw89Fw (Split-Path $f[0] -Leaf)) $f[1]
   }
-  "linux-firmware (Realtek RTL8922AE) @ $($lfw.Substring(0, 7))"
+  "linux-firmware (Realtek RTL8922AE/RTL8852AE) @ $($lfw.Substring(0, 7))"
 }
 
 $iwmFirmware = @(
