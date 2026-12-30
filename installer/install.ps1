@@ -1831,24 +1831,21 @@ function Test-TrustedAdminOwner([string]$Path) {
   }
 }
 
-function Protect-PreExistingProgramDataDir([string]$Dir) {
-  if (-not (Test-Path -LiteralPath $Dir)) { return }
-  if ((Get-Item -LiteralPath $Dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
-    throw "Refusing reparse point: $Dir"
+function Protect-UntrustedRadioPlugins([string]$Dir, [bool]$DirWasUntrusted, [string]$ServiceName) {
+  $radiosPath = Join-Path $Dir 'radios'
+  if (Test-Path -LiteralPath $radiosPath) {
+    $isReparse = [bool]((Get-Item -LiteralPath $radiosPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
+    if ($DirWasUntrusted -or $isReparse -or (-not (Test-TrustedAdminOwner $radiosPath))) {
+      $quarantine = "$radiosPath.untrusted-$([DateTime]::UtcNow.ToString('yyyyMMddHHmmss'))"
+      Move-Item -LiteralPath $radiosPath -Destination $quarantine -Force
+    }
   }
-  if (-not (Test-TrustedAdminOwner $Dir)) {
-    $quarantine = "$Dir.untrusted-$([DateTime]::UtcNow.ToString('yyyyMMddHHmmss'))"
-    Move-Item -LiteralPath $Dir -Destination $quarantine -Force
-    return
-  }
-  foreach ($child in @('radios', 'service.json')) {
-    $childPath = Join-Path $Dir $child
-    if (Test-Path -LiteralPath $childPath) {
-      if (((Get-Item -LiteralPath $childPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-          (-not (Test-TrustedAdminOwner $childPath))) {
-        $quarantine = "$childPath.untrusted-$([DateTime]::UtcNow.ToString('yyyyMMddHHmmss'))"
-        Move-Item -LiteralPath $childPath -Destination $quarantine -Force
-      }
+  $serviceJson = Join-Path $Dir 'service.json'
+  if ((Test-Path -LiteralPath $serviceJson) -and -not (Get-Service $ServiceName -ErrorAction SilentlyContinue)) {
+    $isReparse = [bool]((Get-Item -LiteralPath $serviceJson -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
+    if ($DirWasUntrusted -or $isReparse -or (-not (Test-TrustedAdminOwner $serviceJson))) {
+      $quarantine = "$serviceJson.untrusted-$([DateTime]::UtcNow.ToString('yyyyMMddHHmmss'))"
+      Move-Item -LiteralPath $serviceJson -Destination $quarantine -Force
     }
   }
 }
@@ -1856,7 +1853,7 @@ function Protect-PreExistingProgramDataDir([string]$Dir) {
 # The setup runs this hidden: keep a log, and say what failed through the exit
 # code and install-error.txt, which the setup shows.
 $LogDir = Join-Path $env:ProgramData 'nekodrop'
-Protect-PreExistingProgramDataDir $LogDir
+$script:ProgramDataWasUntrusted = (Test-Path -LiteralPath $LogDir) -and (-not (Test-TrustedAdminOwner $LogDir))
 New-Item -ItemType Directory -Force $LogDir | Out-Null
 if ((Get-Item -LiteralPath $LogDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
   throw "Refusing reparse point: $LogDir"
@@ -1886,6 +1883,9 @@ $CertSubject = 'CN=nekodrop driver (signed on this PC)'
 $TrustStores = 'Root', 'TrustedPublisher'
 $FirewallGroup = 'nekodrop AirDrop'
 $Service = 'NekoDropService'
+if (-not $DryRun) {
+  Protect-UntrustedRadioPlugins $LogDir $script:ProgramDataWasUntrusted $Service
+}
 
 function Step($what, [scriptblock]$do) {
   "  $what"
