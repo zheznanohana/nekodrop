@@ -1831,7 +1831,7 @@ function Test-TrustedAdminOwner([string]$Path) {
   }
 }
 
-function Protect-UntrustedRadioPlugins([string]$Dir, [bool]$DirWasUntrusted, [string]$ServiceName) {
+function Protect-UntrustedRadioPlugins([string]$Dir, [bool]$DirWasUntrusted) {
   $radiosPath = Join-Path $Dir 'radios'
   if (Test-Path -LiteralPath $radiosPath) {
     $isReparse = [bool]((Get-Item -LiteralPath $radiosPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
@@ -1841,7 +1841,7 @@ function Protect-UntrustedRadioPlugins([string]$Dir, [bool]$DirWasUntrusted, [st
     }
   }
   $serviceJson = Join-Path $Dir 'service.json'
-  if ((Test-Path -LiteralPath $serviceJson) -and -not (Get-Service $ServiceName -ErrorAction SilentlyContinue)) {
+  if (Test-Path -LiteralPath $serviceJson) {
     $isReparse = [bool]((Get-Item -LiteralPath $serviceJson -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
     if ($DirWasUntrusted -or $isReparse -or (-not (Test-TrustedAdminOwner $serviceJson))) {
       $quarantine = "$serviceJson.untrusted-$([DateTime]::UtcNow.ToString('yyyyMMddHHmmss'))"
@@ -1884,7 +1884,7 @@ $TrustStores = 'Root', 'TrustedPublisher'
 $FirewallGroup = 'nekodrop AirDrop'
 $Service = 'NekoDropService'
 if (-not $DryRun) {
-  Protect-UntrustedRadioPlugins $LogDir $script:ProgramDataWasUntrusted $Service
+  Protect-UntrustedRadioPlugins $LogDir $script:ProgramDataWasUntrusted
 }
 
 function Step($what, [scriptblock]$do) {
