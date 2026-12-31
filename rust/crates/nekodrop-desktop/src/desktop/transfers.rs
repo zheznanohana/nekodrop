@@ -617,10 +617,12 @@ impl Transfers {
                     "receiving":info.receiving,"receiveProgressKnown":info.total>0,"totalBytes":info.total}))
             });
             let model=p.model.to_lowercase();
-            // Display only. The ZR advertises a MacBook compatibility model.
+            // Display only. These cameras advertise a MacBook compatibility model;
+            // match their exact sender names so ordinary devices are not misread as cameras.
             let sender = p.ask.as_ref().map(|a| a.sender.as_str())
                 .filter(|name| !name.is_empty()).unwrap_or(&p.name);
-            let camera = p.protocol == "airdrop" && sender.starts_with("Nikon Z");
+            let camera = p.protocol == "airdrop"
+                && matches!(sender, "Nikon ZR" | "Nikon Zf" | "Nikon Z8" | "Nikon Z9");
             let kind=if camera {"camera"} else if model.contains("pad")||model.contains("tablet"){"tablet"}else if model.contains("book")||model.contains("laptop"){"laptop"}
                 else if model.contains("desktop")||model.contains("windows")||model.contains("imac"){"desktop"}else{"phone"};
             let mut status=match p.state.as_str(){
@@ -1978,23 +1980,14 @@ mod transfer_parity {
             ("airdrop", "Nikon ZR", "MacBookPro18,1", "camera"),
             ("airdrop", "Nikon ZR", "", "camera"),
             ("airdrop", "Nikon ZR", "iPhone16,1", "camera"),
-            ("airdrop", "Nikon ZR Pro", "MacBookPro18,1", "camera"),
-            ("airdrop", "Nikon Z f", "MacBookPro18,1", "camera"),
-            ("airdrop", "Nikon Z9", "MacBookPro18,1", "camera"),
-            ("airdrop", "Nikon Z8", "MacBookPro18,1", "camera"),
-            ("airdrop", "Nikon Z7", "MacBookPro18,1", "camera"),
-            ("airdrop", "Nikon Z7II", "MacBookPro18,1", "camera"),
-            ("airdrop", "Nikon Z6III", "MacBookPro18,1", "camera"),
-            ("airdrop", "Nikon Z6II", "MacBookPro18,1", "camera"),
-            ("airdrop", "Nikon Z6", "MacBookPro18,1", "camera"),
-            ("airdrop", "Nikon Z5II", "MacBookPro18,1", "camera"),
-            ("airdrop", "Nikon Z5", "MacBookPro18,1", "camera"),
             ("airdrop", "Nikon Zf", "MacBookPro18,1", "camera"),
-            ("airdrop", "Nikon Zfc", "MacBookPro18,1", "camera"),
-            ("airdrop", "Nikon Z70", "MacBookPro18,1", "camera"),
-            ("airdrop", "Nikon Z50II", "MacBookPro18,1", "camera"),
-            ("airdrop", "Nikon Z50", "MacBookPro18,1", "camera"),
-            ("airdrop", "Nikon Z30", "MacBookPro18,1", "camera"),
+            ("airdrop", "Nikon Z8", "MacBookPro18,1", "camera"),
+            ("airdrop", "Nikon Z9", "MacBookPro18,1", "camera"),
+            ("airdrop", "Nikon ZR Pro", "MacBookPro18,1", "laptop"),
+            ("airdrop", "Nikon Z f", "MacBookPro18,1", "laptop"),
+            ("airdrop", "Nikon Zoe Phone", "iPhone16,1", "phone"),
+            ("airdrop", "Nikon Zoe's iPhone", "iPhone16,1", "phone"),
+            ("airdrop", "Nikon Z70", "MacBookPro18,1", "laptop"),
             ("airdrop", "Studio", "Nikon ZR", "phone"),
             ("airdrop", "Canon EOS R5", "MacBookPro18,1", "laptop"),
             ("airdrop", "Nikon D850", "MacBookPro18,1", "laptop"),
