@@ -1107,7 +1107,7 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     let acknowledged = tokio::time::timeout(Duration::from_secs(10),
         conn.respond(200, &headers, &[])).await.is_ok_and(|r| r.is_ok());
     let ack_ms = (rx_start.elapsed() - finished).as_millis();
-    incoming.stored(&acc, &stored);
+    incoming.stored_upload(&acc, &stored, bytes, received, acknowledged);
     if !acknowledged { return false; }
     log::info!(
         "AirDrop RX bytes={bytes} receive_ms={} finish_ms={} ack_ms={} receive_MiB_s={:.1}",

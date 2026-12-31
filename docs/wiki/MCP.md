@@ -67,6 +67,21 @@ args = ["--stdio"]
 | 双端对测 · peer | 两台电脑分别开始测量，用同一文件来回各发一次 | 对照两端协议、方向、字节数和完成事件，用 Get-FileHash 比较 SHA-256 |
 | 手机或其他终端 · phone | 用手机发到电脑，再发回手机 | 电脑读取本机事件，用户在对端确认文件能打开、内容一致 |
 
+### 自动测试 AirDrop 接收
+
+通过本机 MCP 调用只读工具 `test_events`。发送前用空游标标记当前位置，确认 `busy` 为 false 后再发送。
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"test_events","arguments":{"cursor":""}}}
+```
+
+检查 `isError` 后把 `result.content[0].text` 解析为 JSON。下一次调用原样传回返回值里的 `cursor`。`more` 为 true 时立即翻页，否则可每秒查询一次。每个读取方独立保存游标，不受 `test_results` 的 32 条记录窗口限制。
+
+- 第 1 版每页最多 64 条事件，按 `seq` 递增排列。每条包含 `unix_ms`、接收进程分配的请求编号 `request` 和事件名 `event`。用相同编号关联 `asked`（文件数、链接数、预估总字节数）、`accepted` 和 `incoming`（进度采样，`done`、`total` 单位为字节）。
+- `stored` 表示本地已保存。文件上传还会返回 `bytes`、`receive_ms` 和 `ack_sent`（本机是否成功写出响应）。内联内容或旧接收进程可能返回空值。耗时大于零时，MB/s = bytes / (1000 × receive_ms)。另行核对文件哈希和发送端结果，即使写出响应失败也不要直接重发。
+- `declined`、`expired`、`left`、`cancelled`、`timeout`、`lost` 表示本笔未成功。空页或电脑空闲均不能单独证明传输完成。
+- 首次调用后，桌面端在内存中保留最近 512 条事件。读取落后导致记录被覆盖、接收进程或桌面重启、MCP 关闭后重开、桌面丢失事件时，旧游标查询返回 `gap: true` 和空游标。此轮结果待核实，下一笔发送前再标记起点。接口不返回文件名、路径、对端标识或原始错误信息。
+
 ## 网卡调优
 
 1. 用 `profile_export` 保存网卡、模式和当前参数。保持对端、方向、文件大小、距离不变，先做至少三轮基线测试。

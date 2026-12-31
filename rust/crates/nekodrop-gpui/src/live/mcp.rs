@@ -21,6 +21,7 @@ mod controls;
 pub(super) use controls::Pending;
 mod query;
 mod system;
+mod test_events;
 pub(crate) fn feedback_system() -> Value {
     system::capture()
 }
@@ -42,6 +43,7 @@ pub(super) struct Access {
     log_start: Option<u64>,
     evicted: Option<u64>,
     samples: std::collections::VecDeque<Value>,
+    test_events: Option<test_events::Journal>,
     trial_requested: bool,
     pub(super) buffers: buffers::Buffers,
 }
@@ -131,6 +133,7 @@ impl Access {
     }
     pub(super) fn gap(&mut self, d: &Desktop) {
         self.dropped += 1;
+        self.test_events = None;
         self.samples.clear();
         self.restore(d);
     }
@@ -172,6 +175,7 @@ impl Access {
         self.active_io.take();
         self.generation = self.generation.wrapping_add(1);
         if !on {
+            self.test_events = None;
             if let Some((t, _)) = self.listener.take() {
                 t.abort();
             }
@@ -283,6 +287,9 @@ impl Access {
         let args = &req["arguments"];
         let write = s.mcp.write && self.until.is_none_or(|t| Instant::now() < t);
         authorize(action, s.mcp.enabled, write)?;
+        if action == "test_events" {
+            return self.read_test_events(args, busy);
+        }
         let settings = d.core.settings().map_err(|_| "settings_unavailable")?;
         match action {
             "audit" => Ok(json!(self.audit)),
@@ -481,7 +488,7 @@ fn authorize(name: &str, on: bool, write: bool) -> Result<(), &'static str> {
     }
     match name {
         "overview" | "diagnostics" | "access" | "audit" | "history_query" | "log_query" | "buffer_status"
-        | "profile_export" | "theme_list" | "theme_get" | "theme_check" => Ok(()),
+        | "test_events" | "profile_export" | "theme_list" | "theme_get" | "theme_check" => Ok(()),
         "channel_trial" | "buffer_trial" | "repair_discovery" | "set_speed_display" | "undo"
         | "trial_start" | "trial_stop" | "save_report" | "theme_apply" | "theme_select"
             if write =>
@@ -590,6 +597,8 @@ mod tests {
 
     #[test]
     fn closed_and_readonly_are_enforced() {
+        assert!(authorize("test_events", false, true).is_err());
+        assert!(authorize("test_events", true, false).is_ok());
         assert!(authorize("overview", false, true).is_err());
         assert!(authorize("overview", true, false).is_ok());
         for k in [
@@ -691,6 +700,11 @@ pub(super) async fn exercise(
         panic!("permission change timed out")
     };
     // Fresh installation starts read-only. Explicit disable and re-enable still work.
+    let initial = call("test_events", json!({"cursor":""}));
+    assert_eq!(initial["isError"], false);
+    let initial: Value = serde_json::from_str(initial["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(initial["gap"], false);
+    assert_eq!(initial["events"], json!([]));
     assert_eq!(call("overview", json!({}))["isError"], false);
     assert_eq!(call("save_report", json!({}))["isError"], true);
     for tool in ["preferences_get","adapter_options","plugins_list","account_status","update_status"] {
@@ -700,7 +714,11 @@ pub(super) async fn exercise(
     assert_eq!(call("receive_answer",json!({"request":"absent","accept":true}))["isError"],true);
     set(false, false).await;
     assert_eq!(call("overview", json!({}))["isError"], true);
+    assert_eq!(call("test_events", json!({"cursor":""}))["isError"], true);
     set(true, false).await;
+    let stale = call("test_events", json!({"cursor":initial["cursor"]}));
+    let stale: Value = serde_json::from_str(stale["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(stale["gap"], true);
     assert_eq!(call("save_report", json!({}))["isError"], true);
     assert_eq!(call("save_report", json!({"path":"C:"}))["isError"], true);
     let view = call("overview", json!({}));

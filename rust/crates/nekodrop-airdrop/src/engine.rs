@@ -394,6 +394,15 @@ impl Incoming {
     }
 
     pub fn stored(&self, acc: &Accepted, names: &[Stored]) {
+        self.finish_store(acc, names, None);
+    }
+
+    pub(crate) fn stored_upload(&self, acc: &Accepted, names: &[Stored], bytes: u64,
+                                received: Duration, ack_sent: bool) {
+        self.finish_store(acc, names, Some((bytes, received, ack_sent)));
+    }
+
+    fn finish_store(&self, acc: &Accepted, names: &[Stored], upload: Option<(u64, Duration, bool)>) {
         if !self.finish_upload(acc) { return; }
         let preserve = self.settings.lock().unwrap_or_else(|e| e.into_inner()).preserve_timestamps;
         let mut times = Map::new();
@@ -414,6 +423,13 @@ impl Incoming {
                                 "peer": acc.addr(), "address": acc.addr()});
         if !times.is_empty() {
             fields["times"] = Value::Object(times);
+        }
+        // Keep timing tied to this request, even when another upload finishes
+        // concurrently or the response could not be written after committing.
+        if let Some((bytes, received, ack_sent)) = upload {
+            fields["bytes"] = json!(bytes);
+            fields["receive_ms"] = json!(received.as_millis());
+            fields["ack_sent"] = json!(ack_sent);
         }
         self.events.say("stored", fields);
     }
@@ -465,6 +481,25 @@ pub(crate) mod tests {
             .filter(|v| v["event"] == "lost")
             .map(|v| v["reason"].as_str().unwrap_or_default().to_string())
             .collect()
+    }
+
+    #[test]
+    fn stored_upload_keeps_timing_on_the_request_even_if_ack_failed() {
+        let (inc, buf) = incoming();
+        let (a, _) = inc.open(Value::Null, Value::Null, &[], &[], false, false, None, String::new(), None);
+        inc.answered(&a, "accepted");
+        inc.upload_started(Some(a.clone()), Some(42), None).unwrap();
+        inc.stored_upload(&a, &[], 42, Duration::from_millis(17), false);
+        inc.failed(&a, "late error");
+        let stored: Vec<Value> = String::from_utf8_lossy(&buf.lock().unwrap())
+            .lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|v| v["event"] == "stored").collect();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0]["id"], a.key.as_str());
+        assert_eq!(stored[0]["bytes"], 42);
+        assert_eq!(stored[0]["receive_ms"], 17);
+        assert_eq!(stored[0]["ack_sent"], false);
+        assert!(lost_reasons(&buf).is_empty());
     }
 
     #[test]

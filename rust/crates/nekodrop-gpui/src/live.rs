@@ -1290,7 +1290,10 @@ async fn run(
             recent.record(v);
             feedback.observe(v);
             engine_log.record(v);
-            if s.mcp.enabled{access.observe(v);}
+            if s.mcp.enabled {
+                access.observe(v);
+                access.record_test_event(v);
+            }
         }
         let mut heartbeat = false;
         match input {

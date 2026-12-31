@@ -54,6 +54,21 @@ Tell the assistant which devices you have. Use `test_begin` and `test_results` o
 - **peer:** start on both computers. Transfer one sample in each direction, compare stages and byte counts and verify both SHA-256 hashes.
 - **phone:** send a sample to the computer and back. Ask the user to open and verify it on the other device. Keep user confirmation separate from the local trace.
 
+### Automating AirDrop receive tests
+
+Use the read-only `test_events` tool on the existing local MCP connection. Before sending, call it with an empty cursor to mark the current position. Start only when `busy` is false.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"test_events","arguments":{"cursor":""}}}
+```
+
+Parse `result.content[0].text` as JSON after checking `isError`. Pass the returned `cursor` unchanged on the next call. Drain immediately while `more` is true, otherwise poll about once per second. Each reader has its own cursor. This tool works independently of the 32-entry `test_results` window.
+
+- Schema 1 returns up to 64 events in ascending `seq` order. Each event has `unix_ms`, `request` (a worker-local number) and `event`. Match the same request from `asked` (file and link counts, estimated `total`) through `accepted` and sampled `incoming` (`done`, `total` in bytes).
+- `stored` confirms local storage. For uploads it includes `bytes`, `receive_ms` and `ack_sent` (the local response write succeeded). These can be null for inline data or an older worker. For positive durations, MB/s = bytes / (1000 × receive_ms). Verify the file hash and sender separately, even if the ACK was written. Never resend solely because the ACK failed.
+- `declined`, `expired`, `left`, `cancelled`, `timeout` and `lost` end an unsuccessful request. An empty page or an idle desktop alone does not mean completion.
+- The desktop keeps the latest 512 events in memory after the first call. If a reader falls behind, the worker or desktop restarts, MCP is disabled and re-enabled, or the desktop loses events, the next read reports `gap: true` and a null cursor. Treat that run as inconclusive. Start a fresh observation before the next transfer. The tool omits names, paths, peer identifiers and raw errors.
+
 ## Tuning
 
 Save `profile_export`. Measure three or more baseline runs. Hold direction, device, distance and file size constant. From `overview`, choose one supported option (highThroughput, coexPlan, stationWifi6, fastUnlock or dataPlaneAccel). When idle, call `trial_start` with that key, current boolean baseline and lost_windows. Wait for radioTrial and radio readiness, then repeat the measurements. Compare median speeds with `compare_runs`. Repeat incomplete windows. End with `trial_stop` or let the service restore normal settings after 120 seconds. A 120-second cooldown follows. During a trial, choose Save in the assistant page to keep it. Use `channel_trial` for automatic channel selection (0), 6, 44 or 149.

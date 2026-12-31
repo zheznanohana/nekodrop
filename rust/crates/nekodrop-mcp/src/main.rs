@@ -114,6 +114,7 @@ fn host_reply(v: Value) -> Result<Value, &'static str> {
             Some("invalid_buffer") => "Use integers within the worker's buffer_status limits.",
             Some("busy") => "Wait for transfers and radio changes to finish.",
             Some("gap") => "Telemetry gap: repeat baseline.",
+            Some("invalid_test_cursor") => "Use an empty cursor to start or pass the previous test_events cursor unchanged.",
             Some("themes_off") => "Install the Themes module in nekodrop first.",
             Some("unknown_theme") => "No theme with this id. Read theme_list.",
             Some("theme_id") => "Give the theme its own id: letters, digits, - or _, and not a built-in id.",
@@ -182,6 +183,12 @@ fn tools() -> Value {
         "test_results",
         "Read local observations since test_begin. Check remote separately.",
         json!({}),
+        false,
+    );
+    add(
+        "test_events",
+        "Read local AirDrop receive events. Start with an empty cursor before sending, then pass back cursor. Drain while more is true. A gap invalidates the run. Stored is local only.",
+        json!({"cursor":{"type":"string","maxLength":57}}),
         false,
     );
     let channel = json!({"type":"integer","enum":[0,6,44,149]});
@@ -487,6 +494,18 @@ mod tests {
             .unwrap()
             .contains("add-wifi-card"));
     }
+    #[test]
+    fn test_events_is_read_only_and_requires_an_explicit_cursor() {
+        let all = tools();
+        let tool = all["tools"].as_array().unwrap().iter()
+            .find(|t| t["name"] == "test_events").unwrap();
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool["inputSchema"]["required"], json!(["cursor"]));
+        assert_eq!(invoke(&json!({"name":"test_events"})), Err("Invalid arguments"));
+        assert_eq!(invoke(&json!({"name":"test_events","arguments":{"cursor":"","write":true}})),
+                   Err("Invalid arguments"));
+    }
+
     #[test]
     fn handshake() {
         assert!(rpc(json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
