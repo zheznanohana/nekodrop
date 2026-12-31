@@ -12,6 +12,7 @@ const PAGE: usize = 64;
 pub(super) struct Journal {
     epoch: Uuid,
     tail: u64,
+    evicted_through: u64,
     rows: VecDeque<Value>,
 }
 
@@ -26,11 +27,23 @@ impl Access {
             Some("protocol.started" | "protocol.stopped") => self.test_events = None,
             Some("protocol.event") => {
                 let Some(mut row) = project(&frame["data"]) else { return };
+                // A sample supersedes only earlier progress for this request.
+                // Append with a fresh sequence so even readers that already saw
+                // the previous progress can observe the update. Preserve order
+                // across interleaved requests and never rewrite terminal events.
+                if row["event"] == "incoming" {
+                    if let Some(i) = journal.rows.iter().rposition(|old| {
+                        old["event"] == "incoming" && old["request"] == row["request"]
+                    }) {
+                        journal.rows.remove(i);
+                    }
+                }
                 journal.tail += 1;
                 row["seq"] = json!(journal.tail);
                 row["unix_ms"] = json!(now());
                 if journal.rows.len() == CAPACITY {
-                    journal.rows.pop_front();
+                    let old = journal.rows.pop_front().unwrap();
+                    journal.evicted_through = old["seq"].as_u64().unwrap();
                 }
                 journal.rows.push_back(row);
             }
@@ -45,7 +58,7 @@ impl Access {
         let (journal, after) = if cursor.is_empty() {
             // Do not collect until the first reader explicitly marks a start.
             let j = self.test_events.get_or_insert_with(|| Journal {
-                epoch: Uuid::new_v4(), tail: 0, rows: VecDeque::new(),
+                epoch: Uuid::new_v4(), tail: 0, evicted_through: 0, rows: VecDeque::new(),
             });
             (&*j, j.tail)
         } else {
@@ -53,14 +66,15 @@ impl Access {
             let epoch = Uuid::parse_str(epoch).map_err(|_| "invalid_test_cursor")?;
             let seq = seq.parse::<u64>().map_err(|_| "invalid_test_cursor")?;
             let Some(j) = &self.test_events else { return Ok(gap()) };
-            if epoch != j.epoch || seq > j.tail || j.tail - seq > j.rows.len() as u64 {
+            if epoch != j.epoch || seq > j.tail || seq < j.evicted_through {
                 return Ok(gap());
             }
             (j, seq)
         };
-        let offset = journal.rows.len() - (journal.tail - after) as usize;
+        // Sequence numbers are ordered but may be sparse after coalescing.
+        let offset = journal.rows.partition_point(|row| row["seq"].as_u64().unwrap() <= after);
         let rows: Vec<_> = journal.rows.iter().skip(offset).take(PAGE).collect();
-        let next = after + rows.len() as u64;
+        let next = rows.last().map_or(after, |row| row["seq"].as_u64().unwrap());
         Ok(json!({"schema":1, "gap":false, "busy":busy, "events":rows,
                   "cursor":format!("{}:{next}", journal.epoch), "more":next < journal.tail}))
     }
@@ -151,16 +165,44 @@ mod tests {
     }
 
     #[test]
-    fn progress_pages_and_gaps_are_explicit() {
+    fn long_interleaved_uploads_keep_terminals_and_refresh_progress_for_live_readers() {
         let mut a = Access::default();
         let start = read(&mut a, &json!(""));
-        for n in 0..CAPACITY {
-            emit(&mut a, json!({"event":"incoming","id":"r4","done":n}));
+        emit(&mut a, json!({"event":"asked","id":"r1"}));
+        emit(&mut a, json!({"event":"asked","id":"r2"}));
+        emit(&mut a, json!({"event":"incoming","id":"r1","done":0}));
+        let live = read(&mut a, &start["cursor"]);
+        for n in 1..=1024 {
+            emit(&mut a, json!({"event":"incoming","id":"r1","done":n}));
+            emit(&mut a, json!({"event":"incoming","id":"r2","done":n+1}));
+        }
+        let updates = read(&mut a, &live["cursor"]);
+        assert_eq!(updates["events"].as_array().unwrap().len(), 2);
+        assert_eq!(updates["events"][0]["done"], 1024);
+        assert_eq!(updates["events"][1]["done"], 1025);
+        emit(&mut a, json!({"event":"stored","id":"r1","bytes":1024,"ack_sent":true}));
+        emit(&mut a, json!({"event":"lost","id":"r2"}));
+        let all = read(&mut a, &start["cursor"]);
+        assert_eq!(all["gap"], false);
+        assert_eq!(all["events"].as_array().unwrap().len(), 6);
+        assert_eq!(all["events"][0]["event"], "asked");
+        let end = read(&mut a, &updates["cursor"]);
+        assert_eq!(end["events"][0]["ack_sent"], true);
+        assert_eq!(end["events"][1]["event"], "lost");
+        assert_eq!(end["cursor"], all["cursor"]);
+    }
+
+    #[test]
+    fn pages_and_gaps_are_explicit() {
+        let mut a = Access::default();
+        let start = read(&mut a, &json!(""));
+        for n in 1..=CAPACITY {
+            emit(&mut a, json!({"event":"lost","id":format!("r{n}")}));
         }
         let first = read(&mut a, &start["cursor"]);
         assert_eq!(first["more"], true);
         assert_eq!(first["events"].as_array().unwrap().len(), PAGE);
-        emit(&mut a, json!({"event":"stored","id":"r4"}));
+        emit(&mut a, json!({"event":"stored","id":"r999"}));
         let stale = read(&mut a, &start["cursor"]);
         assert_eq!(stale["gap"], true);
         assert!(stale["cursor"].is_null());
