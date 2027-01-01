@@ -18,6 +18,7 @@
 #include "../src/iwx_listener.h"
 #include "dma_runs.h"
 #include "../src/cards.h"
+#include "../src/so_gf_ba.h"
 #include "../src/fw.h"
 #include "awdl_policy.h"
 #include "coex_plan.h"
@@ -94,6 +95,12 @@ int main(int argc, char **argv) {
   static_assert(!cards::ty_tx_ba_offload(0x430, 256, true, 3));
   static_assert(!cards::ty_tx_ba_offload(0x420, 256, false, 3));
   static_assert(!cards::ty_tx_ba_offload(0x420, 256, true, 4));
+  static_assert(cards::so_gf_tx_ba_offload(true, 256, true, 3));
+  static_assert(!cards::so_gf_tx_ba_offload(false, 256, true, 3));
+  static_assert(!cards::so_gf_tx_ba_offload(true, 128, true, 3));
+  static_assert(!cards::so_gf_tx_ba_offload(true, 512, true, 3));
+  static_assert(!cards::so_gf_tx_ba_offload(true, 256, false, 3));
+  static_assert(!cards::so_gf_tx_ba_offload(true, 256, true, 4));
   static_assert(cards::is_ax201_sof_hr2(0x7AF0, 0x00748086, 0x430, 0x0010a100));
   static_assert(!cards::is_ax201_sof_hr2(0x7AF0, 0x00741028, 0x430, 0x0010a100));
   static_assert(!cards::is_ax201_sof_hr2(0x7AF0, 0x00740000, 0x430, 0x0010a100));
@@ -481,6 +488,18 @@ int main(int argc, char **argv) {
     }
   }
   {
+    // Match the radio family independently of the PCI subsystem.
+    if (!cards::select(0x7AF0, 0x370, 0x0010d000).so_gf ||
+        !cards::select(0x7A70, 0x430, 0x0010d000).so_gf ||
+        !cards::select(0x51F0, 0x430, 0x0010d000, 0x00941028).so_gf ||
+        cards::select(0x2725, 0x430, 0x0010d000).so_gf ||
+        cards::select(0x7A70, 0x430, 0x0010a100).so_gf ||
+        cards::select(0x51F0, 0x370, 0x1010d000).so_gf) {
+      std::printf("FAIL AX211 So/GF firmware TX BA family selection\n");
+      failures++;
+    }
+  }
+  {
     /* The Raptor Lake AX211 (issue #2): Linux's so_long_latency_imr parameters. */
     const CardInfo c = cards::select(0x7A70, 0x370, 0x0010d000);
     if (!c.known || !c.integrated || !c.imr || !c.low_latency_xtal || c.xtal_latency != 12000) {
@@ -652,6 +671,55 @@ int main(int argc, char **argv) {
       failures++;                                                                           \
     }                                                                                       \
   } while (0)
+    {
+      using Phase = SoGfBaProbe::State;
+      SoGfBaProbe probe;
+      unsigned calls = 0;
+      auto disable = [&] { ++calls; return true; };
+      auto burst = [&] {
+        for (unsigned i = 0; i < 64; ++i) probe.submitted();
+        probe.tick(100, 2, disable);
+      };
+      for (unsigned i = 0; i < 80; ++i) {
+        probe.submitted();
+        probe.tick(2000000ull * i, 0, disable);
+      }
+      CHECK(probe.state() == Phase::Sampling && !calls, "So/GF: sparse traffic does not time out");
+      probe = {};
+      burst();
+      probe.progress(1, 1, 1);
+      probe.progress(0, 0, 1);
+      probe.progress(0, 1, 0);
+      probe.tick(3000099, 0, disable);
+      CHECK(probe.state() == Phase::Waiting && !calls, "So/GF: wait for valid TID 0 BA progress");
+      probe.tick(3000100, 2, disable);
+      CHECK(probe.state() == Phase::Draining && !calls, "So/GF: drain before host ADDBA");
+      probe.progress(0, 1, 1);
+      probe.tick(5000000, 0, disable);
+      CHECK(probe.state() == Phase::Confirmed && !calls, "So/GF: late BA cancels handoff");
+      probe = {};
+      burst();
+      probe.tick(3000100, 2, disable);
+      probe.tick(3000200, 0, disable);
+      probe.progress(0, 1, 1);
+      probe.tick(9000000, 0, disable);
+      CHECK(probe.state() == Phase::Host && calls == 1, "So/GF: switch once, no return to firmware");
+      probe = {};
+      burst();
+      probe.tick(3000100, 1, disable);
+      probe.tick(4000100, 1, disable);
+      probe.tick(5000100, 0, disable);
+      CHECK(probe.state() == Phase::Singles && calls == 1, "So/GF: stuck ring prevents host negotiation");
+      probe = {};
+      burst();
+      probe.tick(3000100, 0, [] { return false; });
+      CHECK(probe.state() == Phase::Singles, "So/GF: refused disable leaves aggregation off");
+      probe = {};
+      probe.progress(0, 1, 1);
+      burst();
+      probe.tick(5000000, 0, disable);
+      CHECK(probe.state() == Phase::Confirmed && calls == 1, "So/GF: fresh association can confirm early");
+    }
     {
       const int cam = mld_cmd::virtual_mac_power(3, [](const auto &pm) {
         return sizeof(pm) == 20 && pm.id_and_color == 0 && pm.flags == 0 &&

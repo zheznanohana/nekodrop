@@ -1193,6 +1193,7 @@ bool IwxDevice::sta_rate_control() {
 }
 
 void IwxDevice::sta_leave() {
+  _sta_ba_probe = {};
   if (!_sta_phy_added && !_sta_mac_added && !_sta_binding_added && !_sta_link_added && !_sta_sta_added) return;
   if (use_mld()) {
     if (_be201_txagg && virtual_sta_concurrent() && healthy() && !listener_suspend("station leave"))
@@ -1438,11 +1439,20 @@ void IwxDevice::sta_leave() {
 }
 
 bool IwxDevice::sta_fw_ba() const {
-  // Discrete AX210 (Ty): TLC owns ADDBA. The 128-entry DMA fallback
-  // accepted the exchange on air but never produced a TX BA notification.
-  return _sta_tlc && gen3() && !use_mld() &&
-         cards::ty_tx_ba_offload(_hw_rev, _sta_aggq.count, _fw.has_capa(IWX_UCODE_TLV_CAPA_TLC_OFFLOAD),
-                                 cmd_version(IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD));
+  if (!_sta_tlc || !gen3() || use_mld()) return false;
+  // Let TLC own ADDBA on Ty and integrated So/GF. Keep the 128-entry
+  // DMA fallback on host ADDBA: on Ty it produced no TX BA notifications.
+  const auto version = cmd_version(IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD);
+  const bool offload = _fw.has_capa(IWX_UCODE_TLV_CAPA_TLC_OFFLOAD);
+  return cards::ty_tx_ba_offload(_hw_rev, _sta_aggq.count, offload, version) ||
+         (cards::so_gf_tx_ba_offload(_card.so_gf, _sta_aggq.count, offload, version) &&
+          !_sta_ba_probe.retired());
+}
+
+bool IwxDevice::sta_fw_ba_fallback(uint64_t now) {
+  if (!_card.so_gf || _sta_paused || !_sta_assoc || !_sta_agg_queue_enabled || _fw_error) return false;
+  _sta_ba_probe.tick(now, _sta_aggq.queued, [this] { return sta_tx_agg_enable(false); });
+  return _sta_ba_probe.retired();
 }
 
 bool IwxDevice::sta_tx_agg_setup() {
@@ -1516,7 +1526,10 @@ int IwxDevice::sta_transmit_agg(const uint8_t *frame, size_t len, bool encrypt, 
     rate.mbps_x2 = 108;
   }
   const int slot = transmit_on(_sta_aggq, frame, len, rate, encrypt, kick);
-  if (slot >= 0) _sta_agg_seq = static_cast<uint16_t>((_sta_agg_seq + 1) & 0xfff);
+  if (slot >= 0) {
+    _sta_agg_seq = static_cast<uint16_t>((_sta_agg_seq + 1) & 0xfff);
+    if (_card.so_gf) _sta_ba_probe.submitted();
+  }
   return slot;
 }
 

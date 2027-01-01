@@ -2500,6 +2500,13 @@ void WifiStation::tick(uint64_t now_us, bool host_only) {
     }
     break;
   case State::Running:
+    if (tx_ba_firmware() && !host_only && !_yield && !_yield_paused && !_tx_batch_dirty &&
+        _dev.sta_fw_ba_fallback(now_us)) {
+      // Reuse the ordinary host retry budget and the queue's current SSN.
+      _tx_ba_state = _dev.sta_tx_agg_capable() ? TxBaState::Idle : TxBaState::Failed;
+      _log(_tx_ba_state == TxBaState::Idle ? "station: no firmware TX BA progress; trying host ADDBA"
+                                           : "station: TX BA handoff unsafe; sending unaggregated");
+    }
     /* Negotiate Station TX Block Ack (TID 0 A-MPDU) 1.5s after connecting (once
      * AP authorization and DHCP settle), when DataPlaneAccel (block_ack=1) is on
      * and the radio backend implements TX aggregation. */

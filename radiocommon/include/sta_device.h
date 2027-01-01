@@ -69,6 +69,8 @@ public:
   /* Optional Station TX A-MPDU / Block Ack on TID 0 (gated by StaConfig::block_ack). */
   virtual bool sta_tx_agg_capable() const { return false; }
   virtual bool sta_fw_ba() const { return false; }
+  // True once the firmware path is retired for this association.
+  virtual bool sta_fw_ba_fallback(uint64_t /*now*/) { return false; }
   virtual bool sta_tx_agg_setup() { return false; }
   virtual bool sta_tx_agg_enable(bool /*on*/) { return false; }
   virtual bool sta_tx_agg_flush() { return false; }
@@ -162,6 +164,7 @@ public:
   bool sta_remove_rx_ba(unsigned tid) override { return _dev.sta_remove_rx_ba(tid); }
   bool sta_tx_agg_capable() const override { return _dev.sta_tx_agg_capable(); }
   bool sta_fw_ba() const override { return fw_ba_impl(_dev, 0); }
+  bool sta_fw_ba_fallback(uint64_t now) override { return fw_ba_fallback_impl(_dev, now, 0); }
   bool sta_tx_agg_setup() override { return _dev.sta_tx_agg_setup(); }
   bool sta_tx_agg_enable(bool on) override { return _dev.sta_tx_agg_enable(on); }
   bool sta_tx_agg_flush() override { return _dev.sta_tx_agg_flush(); }
@@ -214,6 +217,12 @@ private:
   static auto fw_ba_impl(const D &d, int) -> decltype(d.sta_fw_ba()) { return d.sta_fw_ba(); }
   template <class D>
   static bool fw_ba_impl(const D &, long) { return false; }
+  template <class D>
+  static auto fw_ba_fallback_impl(D &d, uint64_t now, int) -> decltype(d.sta_fw_ba_fallback(now)) {
+    return d.sta_fw_ba_fallback(now);
+  }
+  template <class D>
+  static bool fw_ba_fallback_impl(D &, uint64_t, long) { return false; }
   template <class D>
   static auto tx_batched_impl(D &d, const uint8_t *frame, size_t len, const TxRate &rate, bool encrypt, bool kick, int)
       -> decltype(d.sta_transmit(frame, len, rate, encrypt, kick)) {

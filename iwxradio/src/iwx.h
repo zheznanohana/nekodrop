@@ -18,6 +18,7 @@
  * inside synchronous firmware commands. */
 #pragma once
 #include "iwx_listener.h"
+#include "so_gf_ba.h"
 #include "be201_tx_agg.h"
 
 #include <array>
@@ -283,12 +284,18 @@ public:
    * Block Acks from the AP are unaffected (they open at association without
    * an error), so AP downloads keep their aggregation and only our upload
    * stays on single MPDUs. */
-  bool sta_tx_agg_capable() const { return _sta_aggq.count > 0 && !sta_tx_agg_disabled(); }
+  bool sta_tx_agg_capable() const {
+    return _sta_aggq.count > 0 && !sta_tx_agg_disabled() && _sta_ba_probe.state() != SoGfBaProbe::State::Singles;
+  }
   bool sta_tx_agg_setup();
   bool sta_tx_agg_enable(bool on);
   bool sta_tx_agg_flush();
   bool sta_fw_ba() const;
-  bool sta_tx_agg_ready() const { return _sta_agg_queue_enabled && !_sta_paused && (_sta_agg_active || sta_fw_ba()); }
+  bool sta_fw_ba_fallback(uint64_t now);
+  bool sta_tx_agg_ready() const {
+    return _sta_agg_queue_enabled && !_sta_paused && _sta_ba_probe.state() != SoGfBaProbe::State::Draining &&
+           (_sta_agg_active || sta_fw_ba());
+  }
   uint16_t sta_tx_agg_seq() const { return _sta_agg_seq; }
   unsigned sta_tx_agg_queued() const { return _sta_aggq.queued; }
   unsigned sta_tx_agg_cap() const {
@@ -554,6 +561,7 @@ private:
   bool _sta_agg_active = false;
   uint16_t _sta_agg_seq = 0;
   uint32_t _sta_agg_notifs = 0;
+  SoGfBaProbe _sta_ba_probe;
   bool _agg_queue_enabled = false;
   bool _agg_active = false;
   /* MLD listener: where the peer station is, and how its rate table (TLC) is

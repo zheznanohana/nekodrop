@@ -33,6 +33,7 @@ struct CardInfo {
   bool be201_interactive_yield = false; /* short AWDL pauses on active Windows TX (#695) */
   bool wait_for_awdl_address = false; /* BE200, and BE201 on Arrow Lake: see IwxDevice::set_address. */
   bool disable_sta_tx_agg = false; /* Keep station ADDBA off independently of the monitor rate. */
+  bool so_gf = false; /* Integrated So/SoF with a GF radio (AX211), excluding GF4. */
   /* Fixed-rate monitor queue only. Sc/WH c102 and Bz/FM c107 assert
    * on the first VHT80 2SS frame (LMAC 0x1054, rate 0x0011d317). */
   bool vht_1ss = false;
@@ -74,6 +75,9 @@ constexpr uint32_t mac_type(uint32_t hw_rev) { return (hw_rev & 0x000FFF0) >> 4;
 
 constexpr bool ty_tx_ba_offload(uint32_t hw_rev, unsigned entries, bool tlc_offload, unsigned tlc_version) {
   return mac_type(hw_rev) == 0x42 && entries >= 256 && tlc_offload && tlc_version == 3;
+}
+constexpr bool so_gf_tx_ba_offload(bool so_gf, unsigned entries, bool tlc_offload, unsigned tlc_version) {
+  return so_gf && entries == 256 && tlc_offload && tlc_version == 3;
 }
 constexpr uint32_t mac_step(uint32_t hw_rev) { return (hw_rev & 0x000000C) >> 2; }
 constexpr uint32_t rf_type(uint32_t rf_id) { return (rf_id & 0x0FFF000) >> 12; }
@@ -171,6 +175,9 @@ inline CardInfo select(uint16_t device, uint32_t hw_rev, uint32_t rf_id, uint32_
       c.name = "Intel(R) Wi-Fi 6E AX411 160MHz";
     } else if (gf) {
       c.firmware = "iwlwifi-so-a0-gf-a0-68.ucode"; c.pnvm = "iwlwifi-so-a0-gf-a0.pnvm";
+      // TX BA was measured on one AX211. Probe each association on other
+      // So/GF variants too; the family match alone cannot confirm progress.
+      c.so_gf = c.integrated;
       c.name = device == 0x2725 ? "Intel(R) Wi-Fi 6E AX210 160MHz" : "Intel(R) Wi-Fi 6E AX211 160MHz";
     } else if (hr) {
       c.firmware = "iwlwifi-so-a0-hr-b0-68.ucode";
