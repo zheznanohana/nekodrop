@@ -1382,6 +1382,10 @@ async fn receive_inner(
     };
     inbox_respond(media, 2, 1, if accepted { 0 } else { 1 }).await?;
     ensure(accepted, "declined")?;
+    // The public receiver must create its destination just like the account receiver.
+    tokio::fs::create_dir_all(folder)
+        .await
+        .map_err(|e| format!("Xiaomi public receive: create destination folder: {e}"))?;
     let mut socket = timeout(Duration::from_secs(15), async {
         loop {
             let (socket, addr) = listener.accept().await?;
@@ -1538,7 +1542,9 @@ async fn receive_stream(
     id: &str,
     done: &mut u64,
 ) -> Result<AtomicTempFile> {
-    let mut tmp = AsyncAtomicTempFile::new(folder, size, true).await?;
+    let mut tmp = AsyncAtomicTempFile::new(folder, size, true)
+        .await
+        .map_err(|e| format!("Xiaomi public receive: create staging file: {e}"))?;
     let mut offset = 0u64;
     let mut eof = false;
     while !eof || tmp.bytes_written() < size {
@@ -1886,9 +1892,11 @@ mod tests {
         let data: Vec<u8> = (0..300_001).map(|n| (n % 251) as u8).collect();
         let (first, second) = data.split_at(150_000);
         let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("downloads").join("nekodrop");
+        assert!(!destination.exists());
         let jobs: Arc<Mutex<HashMap<String, Pending>>> = Arc::default();
         let (_stop, mut stopped) = watch::channel(false);
-        let receive = session.accept_inbox(media, ip, dir.path().to_path_buf(), jobs.clone(), &mut stopped);
+        let receive = session.accept_inbox(media, ip, destination.clone(), jobs.clone(), &mut stopped);
         let send = async {
             let mut media = phone_media;
             let hello = media.recv(1).await?;
@@ -1935,7 +1943,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(names, ["video.mp4"]);
-        assert_eq!(std::fs::read(dir.path().join("video.mp4")).unwrap(), data);
+        assert!(destination.is_dir());
+        assert_eq!(std::fs::read(destination.join("video.mp4")).unwrap(), data);
     }
 
     #[test]
