@@ -242,7 +242,13 @@ begin
     // install.ps1 writes UTF-8 (with a BOM); LoadStringFromFile read it as ANSI,
     // which garbled Windows' own Chinese error text and showed the BOM as a stray character.
     Err := '';
-    if LoadStringsFromFile(ExpandConstant('{commonappdata}\nekodrop\install-error.txt'), Lines) then
+    // Before ACL setup succeeds, any old error file or transcript is stale.
+    if Code = 935 then
+    begin
+      Err := 'icacls.exe: ' + ExpandConstant('{commonappdata}\nekodrop') + ' (935)';
+      LogPath := '-';
+    end
+    else if LoadStringsFromFile(ExpandConstant('{commonappdata}\nekodrop\install-error.txt'), Lines) then
       for I := 0 to GetArrayLength(Lines) - 1 do
         Err := Err + Lines[I] + #13#10;
     Err := Trim(Err);

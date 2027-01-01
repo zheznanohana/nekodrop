@@ -1082,8 +1082,23 @@ function Clear-NekoArm64LeftoverTap([bool]$Arm64, [string]$SourceDir, [string]$T
   }
 }
 
+# The elevated installer may inherit a PATH without System32 (#935).
+function Invoke-NekoIcacls {
+  $tool = Join-Path ([Environment]::SystemDirectory) 'icacls.exe'
+  & $tool @args | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "icacls.exe failed (exit $LASTEXITCODE)" }
+}
+
 if ($SelfTest) {
   $fail = @()
+  # Read this file's ACL without changing any permissions.
+  $savedPath = $env:PATH
+  try {
+    $env:PATH = ''
+    Invoke-NekoIcacls $PSCommandPath
+  } finally {
+    $env:PATH = $savedPath
+  }
   # Shadow PKI and store operations only in this scope. No real keys or trust.
   & {
     $Service = 'NekoDropService'
@@ -1953,8 +1968,14 @@ New-Item -ItemType Directory -Force $LogDir | Out-Null
 if ((Get-Item -LiteralPath $LogDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
   throw "Refusing reparse point: $LogDir"
 }
-& icacls.exe $LogDir /setowner "*S-1-5-32-544" | Out-Null
-& icacls.exe $LogDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
+# Do not write an error file into a directory we could not secure.
+try {
+  Invoke-NekoIcacls $LogDir /setowner "*S-1-5-32-544"
+  Invoke-NekoIcacls $LogDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+} catch {
+  Write-Host ($_ | Out-String)
+  exit 935
+}
 Remove-Item (Join-Path $LogDir 'install-error.txt') -ErrorAction SilentlyContinue
 if (-not $DryRun) { Start-Transcript (Join-Path $LogDir 'install.log') -Force | Out-Null }
 $script:ServiceWasRunning = $false
@@ -2087,8 +2108,8 @@ Step "copy to $Target" {
   # Match Program Files permissions even for custom install paths (e.g. C:\nekodrop)
   # so non-admin users cannot replace binaries executed by NekoDropService (SYSTEM),
   # while keeping Users and AppContainer/Explorer read+execute access intact.
-  & icacls.exe $Target /setowner "*S-1-5-32-544" | Out-Null
-  & icacls.exe $Target /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" "*S-1-15-2-1:(OI)(CI)RX" "*S-1-15-2-2:(OI)(CI)RX" | Out-Null
+  Invoke-NekoIcacls $Target /setowner "*S-1-5-32-544"
+  Invoke-NekoIcacls $Target /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" "*S-1-15-2-1:(OI)(CI)RX" "*S-1-15-2-2:(OI)(CI)RX"
   # Explorer and a radio with outstanding I/O can still hold the old image.
   # Rename it before copying; clean up the retired image when it is no longer held.
   Clear-NekoImageBackups $Target

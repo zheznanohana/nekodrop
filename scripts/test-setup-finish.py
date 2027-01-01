@@ -94,7 +94,8 @@ end;
 """
 
 
-def run(root, failure):
+def run(root, code):
+    failure = code != 0
     log = root / "wizard.log"
     cmd = [str(root / "WizardFixture.exe"), "/SP-", "/NORESTART", f"/LOG={log}"]
     marker = root / "wizard.pid"
@@ -121,6 +122,7 @@ def run(root, failure):
     trace = log.read_bytes().replace(b"\0", b"")
     finished = b"Fixture845: reached wpFinished" in trace
     assert (b"FixtureFailure845" in trace) == failure
+    assert (b"FixtureFailure845: icacls.exe:" in trace) == (code == 935)
     print(f"component_failure={failure} error_dialog={seen} wpFinished={finished} exit={proc.returncode}")
     assert (seen, finished, proc.returncode) == (failure, not failure, int(failure))
 
@@ -129,10 +131,10 @@ code = Path("installer/nekodrop.iss").read_text(encoding="utf-8-sig").split("[Co
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     # Only the component process is a stub. Never install a client, service or driver.
-    for failure in (True, False):
-        (root / "install.ps1").write_text("exit 23\n" if failure else "exit 0\n", encoding="ascii")
+    for exit_code in (23, 935, 0):
+        (root / "install.ps1").write_text(f"exit {exit_code}\n", encoding="ascii")
         fixture = FIXTURE.replace("FIXTURE_TARGET", str(root / "app"))
         pages = PAGES.replace("FIXTURE_PID", str(root / "wizard.pid").replace("'", "''"))
         (root / "test.iss").write_text(fixture + code + pages, encoding="utf-8-sig")
         subprocess.run([sys.argv[1], "/Q", "test.iss"], cwd=root, check=True)
-        run(root, failure)
+        run(root, exit_code)

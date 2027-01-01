@@ -126,19 +126,24 @@ impl Engine {
             .strip_prefix(PEER_PREFIX)
             .unwrap_or(peer)
             .to_ascii_lowercase();
-        let endpoint = self
-            .peers
-            .lock()
-            .unwrap()
-            .get(&key)
-            .filter(|p| !pinned || p.endpoint.https)
-            .map(|p| p.endpoint.clone());
         let cancel = self.stop.child();
         let mut sends = self.sends.lock().unwrap_or_else(|e| e.into_inner());
         if sends.contains_key(id) {
             return tokio::spawn(async {});
         }
         sends.insert(id.into(), cancel.clone());
+        drop(sends);
+        let endpoint = {
+            let peers = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+            let found = peers.get(&key);
+            // A stale selector may survive a worker restart. Repair a missed
+            // removal before register() can announce a new peer with this ID.
+            // A known HTTP peer rejected by a TLS pin is not offline.
+            if found.is_none() && peer.starts_with(PEER_PREFIX) && !key.is_empty() && key.len() <= 256 {
+                self.emit(json!({"event":"peer_gone","id":peer}));
+            }
+            found.filter(|p| !pinned || p.endpoint.https).map(|p| p.endpoint.clone())
+        };
         let this = self.clone();
         let id = id.to_owned();
         let paths = paths.to_owned();

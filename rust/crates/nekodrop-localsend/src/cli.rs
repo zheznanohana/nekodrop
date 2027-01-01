@@ -159,14 +159,12 @@ async fn run_async(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         }
         Ok::<_, io::Error>(())
     });
-    let server = if let Some(listener) = listener {
-        Some(tokio::spawn(engine.clone().serve(listener)))
-    } else {
+    if listener.is_none() {
         ctx.log(&format!(
             "localsend: TCP {port} is in use (AddressAlreadyInUse); is LocalSend itself running on this PC? Receiving is off, sending still works"
         ));
-        None
-    };
+    }
+    let server = tokio::spawn(engine.clone().run_server(listener));
     if bind != "127.0.0.1" {
         if let Err(e) = engine.discover() {
             ctx.log(&format!("LocalSend discovery unavailable: {e}"))
@@ -204,9 +202,7 @@ async fn run_async(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Erro
     for job in plugin.jobs {
         let _ = job.await;
     }
-    if let Some(server) = server {
-        server.await?;
-    }
+    server.await?;
     drop(plugin.engine);
     writer.await??;
     Ok(())
