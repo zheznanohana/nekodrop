@@ -106,7 +106,7 @@ AirDrop、LocalSend、Quick Share、OPPO 互传、小米互传和系统服务共
 
 1. **选择设备。** 在 `nekodrop.exe` 的雷达、托盘或资源管理器右键菜单中选择接收方。客户端把请求交给对应的协议引擎，显示确认、进度和结果。跨生态中继按设备规则把收到的文件交给另一个引擎。
 2. **匹配协议。** Rust 核心按需加载引擎。各引擎处理自己的发现、握手和收发流程；[`nekodrop-transfer`](../rust/crates/nekodrop-transfer) 统一处理文件名、磁盘空间、传输进度和原子写入。
-3. **选择网络。** AirDrop 经 `awdld` 和 Wintun 提供的 IPv6 接口 `awdl0` 收发。LocalSend、Quick Share、华为分享、OPPO 互传和小米互传可走局域网。使用 Windows 原生 Wi-Fi 或有线网络时，文件不经过下方的无线电程序；并发模式下，TAP 虚拟网卡负责桥接。
+3. **选择网络。** AirDrop 经 `awdld` 和 Wintun 提供的 IPv6 接口 `awdl0` 收发。LocalSend、Quick Share、华为分享、OPPO 互传和小米互传可走局域网。使用 Windows 原生 Wi-Fi 或有线网络时，文件不经过下方的无线电程序；并发模式下，TAP 虚拟网卡负责桥接。AirDrop 引擎本身也可在 Linux 上构建，由 OWL 提供 `awdl0`，见 [LINUX.md](LINUX.md)。
 
 ## 谁在管理网卡？
 

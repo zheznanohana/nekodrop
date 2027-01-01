@@ -30,7 +30,7 @@ TIMEOUT = 60
 
 def find_exe():
     if len(sys.argv) > 1:
-        return Path(sys.argv[1])
+        return Path(sys.argv[1]).resolve()  # the engines run in another folder
     for c in ('rust/target/release/nekodrop-airdrop.exe', 'rust/target/release/nekodrop-airdrop',
               'build/stage/nekodrop-airdrop.exe'):
         if (REPO / c).exists():

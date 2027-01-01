@@ -2,7 +2,8 @@
 # release-version/CHANGELOG checks in GitHub Actions instead of burning local SSDs.
 #
 # - PRs run fast version/CHANGELOG checks here (build.yml handles parallel PR Rust/UI/radio CI).
-# - Pushes to main fan out across 3 parallel Windows jobs + 1 Ubuntu check.
+# - Pushes to main fan out across 3 parallel Windows jobs + 2 Ubuntu checks.
+# - The AirDrop engine is also built and tested on Linux, for PRs and main.
 # - Manual dispatch (`gh workflow run verify.yml --ref <branch>`) can verify any branch
 #   in the cloud on demand, optionally scoped to specific crates via `-f crates="..."`.
 name: verify
@@ -138,6 +139,35 @@ jobs:
               sys.exit(1)
           print(f'PASS: version {ver} aligned across all 6 files; CHANGELOG section ({cm.group(1)}) valid')
           PY
+
+  airdrop-linux:
+    # The AirDrop engine alone (docs/LINUX.md). No radio, Bluetooth or iPhone here:
+    # BlueZ is a stand-in on a private D-Bus, and files go over ::1.
+    if: inputs.crates == ''
+    runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable and dbus-daemon
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          command -v dbus-daemon || { sudo apt-get update && sudo apt-get install -y dbus; }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          shared-key: verify-airdrop-linux
+          cache-bin: 'false'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test the engine
+        run: cargo test --manifest-path rust/Cargo.toml --locked -p nekodrop-airdrop
+      - name: Send files between two engines
+        run: |
+          cargo build --manifest-path rust/Cargo.toml --locked -p nekodrop-airdrop
+          rust/target/debug/nekodrop-airdrop --selftest
+          python3 scripts/test-airdrop-loopback.py rust/target/debug/nekodrop-airdrop
 
   rust-tests-protocols:
     # Pull requests run parallel Rust checks in build.yml.

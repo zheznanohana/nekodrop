@@ -73,8 +73,27 @@ pub fn self_signed(keys_dir: &Path) -> Result<Chain, IdentityError> {
         .self_signed(&kp)
         .map_err(|e| IdentityError(e.to_string()))?;
     std::fs::write(&cert_path, cert.pem()).map_err(|e| IdentityError(e.to_string()))?;
-    std::fs::write(&key_path, pem.as_bytes()).map_err(|e| IdentityError(e.to_string()))?;
+    write_key(&key_path, pem.as_bytes()).map_err(|e| IdentityError(e.to_string()))?;
     Ok((vec![cert.der().clone()], PrivateKeyDer::Pkcs8(pkcs8)))
+}
+
+/// On Unix the home folder may be open to other users, so the key is not. An old
+/// key file is replaced, not reused: it may have wider permissions, or be open in
+/// another program.
+fn write_key(path: &Path, pem: &[u8]) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    #[cfg(not(unix))]
+    options.create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        std::os::unix::fs::OpenOptionsExt::mode(options.create_new(true), 0o600);
+    }
+    std::io::Write::write_all(&mut options.open(path)?, pem)
 }
 
 #[cfg(windows)]
@@ -873,9 +892,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let (certs1, _) = self_signed(&dir).unwrap();
         assert_eq!(certs1.len(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(KEY)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         let (certs2, _) = load_pem(&dir.join(CERTIFICATE), &dir.join(KEY)).unwrap();
         assert_eq!(certs1, certs2);
         assert!(server_config(&dir).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_regenerated_key_is_private_whatever_was_there() {
+        use std::io::Read;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("nd-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cert, key) = (dir.join(CERTIFICATE), dir.join(KEY));
+        for stale_cert in [None, Some("not a certificate")] {
+            let _ = std::fs::remove_file(&cert);
+            if let Some(text) = stale_cert {
+                std::fs::write(&cert, text).unwrap();
+            }
+            std::fs::write(&key, "stale").unwrap();
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let mut reader = std::fs::File::open(&key).unwrap();
+
+            let (certs, _) = self_signed(&dir).unwrap();
+            assert_eq!(load_pem(&cert, &key).unwrap().0, certs);
+            assert_eq!(std::fs::metadata(&key).unwrap().permissions().mode() & 0o777, 0o600);
+            // Nor does the new key reach a program that still has the old file open.
+            let mut seen = String::new();
+            reader.read_to_string(&mut seen).unwrap();
+            assert_eq!(seen, "stale");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

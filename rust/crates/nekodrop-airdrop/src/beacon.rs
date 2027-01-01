@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! The Bluetooth advertisement that makes Apple devices nearby turn AWDL on
 //! and announce AirDrop. Sent in-process through WinRT (the old engine started
-//! Windows PowerShell and compiled C# for it on every start).
+//! Windows PowerShell and compiled C# for it on every start), or on Linux
+//! through BlueZ over D-Bus.
 //!
 //! One publisher serves the whole process. Users take a handle with a role:
 //! "looking" (the send window is open) or "standby" (receiving). `repulse`
@@ -43,9 +44,10 @@ static BEACON_EPOCH: AtomicU64 = AtomicU64::new(0);
 static BEACON_QUEUED: AtomicBool = AtomicBool::new(false);
 
 /// Windows keeps an advertisement in `Waiting` while the adapter has no room for
-/// another one. A policy or radio failure ends in `Aborted` instead.
+/// another one. A policy or radio failure ends in `Aborted` instead. BlueZ refuses
+/// with `NotPermitted` ("Maximum advertisements reached").
 pub fn waits_for_room(said: &str) -> bool {
-    said.contains("AdvertisementPublisherStatus(1)")
+    said.contains("AdvertisementPublisherStatus(1)") || said.contains("org.bluez.Error.NotPermitted")
 }
 // The publisher can start while acquire holds SHARED. Never nest these locks.
 static BEACON_STARTED_AT: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
@@ -189,10 +191,10 @@ impl Drop for Beacon {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 const MAX_RECENT_NONCES: usize = 4;
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn record_recent_nonce(recent: &mut Vec<[u8; 2]>, nonce: [u8; 2]) {
     recent.push(nonce);
     if recent.len() > MAX_RECENT_NONCES {
@@ -200,7 +202,7 @@ fn record_recent_nonce(recent: &mut Vec<[u8; 2]>, nonce: [u8; 2]) {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn pick_epoch_nonce(
     reserved: &[[u8; 2]],
     recent: &[[u8; 2]],
@@ -215,7 +217,7 @@ fn pick_epoch_nonce(
 }
 
 /// Type 5 (AirDrop): eight zeros, version 1, four two-byte slots and a zero.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn payload_with_nonce(hashes: &Option<String>, recent: &[[u8; 2]]) -> (Vec<u8>, Option<[u8; 2]>) {
     let mut h = [0u8; 8];
     let next_nonce = match hashes.as_deref().and_then(|x| hex::decode(x).ok()).filter(|v| v.len() == 8) {
@@ -357,12 +359,241 @@ fn start(
     win::start(hashes, recent_nonces)
 }
 
-#[cfg(not(windows))]
+/// BlueZ, over the system D-Bus. Every publisher has its own bus connection:
+/// bluetoothd drops an advertisement when the connection that registered it goes
+/// away, so not even a crashed or killed engine leaves one behind.
+#[cfg(target_os = "linux")]
+mod bluez {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Waker};
+    use zbus::blocking::connection::{Builder, Connection};
+    use zbus::export::futures_core::Stream;
+    use zbus::fdo::ManagedObjects;
+    use zbus::message::{Message, Type};
+    use zbus::names::OwnedInterfaceName;
+    use zbus::zvariant::{ObjectPath, OwnedValue, Value};
+    use zbus::{MatchRule, MessageStream};
+
+    const APPLE_COMPANY_ID: u16 = 0x004C;
+    const SERVICE: &str = "org.bluez";
+    const ADAPTER: &str = "org.bluez.Adapter1";
+    const MANAGER: &str = "org.bluez.LEAdvertisingManager1";
+    const ADVERT_PATH: &str = "/org/nekodrop/beacon";
+    /// The kernel's default is 1.28 s, slow for waking a phone that scans briefly.
+    const INTERVAL_MS: u32 = 100;
+
+    struct Advert {
+        data: Vec<u8>,
+        released: Arc<AtomicBool>,
+    }
+
+    #[zbus::interface(name = "org.bluez.LEAdvertisement1")]
+    impl Advert {
+        /// bluetoothd dropped the advertisement (it is stopping, or the adapter left).
+        fn release(&self) {
+            self.released.store(true, Ordering::Release);
+        }
+
+        /// Not connectable, so the kernel gives each start a fresh private address.
+        #[zbus(property, name = "Type")]
+        fn kind(&self) -> String {
+            "broadcast".into()
+        }
+
+        #[zbus(property)]
+        fn manufacturer_data(&self) -> HashMap<u16, Value<'static>> {
+            HashMap::from([(APPLE_COMPANY_ID, Value::from(self.data.clone()))])
+        }
+
+        #[zbus(property)]
+        fn min_interval(&self) -> u32 {
+            INTERVAL_MS
+        }
+
+        #[zbus(property)]
+        fn max_interval(&self) -> u32 {
+            INTERVAL_MS
+        }
+    }
+
+    struct Bluez {
+        bus: Connection,
+        /// The unique name of the bluetoothd that took the advertisement.
+        owner: String,
+        adapter: String,
+        released: Arc<AtomicBool>,
+        signals: RefCell<[MessageStream; 2]>,
+    }
+
+    impl Publisher for Bluez {
+        fn started(&self) -> bool {
+            if self.lost() {
+                self.released.store(true, Ordering::Release);
+            }
+            !self.released.load(Ordering::Acquire)
+        }
+
+        fn stop(&self) {
+            if let Ok(path) = ObjectPath::try_from(ADVERT_PATH) {
+                let _ = self.bus.call_method(Some(self.owner.as_str()), self.adapter.as_str(), Some(MANAGER),
+                    "UnregisterAdvertisement", &(path,));
+            }
+            let _ = self.bus.clone().close();
+        }
+    }
+
+    impl Bluez {
+        /// Whether a signal since the last look ended the advertisement. Takes
+        /// what has arrived and never waits, so an idle beacon makes no calls.
+        fn lost(&self) -> bool {
+            let mut cx = Context::from_waker(Waker::noop());
+            for signals in self.signals.borrow_mut().iter_mut() {
+                loop {
+                    match Pin::new(&mut *signals).poll_next(&mut cx) {
+                        Poll::Ready(Some(Ok(signal))) if !self.ends(&signal) => {}
+                        // The bus connection is gone, or this signal ends it.
+                        Poll::Ready(_) => return true,
+                        Poll::Pending => break,
+                    }
+                }
+            }
+            false
+        }
+
+        /// A bluetoothd that crashed or restarted, or an adapter switched off.
+        /// The advertisement does not return with the power, not even when it
+        /// comes straight back, and bluetoothd does not call Release for it.
+        fn ends(&self, signal: &Message) -> bool {
+            let body = signal.body();
+            if let Ok((_, old_owner, _)) = body.deserialize::<(&str, &str, &str)>() {
+                return old_owner == self.owner;
+            }
+            signal.header().path().is_some_and(|p| p.as_str() == self.adapter)
+                && body.deserialize::<(&str, HashMap<&str, OwnedValue>, Vec<&str>)>().is_ok_and(|(_, changed, _)| {
+                    changed.get("Powered").is_some_and(|v| matches!(bool::try_from(v), Ok(false)))
+                })
+        }
+    }
+
+    /// Subscribed before the adapter is read, so no change falls in between.
+    fn signals(bus: &Connection) -> zbus::Result<[MessageStream; 2]> {
+        let owner = MatchRule::builder()
+            .msg_type(Type::Signal)
+            .sender("org.freedesktop.DBus")?
+            .interface("org.freedesktop.DBus")?
+            .member("NameOwnerChanged")?
+            .arg(0, SERVICE)?
+            .build();
+        let adapter = MatchRule::builder()
+            .msg_type(Type::Signal)
+            .sender(SERVICE)?
+            .interface("org.freedesktop.DBus.Properties")?
+            .member("PropertiesChanged")?
+            .arg(0, ADAPTER)?
+            .build();
+        zbus::block_on(async {
+            Ok([MessageStream::for_match_rule(owner, bus.inner(), None).await?,
+                MessageStream::for_match_rule(adapter, bus.inner(), None).await?])
+        })
+    }
+
+    fn interface<'a>(
+        all: &'a HashMap<OwnedInterfaceName, HashMap<String, OwnedValue>>,
+        name: &str,
+    ) -> Option<&'a HashMap<String, OwnedValue>> {
+        all.iter().find(|(k, _)| k.as_str() == name).map(|(_, v)| v)
+    }
+
+    /// The first adapter that is on and can advertise.
+    fn pick_adapter(objects: &ManagedObjects) -> Result<String, &'static str> {
+        let mut able: Vec<(bool, &str)> = objects.iter().filter_map(|(path, all)| {
+            interface(all, MANAGER)?;
+            let on = interface(all, ADAPTER)?.get("Powered").is_some_and(|v| bool::try_from(v).unwrap_or(false));
+            Some((!on, path.as_str()))
+        }).collect();
+        able.sort_unstable();
+        match able.first() {
+            Some((false, path)) => Ok((*path).to_string()),
+            Some(_) => Err("Bluetooth is turned off"),
+            None => Err("no Bluetooth adapter that can advertise"),
+        }
+    }
+
+    fn register(bus: &Connection) -> zbus::Result<(String, String)> {
+        let reply = bus.call_method(Some(SERVICE), "/", Some("org.freedesktop.DBus.ObjectManager"), "GetManagedObjects", &())?;
+        let header = reply.header();
+        let owner = header.sender().ok_or(zbus::Error::InvalidReply)?.to_string();
+        let body = reply.body();
+        let objects: ManagedObjects = body.deserialize()?;
+        let adapter = pick_adapter(&objects).map_err(|e| zbus::Error::Failure(e.into()))?;
+        // bluetoothd reads the advertisement's properties back from us, puts it
+        // on the air and only then answers this call.
+        let options: HashMap<&str, Value<'_>> = HashMap::new();
+        bus.call_method(Some(owner.as_str()), adapter.as_str(), Some(MANAGER), "RegisterAdvertisement",
+            &(ObjectPath::try_from(ADVERT_PATH)?, options))?;
+        Ok((owner, adapter))
+    }
+
+    fn publish(data: Vec<u8>) -> zbus::Result<Bluez> {
+        let released = Arc::new(AtomicBool::new(false));
+        let bus = Builder::system()?
+            .method_timeout(START_WAIT)
+            .serve_at(ADVERT_PATH, Advert { data, released: released.clone() })?
+            .build()?;
+        match signals(&bus).and_then(|s| Ok((s, register(&bus)?))) {
+            Ok((signals, (owner, adapter))) => Ok(Bluez { bus, owner, adapter, released, signals: RefCell::new(signals) }),
+            Err(e) => {
+                // Also takes back a registration that only timed out.
+                let _ = bus.close();
+                Err(e)
+            }
+        }
+    }
+
+    pub fn start(
+        hashes: &Option<String>,
+        recent_nonces: &mut Vec<[u8; 2]>,
+    ) -> Result<Box<dyn Publisher>, String> {
+        let begun = Instant::now();
+        let mut attempt = 1;
+        loop {
+            let (bytes, next_nonce) = payload_with_nonce(hashes, recent_nonces);
+            match publish(bytes) {
+                Ok(p) => {
+                    if let Some(nonce) = next_nonce {
+                        record_recent_nonce(recent_nonces, nonce);
+                    }
+                    return Ok(Box::new(p));
+                }
+                Err(e) => {
+                    let said = format!("Bluetooth did not start advertising: {e} (tries: {attempt})");
+                    // Bluetooth off or no room: a second later it is the same, and
+                    // the caller tries again anyway. It also waits a limited time,
+                    // so do not repeat calls that time out.
+                    let settled = matches!(e, zbus::Error::Failure(_)) || waits_for_room(&said);
+                    if settled || attempt == START_TRIES || begun.elapsed() >= START_WAIT {
+                        return Err(said);
+                    }
+                }
+            }
+            attempt += 1;
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+#[cfg(target_os = "linux")]
+use bluez::start;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn start(
     _hashes: &Option<String>,
     _recent_nonces: &mut Vec<[u8; 2]>,
 ) -> Result<Box<dyn Publisher>, String> {
-    Err("Bluetooth advertising needs Windows".into())
+    Err("Bluetooth advertising needs Windows or Linux".into())
 }
 
 fn pulse_needed(requested_epoch: u64, current_epoch: u64) -> bool {
@@ -517,6 +748,8 @@ mod unit_tests {
         assert!(waits_for_room(&said("1")));
         assert!(!waits_for_room(&said("5")));
         assert!(!waits_for_room("Failed"));
+        assert!(waits_for_room("Bluetooth did not start advertising: org.bluez.Error.NotPermitted: Maximum advertisements reached (tries: 3)"));
+        assert!(!waits_for_room("Bluetooth did not start advertising: Bluetooth is turned off (tries: 3)"));
     }
 
     #[test]

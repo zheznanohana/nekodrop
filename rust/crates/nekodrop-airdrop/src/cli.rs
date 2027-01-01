@@ -39,12 +39,19 @@ struct Args {
     trace: bool,
 }
 
+/// Nearby devices see this name. On Windows it is the computer's name; elsewhere
+/// the host name is not shown to them unless the user passes it with `--name`.
 fn default_host_name() -> String {
-    let raw = std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "nekodrop".into());
-    let head = raw.split('.').next().unwrap_or("nekodrop");
-    valid_name(head).unwrap_or_else(|_| "nekodrop".into())
+    #[cfg(not(windows))]
+    return "nekodrop".into();
+    #[cfg(windows)]
+    {
+        let raw = std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .unwrap_or_else(|_| "nekodrop".into());
+        let head = raw.split('.').next().unwrap_or("nekodrop");
+        valid_name(head).unwrap_or_else(|_| "nekodrop".into())
+    }
 }
 
 fn parse_int_auto(text: &str) -> Result<u32, String> {

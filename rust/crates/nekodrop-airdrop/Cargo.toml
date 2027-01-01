@@ -32,6 +32,10 @@ socket2 = { version = "0.5", features = ["all"] }
 log = "0.4"
 libc = "0.2"
 
+# BlueZ, for the Bluetooth beacon.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5"
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
     "Devices_Bluetooth",

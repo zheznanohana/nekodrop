@@ -324,7 +324,9 @@ fn bind_spare(preferred: u16) -> io::Result<(TcpListener, u16)> {
         let sock = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
         sock.set_only_v6(true)?;
         // Leave SO_REUSEADDR off so a bound or Hyper-V excluded port is reported honestly.
-        let _ = sock.set_reuse_address(false);
+        // On Unix it never shares a listening port; it only lets a restarted engine
+        // take its port back while old connections are still in TIME_WAIT.
+        let _ = sock.set_reuse_address(cfg!(unix));
         match sock.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into()) {
             Ok(()) => {
                 sock.listen(128)?;
@@ -1320,6 +1322,22 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_port_comes_back_after_a_restart_but_is_never_shared() {
+        use std::io::Read;
+        let free = std::net::TcpListener::bind("[::]:0").unwrap().local_addr().unwrap().port();
+        let (first, port) = bind_spare(free).unwrap();
+        assert_eq!(port, free);
+        assert_ne!(bind_spare(free).unwrap().1, free);
+        // Closing the accepted side first leaves it in TIME_WAIT on this port.
+        let mut client = std::net::TcpStream::connect(("::1", port)).unwrap();
+        drop(first.accept().await.unwrap());
+        assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
+        drop((client, first));
+        assert_eq!(bind_spare(free).unwrap().1, free);
+    }
 
     #[test]
     fn report_keeps_the_wire_status_and_classifies_without_matching_diagnostics() {
