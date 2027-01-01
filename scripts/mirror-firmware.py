@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add firmware that the installer knows but the Gitee mirror lacks.
+"""Keep the Gitee firmware mirror equal to the list built into the client.
 
 The list, upstream paths and digests come from firmware.rs, so a new card
 cannot ship without its files being mirrored (#938). Existing files are only
@@ -48,8 +48,10 @@ def main() -> None:
     commit = re.search(r'LINUX_FIRMWARE_COMMIT: &str = "([0-9a-f]{40})"', source).group(1)
     itlwm = re.search(r'FORBIDDEN_ITLWM_COMMIT: &str = "([0-9a-f]{40})"', source).group(1)
     blobs = [m.groupdict() for m in BLOB.finditer(source)]
-    if len(blobs) < 50:
-        sys.exit(f"only {len(blobs)} firmware entries found in {args.source}")
+    declared = len(re.findall(r"FirmwareBlob = FirmwareBlob \{", source))
+    if not blobs or len(blobs) != declared:
+        sys.exit(f"read {len(blobs)} of {declared} firmware entries in {args.source}")
+    aic = re.search(r'AIC8800DC_COMMIT: &str = "([0-9a-f]{40})"', source).group(1)
 
     def linux(path: str) -> list[str]:
         return [
@@ -71,10 +73,10 @@ def main() -> None:
             urls = linux(blob["path"])
         elif blob["origin"] == "ForbiddenItlwm":
             urls = [f"https://raw.githubusercontent.com/retropineaple/ForbiddenItlwm/{itlwm}/itlwm/firmware/{name}"]
+        elif blob["origin"] == "Aic8800Dc":
+            urls = [f"https://raw.githubusercontent.com/idawnlight/AIC8800DC/{aic}/{blob['path']}"]
         else:
-            # Upstream states no licence, so we do not redistribute it.
-            print(f"skipped {name}: {blob['origin']}")
-            continue
+            sys.exit(f"{name}: no download rule for {blob['origin']}; add one here")
         data = fetch(urls)
         if digest(data) != sha:
             sys.exit(f"{name}: SHA-256 mismatch (got {digest(data)}, expected {sha})")
@@ -93,6 +95,12 @@ def main() -> None:
                                 "[Realtek](rtlwifi-firmware.txt) · [Qualcomm](qualcomm-firmware.txt)（[声明](qualcomm-notice.txt)）")
             text = text.replace("Intel、MediaTek 和 Realtek：", "Intel、MediaTek、Realtek 和 Qualcomm：")
             readme.write_text(text, encoding="utf-8", newline="\n")
+    readme = args.mirror / "README.md"
+    text = readme.read_text(encoding="utf-8")
+    if "AIC8800DC" not in text:
+        line = f"- AIC8800DC：[idawnlight/AIC8800DC](https://github.com/idawnlight/AIC8800DC/tree/{aic}/fw/aic8800DC)\n"
+        text = text.replace("- 校验表：", line + "- 校验表：")
+        readme.write_text(text, encoding="utf-8", newline="\n")
 
     files = sorted((p for p in folder.iterdir() if p.is_file()), key=lambda p: p.name)
     sums = "".join(f"{digest(p.read_bytes()).lower()}  firmware/{p.name}\n" for p in files)

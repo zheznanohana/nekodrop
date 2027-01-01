@@ -1,10 +1,13 @@
 # Keeps the firmware-v1 branch on Gitee complete. The installer falls back to it
-# when GitLab refuses a download, as it does for many networks in China (#938).
+# when the upstream download fails (#938). Runs whenever the firmware list changes,
+# and once a day to repair a run that failed.
 # Commits are only ever added on top of that branch; nothing is force-pushed.
 name: firmware-mirror
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '23 19 * * *'
   push:
     branches: [main]
     paths:
@@ -58,9 +61,20 @@ jobs:
           git add -A
           if git diff --cached --quiet; then
             echo "The mirror already has every file."
-            exit 0
+          else
+            git diff --cached --stat
+            git -c user.name=nekodrop-bot -c user.email=nekodrop-bot@users.noreply.github.com \
+              commit --quiet -m "Sync Wi-Fi firmware with the client"
+            git "${AUTH[@]}" push --quiet origin HEAD:firmware-v1
           fi
-          git diff --cached --stat
-          git -c user.name=nekodrop-bot -c user.email=nekodrop-bot@users.noreply.github.com \
-            commit --quiet -m "Add firmware for newly supported Wi-Fi cards"
-          git "${AUTH[@]}" push --quiet origin HEAD:firmware-v1
+      - name: Download every file the way the installer does
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/firmware-v1"
+          mkdir -p "$RUNNER_TEMP/check/firmware"
+          cut -d' ' -f3 SHA256SUMS | xargs -P 4 -I{} curl -fsSL --retry 4 --retry-all-errors --max-time 120 \
+            -o "$RUNNER_TEMP/check/{}" "https://gitee.com/nanonoan/nekodrop/raw/firmware-v1/{}"
+          cp SHA256SUMS "$RUNNER_TEMP/check/"
+          cd "$RUNNER_TEMP/check"
+          sha256sum --check --quiet SHA256SUMS
+          echo "$(wc -l < SHA256SUMS) files downloaded and verified"

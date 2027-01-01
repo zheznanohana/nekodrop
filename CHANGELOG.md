@@ -26,7 +26,7 @@
 
 #### 安装
 
-- **网卡固件下载**：国内镜像补上 Intel BE201、AC 9260、AC 9560、AC 8265 和 Qualcomm WCN7850 缺少的固件。GitLab 拒绝访问时，安装程序可以从镜像下载。以后新增网卡时，镜像会自动补齐（[#938](https://github.com/zheznanohana/nekodrop/issues/938)，感谢 @Aobing-code）。
+- **网卡固件下载**：国内镜像补上 Intel BE201、AC 9260、AC 9560、AC 8265、Qualcomm WCN7850 和 AIC8800DC 缺少的固件。上游拒绝访问时，安装程序可以从镜像下载。以后固件有新增或更新，镜像会自动同步（[#938](https://github.com/zheznanohana/nekodrop/issues/938)，感谢 @Aobing-code）。
 - **找不到 icacls.exe**：系统 PATH 缺少 System32 时也能正常设置目录权限，不再中断安装（[#935](https://github.com/zheznanohana/nekodrop/issues/935)、[#936](https://github.com/zheznanohana/nekodrop/pull/936)，感谢 @cyyip）。
 
 ### English
@@ -47,7 +47,7 @@ Upgrading from **v3.9.2 Stable**? This release includes everything in the v3.9.3
 
 #### Installation
 
-- **Wi-Fi firmware downloads**: The mirror in China now has the missing firmware for Intel BE201, AC 9260, AC 9560, AC 8265 and Qualcomm WCN7850, so setup can use it when GitLab refuses the download. Firmware for new cards will be added to the mirror automatically ([#938](https://github.com/zheznanohana/nekodrop/issues/938), thanks @Aobing-code).
+- **Wi-Fi firmware downloads**: The mirror in China now has the missing firmware for Intel BE201, AC 9260, AC 9560, AC 8265, Qualcomm WCN7850 and AIC8800DC, so setup can use it when the upstream site refuses the download. New and updated firmware is now mirrored automatically ([#938](https://github.com/zheznanohana/nekodrop/issues/938), thanks @Aobing-code).
 - **icacls.exe not found**: Setup no longer stops when System32 is missing from PATH ([#935](https://github.com/zheznanohana/nekodrop/issues/935), [#936](https://github.com/zheznanohana/nekodrop/pull/936), thanks @cyyip).
 
 ---
