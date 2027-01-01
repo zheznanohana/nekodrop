@@ -26,7 +26,7 @@ jobs:
   mirror:
     if: github.repository == 'zheznanohana/nekodrop' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,7 +72,8 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/firmware-v1"
           mkdir -p "$RUNNER_TEMP/check/firmware"
-          cut -d' ' -f3 SHA256SUMS | xargs -P 4 -I{} curl -fsSL --retry 4 --retry-all-errors --max-time 120 \
+          # Gitee answers 404 for some new files for a few minutes after a push.
+          cut -d' ' -f3 SHA256SUMS | xargs -P 4 -I{} curl -fsSL --retry 10 --retry-delay 30 --retry-all-errors --max-time 120 \
             -o "$RUNNER_TEMP/check/{}" "https://gitee.com/nanonoan/nekodrop/raw/firmware-v1/{}"
           cp SHA256SUMS "$RUNNER_TEMP/check/"
           cd "$RUNNER_TEMP/check"
