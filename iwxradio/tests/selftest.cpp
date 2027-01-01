@@ -715,6 +715,18 @@ int main(int argc, char **argv) {
       probe.tick(3000100, 0, [] { return false; });
       CHECK(probe.state() == Phase::Singles, "So/GF: refused disable leaves aggregation off");
       probe = {};
+      calls = 0;
+      probe.resume(100);
+      burst();
+      probe.resume(4500100);
+      probe.tick(4500100, 0, disable);
+      CHECK(probe.state() == Phase::Waiting && !calls, "So/GF: an AirDrop pause does not use up the grace period");
+      for (uint64_t t = 4550100; t <= 7500100; t += 50000) {
+        probe.resume(t);
+        probe.tick(t, 0, disable);
+      }
+      CHECK(probe.state() == Phase::Host && calls == 1, "So/GF: the grace period still ends on the channel");
+      probe = {};
       probe.progress(0, 1, 1);
       burst();
       probe.tick(5000000, 0, disable);

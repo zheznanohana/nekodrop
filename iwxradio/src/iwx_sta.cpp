@@ -1451,6 +1451,7 @@ bool IwxDevice::sta_fw_ba() const {
 
 bool IwxDevice::sta_fw_ba_fallback(uint64_t now) {
   if (!_card.so_gf || _sta_paused || !_sta_assoc || !_sta_agg_queue_enabled || _fw_error) return false;
+  _sta_ba_probe.resume(now);
   _sta_ba_probe.tick(now, _sta_aggq.queued, [this] { return sta_tx_agg_enable(false); });
   return _sta_ba_probe.retired();
 }

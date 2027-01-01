@@ -121,8 +121,10 @@ public:
                             (tid0_queue_ready()
                                  ? (_dev.sta_tx_agg_queued() < _dev.sta_tx_agg_cap())
                                  : (!_dev.sta_tx_reports_room() || _dev.sta_tx_has_room()));
-    return sta_tx::pending(_state == State::Running, _yield, _yield_paused,
-                           wait_ready, _dev.sta_tx_agg_queued());
+    /* Nothing is sent on a retired aggregation queue, so frames stuck there
+     * must not keep the radio loop busy for the rest of the association. */
+    return sta_tx::pending(_state == State::Running, _yield, _yield_paused, wait_ready,
+                           _tx_ba_state == TxBaState::Failed ? 0 : _dev.sta_tx_agg_queued());
   }
   bool tx_ba_active() const { return _tx_ba_state == TxBaState::Active; }
   bool tx_ba_firmware() const { return _tx_ba_state == TxBaState::Firmware; }

@@ -20,6 +20,14 @@ public:
       phase = State::Confirmed;
   }
 
+  // Called before every tick. Ticks stop while the station is paused for
+  // AirDrop; that time is not on the access point's channel, so it must not
+  // use up a deadline.
+  void resume(uint64_t now) {
+    if (seen && deadline && now - seen > kPauseUs) deadline += now - seen;
+    seen = now;
+  }
+
   // Stop admitting QoS frames before handing TID 0 to the host. Never flush
   // a live ring or start host ADDBA if disabling aggregation was refused.
   template <class Disable>
@@ -49,7 +57,9 @@ private:
   // period. Quiet connections and occasional small packets never arm it.
   static constexpr unsigned kSample = 64;
   static constexpr uint64_t kSampleUs = 1000000, kGraceUs = 3000000, kDrainUs = 1000000;
+  static constexpr uint64_t kPauseUs = 100000;
   State phase = State::Sampling;
   unsigned frames = 0;
   uint64_t deadline = 0;
+  uint64_t seen = 0;
 };

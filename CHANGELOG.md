@@ -22,6 +22,7 @@
 - **阿拉伯语字体**：自动字体改用自带阿拉伯字母的 Segoe UI。选择 Arabic Typesetting 这类字形偏小的字体时，阿拉伯文字会放大到接近 Segoe UI 的大小，宽度不超过原来的排版。会把单词拆散、把标签截断的等宽字体不再出现在阿拉伯语界面的字体列表里（[#908](https://github.com/zheznanohana/nekodrop/issues/908)，感谢 @exno3）。
 - **拖动文件**：修复拖动文件时悬浮窗有时不弹出，以及松手后暂存面板消失的问题（[#929](https://github.com/zheznanohana/nekodrop/pull/929)，感谢 @charleszhang309）。
 - **LocalSend 离线设备**：设备已经离线却仍留在列表里时，向它发送会把它移除，不再反复失败。接收端口被其他程序占用、只能发送时，也会清理过期设备（[#934](https://github.com/zheznanohana/nekodrop/issues/934)、[#937](https://github.com/zheznanohana/nekodrop/pull/937)，感谢 @CYQ2007）。
+- **AX211 上网和 AirDrop 同时用**：开启「多连接加速」后，由网卡固件协商上行聚合，不再逐帧发送；协商没有进展时自动退回原来的方式（[#940](https://github.com/zheznanohana/nekodrop/pull/940)，感谢 @jebhi）。
 - **AirDrop 相机图标**：收到 Ricoh GR III、GR IIIx、GR IV 等相机的传输请求时显示相机图标。内置 1,535 个相机名称和别名，在本机匹配，开启自动检查更新后可独立更新（[#932](https://github.com/zheznanohana/nekodrop/pull/932)）。
 
 #### 安装
@@ -43,6 +44,7 @@ Upgrading from **v3.9.2 Stable**? This release includes everything in the v3.9.3
 - **Arabic fonts**: The automatic font is now Segoe UI, which has its own Arabic letters. With small faces such as Arabic Typesetting, Arabic text is enlarged to about the size of Segoe UI without taking more width than the layout allows. Fixed-width fonts that split words and cut off labels no longer appear in the font list when the interface is in Arabic ([#908](https://github.com/zheznanohana/nekodrop/issues/908), thanks @exno3).
 - **Dragging files**: Fixed the floating window sometimes not appearing while dragging, and the staging panel disappearing after the drop ([#929](https://github.com/zheznanohana/nekodrop/pull/929), thanks @charleszhang309).
 - **Offline LocalSend devices**: A device that is already offline but still shown in the list is now removed when you send to it, instead of staying there to fail again. Stale devices are also cleared when another app holds the receiving port and nekodrop can only send ([#934](https://github.com/zheznanohana/nekodrop/issues/934), [#937](https://github.com/zheznanohana/nekodrop/pull/937), thanks @CYQ2007).
+- **AX211 in Concurrent mode**: With data-plane acceleration turned on, the card's firmware now negotiates upload aggregation instead of sending frames one at a time. If that makes no progress, it falls back to the previous method ([#940](https://github.com/zheznanohana/nekodrop/pull/940), thanks @jebhi).
 - **AirDrop camera icons**: Requests from cameras such as the Ricoh GR III, GR IIIx and GR IV show a camera icon. The 1,535 built-in names and aliases are matched on this PC and can update on their own when automatic update checks are on ([#932](https://github.com/zheznanohana/nekodrop/pull/932)).
 
 #### Installation
