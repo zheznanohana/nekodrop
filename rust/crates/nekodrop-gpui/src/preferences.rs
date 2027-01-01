@@ -1205,7 +1205,7 @@ fn main_panels_open(cx: &gpui::App) -> bool {
 
 fn para(x: f32, y: f32, w: f32, h: f32, t: String, size: f32, c: u32) -> Div {
     at(x, y, w, h)
-        .text_size(px(size))
+        .text_size(px(size * fonts::arabic_scale(&t)))
         .line_height(px(size + 4.))
         .text_color(rgb(c))
         .child(t)

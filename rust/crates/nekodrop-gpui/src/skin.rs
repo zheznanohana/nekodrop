@@ -672,7 +672,7 @@ pub fn card(d: Div) -> Div {
     })
 }
 fn text_width(t: &str, size: f32) -> f32 {
-    let size = size * parts::text_scale();
+    let size = size * parts::text_scale() * super::fonts::arabic_scale(t);
     t.chars()
         .map(|c| if (c as u32) >= 0x2E80 { size } else { 0.55 * size })
         .sum()

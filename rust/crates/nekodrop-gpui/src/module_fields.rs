@@ -13,7 +13,7 @@ pub(super) fn wrapped_height(cx: &App, text: &str, width: f32, size: f32) -> f32
     }
     let mut wrapper = cx
         .text_system()
-        .line_wrapper(font(ui_face()), px(size));
+        .line_wrapper(font(ui_face()), px(size * fonts::arabic_scale(text)));
     let lines = text
         .split('\n')
         .map(|line| {
@@ -28,7 +28,7 @@ pub(super) fn wrapped_height(cx: &App, text: &str, width: f32, size: f32) -> f32
 fn paragraph(y: f32, width: f32, height: f32, value: String, size: f32, color: u32) -> Div {
     at(14., y, width, height)
         .when(rtl(), |d| d.text_right())
-        .text_size(px(size))
+        .text_size(px(size * fonts::arabic_scale(&value)))
         .line_height(px(size + 5.))
         .text_color(rgb(color))
         .child(display_line(value.into()))

@@ -86,7 +86,7 @@ fn card_text(cx: &App, y: f32, width: f32, value: String, size: f32) -> (Div, f3
     let value = thai::wrap(cx, value, width, size);
     let h = module_fields::wrapped_height(cx, &value, width, size);
     let body = at(31., y, width, h)
-        .text_size(px(size))
+        .text_size(px(size * fonts::arabic_scale(&value)))
         .line_height(px(size + 5.))
         .text_color(rgb(SUB))
         .child(value);

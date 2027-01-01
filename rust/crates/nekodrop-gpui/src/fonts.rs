@@ -244,9 +244,87 @@ fn resolve(saved: &str) -> Option<&'static str> {
 // GPUI 0.2.2 drops DirectWrite's vertical glyph offsets. The fallback for
 // Thai, Leelawadee UI, needs them to lift a tone mark above a vowel; Tahoma's
 // marks sit within a pixel of their place without.
+// Arabic needs a face that carries the script itself: Segoe UI Variable has
+// none, and a Chinese or Korean system font would leave it to the fallback (#908).
 fn auto_face(c: &Catalog) -> &str {
-    let thai = super::L::code() == "th";
-    &c.families[c.index("Tahoma").filter(|_| thai).unwrap_or(0)]
+    face_for(c, super::L::code())
+}
+fn face_for<'a>(c: &'a Catalog, locale: &str) -> &'a str {
+    let wanted: &[&str] = match locale {
+        "th" => &["Tahoma"],
+        "ar" => &["Segoe UI", "Tahoma"],
+        _ => &[],
+    };
+    &c.families[wanted.iter().find_map(|n| c.index(n)).unwrap_or(0)]
+}
+
+// Every letter takes the same cell in these, so Arabic words come apart and
+// labels no longer fit. They stay usable when already saved.
+fn breaks_arabic(family: &str) -> bool {
+    ["Simplified Arabic Fixed", "Courier New"].iter().any(|n| n.eq_ignore_ascii_case(family))
+}
+
+/// Height of an alef and mean letter advance, both per em.
+type Extent = (f32, f32);
+// Segoe UI's own, the size the layout was drawn for.
+const SEGOE_ARABIC: Extent = (0.740, 0.699);
+
+/// Print faces such as Arabic Typesetting draw Arabic far smaller than Segoe UI
+/// at the same size. Grow them to match, but never wider than Segoe UI would be,
+/// so that a label which fitted still fits.
+fn scale_for(extent: Option<Extent>) -> f32 {
+    let Some((tall, wide)) = extent.filter(|(t, w)| *t > 0. && *w > 0.) else { return 1. };
+    (SEGOE_ARABIC.0 / tall).min(SEGOE_ARABIC.1 / wide).clamp(1., 1.3)
+}
+
+#[cfg(windows)]
+fn arabic_extent(family: &str) -> Option<Extent> {
+    use windows::{Win32::Graphics::DirectWrite::*, core::HSTRING};
+    const SAMPLE: [u32; 8] = [0x627, 0x644, 0x643, 0x628, 0x645, 0x646, 0x648, 0x633];
+    unsafe {
+        let factory: IDWriteFactory3 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
+        let mut collection = None;
+        factory.GetSystemFontCollection(false, &mut collection, false).ok()?;
+        let faces = collection?.GetFontSet().ok()?.GetMatchingFonts(
+            &HSTRING::from(family),
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL,
+        ).ok()?;
+        let face = faces.GetFontFaceReference(0).ok()?.CreateFontFace().ok()?;
+        let face: &IDWriteFontFace = &face;
+        let mut glyphs = [0u16; SAMPLE.len()];
+        face.GetGlyphIndices(SAMPLE.as_ptr(), SAMPLE.len() as u32, glyphs.as_mut_ptr()).ok()?;
+        // Glyph 0 means the face has no such letter and Windows falls back.
+        if glyphs.contains(&0) { return None; }
+        let mut metrics = [DWRITE_GLYPH_METRICS::default(); SAMPLE.len()];
+        face.GetDesignGlyphMetrics(glyphs.as_ptr(), SAMPLE.len() as u32, metrics.as_mut_ptr(), false).ok()?;
+        let mut font = DWRITE_FONT_METRICS::default();
+        face.GetMetrics(&mut font);
+        let em = f32::from(font.designUnitsPerEm);
+        if em <= 0. { return None; }
+        let alef = &metrics[0];
+        let tall = alef.advanceHeight as i32 - alef.topSideBearing - alef.bottomSideBearing;
+        let wide: u32 = metrics.iter().map(|m| m.advanceWidth).sum();
+        Some((tall as f32 / em, wide as f32 / SAMPLE.len() as f32 / em))
+    }
+}
+#[cfg(not(windows))]
+fn arabic_extent(_: &str) -> Option<Extent> { None }
+
+/// How much larger `text` is set than asked. Always 1 outside the Arabic
+/// interface and for text without Arabic letters, such as paths.
+pub fn arabic_scale(text: &str) -> f32 {
+    thread_local! {
+        static LAST: Cell<(&'static str, f32)> = const { Cell::new(("", 1.)) };
+    }
+    if !super::rtl() || !super::has_arabic(text) { return 1.; }
+    let face = ui_face();
+    let (known, scale) = LAST.get();
+    if known == face { return scale; }
+    let scale = scale_for(arabic_extent(face));
+    LAST.set((face, scale));
+    scale
 }
 
 pub fn activate(saved: &str) -> bool {
@@ -320,6 +398,7 @@ pub fn label(saved: &str) -> String {
 }
 pub fn choices(query: &str) -> Vec<(String, String)> {
     let mut out = FULL.with_borrow(|slot| slot.as_ref().map(|c| c.filtered(query)).unwrap_or_default());
+    if super::rtl() { out.retain(|(name, _)| !breaks_arabic(name)); }
     if query.trim().is_empty() { out.insert(0, (String::new(), label(""))); }
     out
 }
@@ -359,6 +438,39 @@ mod tests {
         assert_eq!(c.filtered("pixel").len(), 1);
         assert_eq!(c.filtered("示例")[0].0, "Example");
         assert_eq!(c.families.len(), 3);
+    }
+    #[test]
+    fn arabic_uses_a_face_that_has_the_script() {
+        let c = Catalog::build("Microsoft YaHei UI", |_| true);
+        assert_eq!(face_for(&c, "ar"), "Segoe UI");
+        assert_eq!(face_for(&c, "th"), "Tahoma");
+        assert_eq!(face_for(&c, "zh"), "Microsoft YaHei UI");
+        let c = Catalog::build("Example", |n| n == "Example" || n == "Tahoma");
+        assert_eq!(face_for(&c, "ar"), "Tahoma");
+        let c = Catalog::build("Example", |n| n == "Example");
+        assert_eq!(face_for(&c, "ar"), "Example");
+        assert!(breaks_arabic("simplified arabic fixed"));
+        assert!(!breaks_arabic("Simplified Arabic"));
+    }
+    #[test]
+    fn small_arabic_faces_grow_without_getting_wider() {
+        assert_eq!(scale_for(None), 1.);
+        assert_eq!(scale_for(Some((0., 0.))), 1.);
+        assert_eq!(scale_for(Some(SEGOE_ARABIC)), 1.);
+        // Small and narrow: limited by the cap.
+        assert_eq!(scale_for(Some((0.4, 0.35))), 1.3);
+        // Small but already as wide as Segoe UI: left alone.
+        assert_eq!(scale_for(Some((0.5, 0.8))), 1.);
+        let scale = scale_for(Some((0.65, 0.6)));
+        assert!(scale > 1.1 && scale * 0.6 <= SEGOE_ARABIC.1);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn segoe_ui_arabic_keeps_its_size() {
+        let (tall, wide) = arabic_extent("Segoe UI").expect("Segoe UI has Arabic");
+        assert!((tall - SEGOE_ARABIC.0).abs() < 0.05 && (wide - SEGOE_ARABIC.1).abs() < 0.05, "{tall} {wide}");
+        assert!(scale_for(Some((tall, wide))) < 1.06);
+        assert!(arabic_extent("No such family").is_none());
     }
     #[test]
     fn missing_override_and_failed_enumeration_are_safe() {

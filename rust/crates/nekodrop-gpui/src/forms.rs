@@ -78,7 +78,7 @@ pub fn height(cx: &App, text: &str, width: f32) -> f32 {
 }
 pub fn note(x: f32, y: f32, width: f32, h: f32, text: String) -> Div {
     at(x, y, width, h)
-        .text_size(px(12.))
+        .text_size(px(12. * fonts::arabic_scale(&text)))
         .line_height(px(17.))
         .text_color(rgb(SUB))
         .when(rtl(), |d| d.text_right())

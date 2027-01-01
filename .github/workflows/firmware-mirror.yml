@@ -1,0 +1,66 @@
+# Keeps the firmware-v1 branch on Gitee complete. The installer falls back to it
+# when GitLab refuses a download, as it does for many networks in China (#938).
+# Commits are only ever added on top of that branch; nothing is force-pushed.
+name: firmware-mirror
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'rust/crates/nekodrop-core/src/firmware.rs'
+      - 'scripts/mirror-firmware.py'
+      - '.github/workflows/firmware-mirror.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firmware-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: github.repository == 'zheznanohana/nekodrop' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Add missing firmware and push
+        env:
+          GITEE_REPO: ${{ secrets.GITEE_REPO }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_USERNAME: ${{ vars.GITEE_USERNAME }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GITEE_REPO" ] || [ -z "$GITEE_TOKEN" ]; then
+            echo "::error::GITEE_REPO or GITEE_TOKEN is not set"
+            exit 1
+          fi
+          REPO_URL="${GITEE_REPO%/}"
+          case "$REPO_URL" in
+            https://gitee.com/*) ;;
+            *) echo "::error::GITEE_REPO must start with https://gitee.com/"; exit 1 ;;
+          esac
+          if [ -z "$GITEE_USERNAME" ]; then
+            GITEE_USERNAME=$(printf '%s' "$REPO_URL" | sed -E 's#^https://gitee\.com/([^/]+)/.*#\1#')
+          fi
+          BASIC_AUTH=$(printf '%s:%s' "$GITEE_USERNAME" "$GITEE_TOKEN" | base64 -w0)
+          echo "::add-mask::$BASIC_AUTH"
+          AUTH=(-c http.version=HTTP/1.1 -c "http.extraHeader=Authorization: Basic $BASIC_AUTH")
+
+          MIRROR="$RUNNER_TEMP/firmware-v1"
+          git "${AUTH[@]}" clone --quiet --depth=1 --branch firmware-v1 "$REPO_URL" "$MIRROR"
+          python3 scripts/mirror-firmware.py --mirror "$MIRROR"
+          cd "$MIRROR"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "The mirror already has every file."
+            exit 0
+          fi
+          git diff --cached --stat
+          git -c user.name=nekodrop-bot -c user.email=nekodrop-bot@users.noreply.github.com \
+            commit --quiet -m "Add firmware for newly supported Wi-Fi cards"
+          git "${AUTH[@]}" push --quiet origin HEAD:firmware-v1

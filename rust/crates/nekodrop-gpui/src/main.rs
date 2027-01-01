@@ -93,13 +93,14 @@ thread_local! {
 }
 fn label(t: impl Into<SharedString>, sz: f32, c: u32) -> Div {
     let t: SharedString = t.into();
+    let grow = fonts::arabic_scale(&t);
     let text = if t.chars().all(|c| ('\u{e000}'..='\u{f8ff}').contains(&c)) {
         gpui::Text::new_inaccessible(t)
     } else {
         let index = LABEL_INDEX.with(|n| { let i=n.get(); n.set(i+1); i });
         gpui::Text::new(("caption",index).into(), display_line(t))
     };
-    let sz = sz * parts::text_scale();
+    let sz = sz * parts::text_scale() * grow;
     div()
         .text_size(px(sz))
         .line_height(px(sz + 5.))

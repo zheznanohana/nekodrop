@@ -85,7 +85,7 @@ fn fallback_char_width(ch: char, size: f32) -> f32 {
 /// does not expose per character, so those codepoints use an em-width
 /// estimate instead.
 pub(super) fn measure_text(cx: &App, text: &str, size: f32, weight: FontWeight) -> f32 {
-    let size = size * parts::text_scale();
+    let size = size * parts::text_scale() * fonts::arabic_scale(text);
     let ts = cx.text_system();
     let mut font = font(ui_face());
     font.weight = weight;
