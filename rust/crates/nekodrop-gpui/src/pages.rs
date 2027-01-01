@@ -85,7 +85,13 @@ fn fallback_char_width(ch: char, size: f32) -> f32 {
 /// does not expose per character, so those codepoints use an em-width
 /// estimate instead.
 pub(super) fn measure_text(cx: &App, text: &str, size: f32, weight: FontWeight) -> f32 {
-    let size = size * parts::text_scale() * fonts::arabic_scale(text);
+    measure_input(cx, text, size * fonts::arabic_scale(text), weight)
+}
+
+/// Same, for text typed into a field: fields draw every script at one size so
+/// the caret stays in place, so small Arabic faces are not enlarged there.
+pub(super) fn measure_input(cx: &App, text: &str, size: f32, weight: FontWeight) -> f32 {
+    let size = size * parts::text_scale();
     let ts = cx.text_system();
     let mut font = font(ui_face());
     font.weight = weight;

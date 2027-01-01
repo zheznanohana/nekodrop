@@ -323,7 +323,7 @@ impl Edit {
                 x = 0.;
                 continue;
             }
-            let w = pages::measure_text(cx, &self.text[i..i+ch.len_utf8()], 13., FontWeight::NORMAL);
+            let w = pages::measure_input(cx, &self.text[i..i+ch.len_utf8()], 13., FontWeight::NORMAL);
             if x+w > width && i>start {
                 rows.push(start..i);
                 start = i;
@@ -354,7 +354,7 @@ impl Edit {
         let mut width = 0.;
         for ch in self.text[row.clone()].chars() {
             let next = pos+ch.len_utf8();
-            let advance = pages::measure_text(cx, &self.text[pos..next],13.,FontWeight::NORMAL);
+            let advance = pages::measure_input(cx, &self.text[pos..next],13.,FontWeight::NORMAL);
             if width+advance/2. > x { break; }
             pos = next;
             width += advance;
@@ -503,7 +503,7 @@ impl Render for Edit {
                             456. - width + selection_marks(current, byte..byte, width, &glyphs)
                                 .first().map_or(0., |mark| mark.0)
                         } else {
-                            pages::measure_text(cx,&edit.text[lines[i].start..selected.end],13.,FontWeight::NORMAL)
+                            pages::measure_input(cx,&edit.text[lines[i].start..selected.end],13.,FontWeight::NORMAL)
                         };
                         let p = edit.row_hit(&lines[j],x,_win,cx);
                         edit.selection = p..p;
