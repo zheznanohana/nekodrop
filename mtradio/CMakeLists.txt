@@ -46,6 +46,11 @@ target_compile_options(test-mt7925-rx PRIVATE /W4 /permissive- /utf-8 /UNDEBUG)
 target_link_libraries(test-mt7925-rx PRIVATE mtcore)
 add_test(NAME mt7925-rx COMMAND test-mt7925-rx)
 
+add_executable(test-mt7925-discovery tests/test_mt7925_discovery.cpp)
+target_compile_options(test-mt7925-discovery PRIVATE /W4 /permissive- /utf-8 /UNDEBUG)
+target_link_libraries(test-mt7925-discovery PRIVATE mtcore)
+add_test(NAME mt7925-discovery COMMAND test-mt7925-discovery)
+
 add_executable(ccmp_test tests/ccmp_test.cpp)
 target_compile_options(ccmp_test PRIVATE /W4 /permissive- /utf-8)
 target_link_libraries(ccmp_test PRIVATE radiocommon)

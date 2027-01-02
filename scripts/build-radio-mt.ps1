@@ -35,8 +35,8 @@ if ($LASTEXITCODE -ne 0) { throw "ccmp_test failed ($LASTEXITCODE)" }
 & (Join-Path $build 'test-awdl-policy.exe')
 if ($LASTEXITCODE -ne 0) { throw "test-awdl-policy failed ($LASTEXITCODE)" }
 # MT7925's offline checks: the NIC reply parser, RX drop/fragment rules (#211),
-# and peer stall/scan-yield policy.
-foreach ($test in 'test-mt7925-nic-reply', 'test-mt7925-rx', 'test-mt-peer-policy') {
+# discovery QoS, and peer stall/scan-yield policy.
+foreach ($test in 'test-mt7925-nic-reply', 'test-mt7925-rx', 'test-mt7925-discovery', 'test-mt-peer-policy') {
   & (Join-Path $build "$test.exe")
   if ($LASTEXITCODE -ne 0) { throw "$test failed ($LASTEXITCODE)" }
 }
