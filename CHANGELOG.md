@@ -6,6 +6,26 @@
 
 ---
 
+## v3.9.7 (Preview / 预览版)
+
+### 中文
+
+- **悬浮窗增强拖动与暂存改为可选开关**：将 #929 的增强拖动检测、主窗口可见时弹出悬浮窗与悬浮窗内原地暂存改为「设置 → 常规 → 悬浮窗」下的默认关闭开关（`DragFloatEnhanced`），关闭时恢复原有默认行为，需要时可手动开启（#955）。
+- **MediaTek MT7925 适配 Apple N1 设备发现**：AirDrop 发现组播帧与短单播回复改用 Apple QoS 数据帧发送，改善 iPhone 17 Pro 等 Apple N1 设备无法发现 MT7925 电脑的问题。感谢 @3esmit（#943）。
+- **华为分享**：兼容 Mate 70 RS 等设备的单文件夹多文件传输请求（#952，#828）。
+- **小米互传**：公开接收时在暂存文件前自动创建目标目录。感谢 @ismailbuzdan（#953）。
+- **文档**：新增土耳其语 README 和网卡支持表标签。感谢 @umutozgur（#954）。
+
+### English
+
+- **Optional floating drop enhancement toggle**: Moved #929's fallback drag recovery, popping up over visible main windows, and in-card loose-drop staging behind an opt-in switch under **Settings → General → Floating drop window** (`DragFloatEnhanced`, off by default) so the previous default behavior remains intact when off (#955).
+- **MediaTek MT7925 discovery for Apple N1 devices**: Sends MT7925 AirDrop multicast discovery and short unicast replies as Apple QoS data frames so Apple N1 devices (such as iPhone 17 Pro) can discover MT7925 PCs. Thanks to @3esmit (#943).
+- **Huawei Share**: Compatible with single-folder multi-file requests from devices such as Mate 70 RS (#952, #828).
+- **Xiaomi Share**: Ensures the destination directory exists before staging files during public receiving. Thanks to @ismailbuzdan (#953).
+- **Documentation**: Added Turkish README and card-table labels. Thanks to @umutozgur (#954).
+
+---
+
 ## v3.9.6 (Preview / 预览版)
 
 ### 中文
