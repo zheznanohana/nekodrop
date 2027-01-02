@@ -350,12 +350,18 @@ async fn run_service_loop(
             const RESUBSCRIBE: Duration = Duration::from_secs(60);
             let mut standby = None;
             let mut subscribe_at = Instant::now();
+            let mut unavailable = false;
+            let mut rest = Instant::now();
             while !finish.load(std::sync::atomic::Ordering::Acquire) && !*stop.borrow_and_update() {
+                let gap = rest.elapsed() > Duration::from_secs(30);
                 if standby.is_none() && Instant::now() >= subscribe_at {
                     match standby::Monitor::new() {
                         Ok(monitor) => standby = Some(monitor),
                         Err(e) => {
-                            tracing::warn!("Modern Standby events unavailable, retrying in 60s: {e}");
+                            if !unavailable {
+                                tracing::warn!("Modern Standby events unavailable, retrying in 60s: {e}");
+                                unavailable = true;
+                            }
                             subscribe_at = Instant::now() + RESUBSCRIBE;
                         }
                     }
@@ -365,17 +371,17 @@ async fn run_service_loop(
                         Some((entering, at)) => driver.standby_changed(entering, at),
                         None => driver.cancel_standby(),
                     }) {
-                        tracing::warn!("Lost Modern Standby events, cancelling pending recovery: {e}");
+                        if !unavailable {
+                            tracing::warn!("Lost Modern Standby events, cancelling pending recovery: {e}");
+                            unavailable = true;
+                        }
                         driver.cancel_standby();
                         standby = None;
                         subscribe_at = Instant::now() + RESUBSCRIBE;
+                    } else if unavailable {
+                        tracing::info!("Modern Standby event subscription restored");
+                        unavailable = false;
                     }
-                }
-                driver.tick(std::time::Instant::now());
-                let rest = std::time::Instant::now();
-                std::thread::sleep(std::time::Duration::from_millis(200));
-                if rest.elapsed() > std::time::Duration::from_secs(30) {
-                    driver.woke(rest)
                 }
                 if wake.has_changed().unwrap_or(false) {
                     if let Some(at) = *wake.borrow_and_update() {
@@ -383,6 +389,13 @@ async fn run_service_loop(
                         driver.woke(at)
                     }
                 }
+                // Check the inferred wake only after consuming queued power events.
+                if gap {
+                    driver.worker_gap(rest);
+                }
+                driver.tick(Instant::now());
+                rest = Instant::now();
+                std::thread::sleep(Duration::from_millis(200));
             }
             driver.shutdown()
         });

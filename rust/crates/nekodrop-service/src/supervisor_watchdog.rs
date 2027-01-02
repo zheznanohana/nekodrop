@@ -1,62 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 use super::*;
 use crate::control_parser::normalize_radio_line;
-const RADIO_RETRIES: u32 = 5;
-fn age(now: Instant, t: Instant) -> Duration {
+pub(super) const RADIO_RETRIES: u32 = 5;
+pub(super) fn age(now: Instant, t: Instant) -> Duration {
     now.saturating_duration_since(t)
 }
-fn seconds(n: u64) -> Duration {
+pub(super) fn seconds(n: u64) -> Duration {
     Duration::from_secs(n)
 }
-const CHECK_SECONDS: [u64; 3] = [45, 55, 75];
-const CHAIN_GRACE: Duration = Duration::from_secs(120);
-const MAX_SLEEP: Duration = Duration::from_secs(48 * 3600);
-
-impl Standby {
-    pub(super) fn enter(&mut self, at: Instant, source: PowerSource) {
-        // A new entry closes any incomplete older cycle. Only a failure
-        // timestamped inside this interval can survive late delivery.
-        if self.first_exit.is_some_and(|first| first.exited < at) || self.resumed.is_some() {
-            *self = Self::default();
-        }
-        self.entered = Some((at, source));
-    }
-
-    fn exit(&mut self, at: Instant, source: PowerSource) {
-        let Some((start, owner)) = self.entered else { return };
-        // An SCM notification must not close an unrelated Kernel-Power pair.
-        if source != owner || at < start {
-            return;
-        }
-        self.entered = None;
-        if at - start <= MAX_SLEEP
-            && self.first_exit.is_some_and(|r| r.started <= start && start <= r.exited && r.exited <= at)
-            && self.exhausted.is_none_or(|t| t <= at + CHAIN_GRACE)
-        {
-            self.resumed = Some(at);
-        }
-    }
-
-    fn due(&mut self, now: Instant) -> bool {
-        if self.entered.is_some_and(|(at, _)| age(now, at) > MAX_SLEEP) {
-            *self = Self::default();
-        }
-        let Some(resume) = self.resumed else { return false };
-        let Some(end) = self.exhausted else {
-            if now > resume + CHAIN_GRACE {
-                *self = Self::default();
-            }
-            return false;
-        };
-        let elapsed = age(now, resume.max(end));
-        if end > resume + CHAIN_GRACE || elapsed > seconds(90) {
-            *self = Self::default();
-            return false;
-        }
-        elapsed >= seconds(CHECK_SECONDS[self.check])
-    }
-}
-
 /// Backoff delays (seconds) before relaunching after a transient awdl0 IPv6
 /// setup failure (error 1168 when awdld tears down awdl0 before Tcpip6 binds
 /// during Windows boot). Covers 10 + 20 + 40 = 70 s plus awdld's 10 s wait
@@ -175,9 +126,20 @@ impl SupervisorInner {
         }
         Some(std::borrow::Cow::Borrowed(line))
     }
+    fn startup_fault(&mut self, detail: String, now: Instant) {
+        let cycle = self.rt.standby;
+        self.fault(detail, now);
+        // A transient failure to launch a child can consume one of the
+        // scheduled retries. It cannot start or exhaust a standby chain.
+        if self.rt.retries > 0 && self.rt.retry_at.is_some() && cycle.first_exit.is_some()
+            && self.rt.proxy_ready && !self.rt.hold && !self.rt.user_off
+            && self.effective_mode() == NetMode::Concurrent
+        {
+            self.rt.standby = cycle;
+        }
+    }
     fn fault(&mut self, detail: String, now: Instant) {
-        // Only consecutive radio exits can extend a standby recovery chain.
-        self.rt.standby = Standby { entered: self.rt.standby.entered, ..Default::default() };
+        self.rt.standby.clear_failure();
         self.state = RadioState::Error;
         self.detail = detail;
         self.mode_changing = false;
@@ -338,7 +300,7 @@ impl SupervisorInner {
         // Do not reset a live standby backoff when SCM or the clock-gap
         // fallback reports the same wake. The scheduled retry is already due.
         if self.rt.standby.first_exit.is_some()
-            && (self.rt.standby.entered.is_some() || self.rt.standby.resumed.is_some())
+            && (self.rt.standby.sleeping() || self.rt.standby.resumed.is_some())
             && self.rt.retry_at.is_some()
         {
             return false;
@@ -350,7 +312,8 @@ impl SupervisorInner {
         if self.rt.retained {
             self.stop()
         } else {
-            self.rt.standby = Standby::default();
+            self.rt.standby.clear_failure();
+            self.rt.standby.deferred_gap = None;
             self.rt.retries = 0;
             self.rt.failures = 0;
             self.rt.ipv6_retries = 0;
@@ -358,26 +321,6 @@ impl SupervisorInner {
             self.relaunch()
         }
         self.rt.pending.is_some()
-    }
-    pub(super) fn standby_card_allowed(&self, c: &CardInfo, id: &str, inf: &str) -> bool {
-        card::vendor_driver_started(Some(c), id, inf) && !card::bound_to_proxy(c)
-            && c.profile.capabilities.supports_concurrent_wifi
-            && !card::matches_blocked_list(&c.instance_id, &self.config.blocked_cards)
-            && !card::matches_blocked_list(&c.hardware_id, &self.config.blocked_cards)
-    }
-    fn can_retry_after_standby(&self, now: Instant) -> bool {
-        self.state == RadioState::Error && self.rt.hold && self.rt.retries >= RADIO_RETRIES
-            && self.effective_mode() == NetMode::Concurrent
-            && !self.rt.wanted && !self.rt.stopping && !self.mode_changing
-            && !self.rt.shutdown && !self.rt.suspended && !self.rt.quit_return
-            && !self.config.paused_after_quit && !self.rt.user_off
-            && self.rt.pending.is_none() && self.rt.retry_at.is_none()
-            && self.rt.vendor_returned && !self.rt.proxy_ready && !self.rt.bind_attempted
-            && self.rt.card.is_none()
-            && !self.rt.unclean && !self.config.card_off_bus
-            && !self.config.power_cycle_required.contains_key(&self.active_instance_id.to_ascii_uppercase())
-            && self.rt.dma_until.is_none_or(|until| now >= until)
-            && self.rt.last_standby_retry.is_none_or(|last| age(now, last) >= seconds(900))
     }
     fn auto_scan_delay(&self) -> Duration {
         if self.traits().slow_scan {
@@ -418,7 +361,11 @@ impl SupervisorInner {
         if let Some(t) = self.rt.retry_at {
             if now >= t {
                 if self.rt.stopping {
-                    self.queue(Work::Return)
+                    // Continue the same asynchronous driver hand-back. An
+                    // explicit stop, in contrast, cancels standby recovery.
+                    let cycle = self.rt.standby;
+                    self.queue(Work::Return);
+                    self.rt.standby = cycle;
                 } else if self.rt.wanted {
                     self.rt.retries += 1;
                     self.relaunch()
@@ -513,7 +460,7 @@ impl SupervisorInner {
         }
         if age(now, self.started_at) > seconds(120) {
             if self.rt.retries > 0 {
-                self.rt.standby = Standby { entered: self.rt.standby.entered, ..Default::default() };
+                self.rt.standby.clear_failure();
             }
             self.rt.retries = 0
         }
@@ -921,75 +868,6 @@ impl Supervisor {
             }
         }));
     }
-    /// Only explicit power transitions count. A stalled worker may look like
-    /// sleep to the normal watchdog, but must not clear a terminal hold.
-    pub fn standby_changed(&self, entering: bool, at: Instant) {
-        let mut s = self.lock();
-        if entering {
-            s.rt.standby.enter(at, PowerSource::KernelPower);
-        } else {
-            s.rt.standby.exit(at, PowerSource::KernelPower);
-        }
-    }
-
-    pub fn scm_resumed(&self, at: Instant) {
-        self.lock().rt.standby.exit(at, PowerSource::Scm);
-    }
-
-    pub fn cancel_standby(&self) {
-        self.lock().rt.standby = Standby::default();
-    }
-
-    fn standby_retry(&self, now: Instant) -> Option<(u64, CardInfo)> {
-        let (epoch, id, inf, cycle) = {
-            let mut s = self.lock();
-            if !s.rt.standby.due(now) {
-                return None;
-            }
-            if !s.can_retry_after_standby(now) {
-                s.rt.standby = Standby::default();
-                return None;
-            }
-            (s.rt.epoch, s.active_instance_id.clone(), s.config.vendor_inf.clone(), s.rt.standby)
-        };
-        // Do not hold the supervisor mutex during SetupAPI. An unavailable
-        // child lock or a missing PnP entry can be transient. A live child,
-        // a replacement device, or a driver problem is a hard stop.
-        let present = self.hw.radio_present();
-        let card = if present == Some(false) { self.hw.find(Some(&id)) } else { None };
-        let mut s = self.lock();
-        if s.rt.epoch != epoch || s.rt.standby != cycle {
-            return None;
-        }
-        s.rt.standby = Standby::default();
-        if !s.can_retry_after_standby(now) || s.active_instance_id != id
-            || s.config.vendor_inf != inf || present == Some(true)
-        {
-            return None;
-        }
-        let Some(c) = card else {
-            let elapsed = age(now, cycle.resumed?.max(cycle.exhausted?));
-            if let Some(check) = CHECK_SECONDS.iter().position(|&delay| seconds(delay) > elapsed) {
-                s.rt.standby = Standby { check, ..cycle };
-                s.note("Standby recovery: device not ready yet, will check again");
-            } else {
-                s.note("Standby recovery: device remained unavailable");
-            }
-            return None;
-        };
-        if !s.standby_card_allowed(&c, &id, &inf) {
-            s.note("Standby recovery: original native adapter could not be verified");
-            return None;
-        }
-        s.rt.last_standby_retry = Some(now);
-        s.rt.hold = false;
-        // Preserve the exhausted budget and never grant a native Code 10 override.
-        let ch = s.channel();
-        s.queue(Work::Launch(ch));
-        s.note("Windows resumed after repeated radio exits in standby; retrying once");
-        Some((s.rt.epoch, c))
-    }
-
     pub fn tick(&self, now: Instant) {
         {
             let mut s = self.lock();
@@ -1104,7 +982,7 @@ impl Supervisor {
                     self.lock().rt.awdl_started = true;
                     awdl = true
                 }
-                Err(e) => self.lock().fault(e, now),
+                Err(e) => self.lock().startup_fault(e, now),
             }
         }
         let tap = check.is_some_and(|id| self.hw.has_gateway(id));
@@ -1137,10 +1015,11 @@ impl Supervisor {
         if matches!(work, Some(Work::Launch(_) | Work::Return)) {
             self.release_category();
         }
+        let verified = standby.filter(|v| v.epoch == epoch);
+        let standby_launch = verified.is_some();
         let result = match work {
             Some(Work::Launch(ch)) => {
                 self.lock().rt.awdl_started = false;
-                let verified = standby.filter(|(e, _)| *e == epoch).map(|(_, c)| c);
                 self.launch(epoch, ch, now, verified)
             }
             Some(Work::Return) => self.hand_back(epoch, now),
@@ -1161,8 +1040,22 @@ impl Supervisor {
                     s.rt.quit_return = false;
                     s.mode_changing = false;
                     s.detail = e
+                } else if standby_launch && s.rt.vendor_returned
+                    && !s.rt.bind_attempted && !s.rt.proxy_ready
+                {
+                    // A pre-bind failure must not schedule a second hand-back.
+                    s.state = RadioState::Error;
+                    s.detail = e;
+                    s.mode_changing = false;
+                    s.rt.wanted = false;
+                    s.rt.hold = true;
+                    s.rt.net = None;
+                    s.rt.enterprise = None;
+                    s.rt.pending_join = None;
+                    s.rt.pending_scan = None;
+                    s.ssid.clear();
                 } else {
-                    s.fault(e, now)
+                    s.startup_fault(e, now)
                 }
             }
         }

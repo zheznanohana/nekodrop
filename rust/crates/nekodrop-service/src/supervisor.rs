@@ -60,6 +60,8 @@ mod handback;
 mod launch;
 #[path = "supervisor_mock.rs"]
 mod mock;
+#[path = "supervisor_standby.rs"]
+mod standby_recovery;
 #[path = "supervisor_watchdog.rs"]
 mod watchdog;
 #[path = "supervisor_wifi.rs"]
@@ -197,11 +199,18 @@ struct RadioExit {
     exited: Instant,
 }
 
+struct StandbyLaunch {
+    epoch: u64,
+    card: CardInfo,
+    deadline: Instant,
+}
+
 #[derive(Default, Clone, Copy, PartialEq)]
 struct Standby {
     // Keep a radio failure independently of event delivery. The worker can
     // receive both ends of a sleep interval after it returned the adapter.
-    entered: Option<(Instant, PowerSource)>,
+    entered: [Option<Instant>; 2],
+    deferred_gap: Option<Instant>,
     first_exit: Option<RadioExit>,
     exhausted: Option<Instant>,
     resumed: Option<Instant>,
@@ -905,7 +914,19 @@ impl Supervisor {
     /// Windows woke from sleep at `at`, which may have cut the card's power. The
     /// next tick restarts a radio that was started before that.
     pub fn woke(&self, at: Instant) {
+        self.record_wake(at, false);
+    }
+
+    fn record_wake(&self, at: Instant, inferred: bool) {
         let mut s = self.lock();
+        // An idle worker may run again while Windows is still in standby.
+        // Do not turn a scheduling gap into a radio restart in that interval.
+        if inferred && !s.rt.suspended && s.rt.standby.sleeping() && s.rt.woke.is_none()
+            && s.effective_mode() == NetMode::Concurrent
+        {
+            s.rt.standby.deferred_gap = Some(at);
+            return;
+        }
         if s.rt.suspended {
             s.rt.suspended = false;
             let resume = std::mem::take(&mut s.rt.resume_after_suspend);
@@ -929,13 +950,18 @@ impl Supervisor {
     /// Complete the radio's DMA shutdown while the PCI device is still in D0.
     /// Driver binding is deferred until resume, outside the suspend callback.
     pub fn suspend(&self) {
-        self.lock().rt.standby.enter(Instant::now(), PowerSource::Scm);
-        let deadline = Instant::now() + SUSPEND_BUDGET;
+        let at = Instant::now();
+        let deadline = at + SUSPEND_BUDGET;
         let (traits, generation, epoch) = {
             let mut s = self.lock();
-            if s.rt.shutdown || s.rt.suspended || !s.traits().quiesce_before_suspend {
+            if s.rt.shutdown || s.rt.suspended {
                 return;
             }
+            if !s.traits().quiesce_before_suspend {
+                s.rt.standby.enter(at, PowerSource::Scm);
+                return;
+            }
+            // Quiesced cards use the dedicated DMA shutdown/resume path.
             s.rt.suspended = true;
             s.rt.resume_after_suspend = s.rt.wanted || s.rt.resume || s.rt.retained;
             s.rt.resume_network = s.rt.net.clone().filter(|_| {

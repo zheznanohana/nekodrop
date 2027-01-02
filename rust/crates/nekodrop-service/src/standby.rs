@@ -163,6 +163,7 @@ fn standby_reads_recorded_power_events_in_order() {
     monitor.drain_batch(8192, |event| events.push(event.unwrap())).unwrap();
     assert!(events.windows(2).any(|w| w[0].0 && !w[1].0 && w[0].1 <= w[1].1));
     let count = events.len();
+    eprintln!("Replayed {count} Windows power records");
     monitor.drain(|event| events.push(event.unwrap())).unwrap();
     assert_eq!(events.len(), count);
 }
