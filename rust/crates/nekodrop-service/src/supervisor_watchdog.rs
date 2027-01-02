@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 use super::*;
 use crate::control_parser::normalize_radio_line;
-fn age(now: Instant, t: Instant) -> Duration {
+pub(super) const RADIO_RETRIES: u32 = 5;
+pub(super) fn age(now: Instant, t: Instant) -> Duration {
     now.saturating_duration_since(t)
 }
-fn seconds(n: u64) -> Duration {
+pub(super) fn seconds(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 /// Backoff delays (seconds) before relaunching after a transient awdl0 IPv6
@@ -125,11 +126,40 @@ impl SupervisorInner {
         }
         Some(std::borrow::Cow::Borrowed(line))
     }
+    fn startup_fault(&mut self, detail: String, now: Instant) {
+        let cycle = self.rt.standby;
+        self.fault(detail, now);
+        // A transient failure to launch a child can consume one of the
+        // scheduled retries. It cannot start or exhaust a standby chain.
+        if self.rt.retries > 0 && self.rt.retry_at.is_some() && cycle.first_exit.is_some()
+            && self.rt.proxy_ready && !self.rt.hold && !self.rt.user_off
+            && self.effective_mode() == NetMode::Concurrent
+        {
+            self.rt.standby = cycle;
+        }
+    }
+    fn radio_fault(&mut self, detail: String, now: Instant, exited: Option<Instant>) {
+        if let Some(exited) = exited {
+            self.remember_radio_exit(exited);
+        }
+        let mut cycle = self.rt.standby;
+        let track = cycle.first_exit.is_some() && !self.rt.hold && !self.rt.user_off
+            && self.effective_mode() == NetMode::Concurrent;
+        let exhausted = self.rt.retries >= RADIO_RETRIES;
+        self.fault(detail, now);
+        if track {
+            if exhausted {
+                cycle.exhausted = Some(now);
+            }
+            self.rt.standby = cycle;
+        }
+    }
     fn fault(&mut self, detail: String, now: Instant) {
+        self.rt.standby.clear_failure();
         self.state = RadioState::Error;
         self.detail = detail;
         self.mode_changing = false;
-        if self.rt.hold || self.rt.retries >= 5 {
+        if self.rt.hold || self.rt.retries >= RADIO_RETRIES {
             if !self.rt.hold {
                 if self.detail.to_ascii_lowercase().contains("dma")
                     || self.detail.contains("lockable 4 KiB")
@@ -272,6 +302,11 @@ impl SupervisorInner {
     }
     /// Looks after the card once Windows has woken; true when that queued work.
     fn wake_up(&mut self, at: Instant) -> bool {
+        if self.rt.standby.entered.iter().flatten().any(|&start| start > at) {
+            // An SCM resume can be delivered after a later Kernel-Power
+            // entry. It must not restart a healthy radio in the new sleep.
+            return false;
+        }
         if self.rt.shutdown || self.rt.stopping
             || self.rt.hold && self.config.card_off_bus && self.traits().quiesce_before_suspend {
             return false;
@@ -283,6 +318,16 @@ impl SupervisorInner {
             }
             return self.config.card_off_bus;
         }
+        // Keep a live backoff or an OS-confirmed exit still awaiting its
+        // first watchdog poll. A successful relaunch gets the normal wake.
+        let cycle = &self.rt.standby;
+        if cycle.first_exit.is_some_and(|r| {
+            self.rt.retry_at.is_some() && (cycle.sleeping() || cycle.resumed.is_some())
+                || self.rt.retries == 0 && cycle.resumed.is_some() && r.started == self.started_at
+        })
+        {
+            return false;
+        }
         // Windows reports one wake more than once, and a little late.
         if self.state == RadioState::Off || at < self.started_at + seconds(5) {
             return false;
@@ -290,6 +335,8 @@ impl SupervisorInner {
         if self.rt.retained {
             self.stop()
         } else {
+            self.rt.standby.clear_failure();
+            self.rt.standby.deferred_gap = None;
             self.rt.retries = 0;
             self.rt.failures = 0;
             self.rt.ipv6_retries = 0;
@@ -324,10 +371,13 @@ impl SupervisorInner {
                         .iter()
                         .any(|k| k.has_key() && k.auto_connect))
     }
-    fn watch(&mut self, now: Instant, radio: bool, awdl: bool, tap: bool, wired: bool) {
+    fn watch(&mut self, now: Instant, radio: bool, awdl: bool, tap: bool, wired: bool, exited: Option<Instant>) {
         // Leases belong to control pipes, not a radio generation. Keep live
         // owners across restarts but expire them even when the radio is off.
         self.rt.air_leases.retain(|_, lease| lease.until > now);
+        if let Some(gap) = self.rt.standby.expire(now) {
+            self.rt.woke = self.rt.woke.max(Some(gap));
+        }
         if self.rt.pending.is_some() {
             return;
         }
@@ -337,7 +387,11 @@ impl SupervisorInner {
         if let Some(t) = self.rt.retry_at {
             if now >= t {
                 if self.rt.stopping {
-                    self.queue(Work::Return)
+                    // Continue the same asynchronous driver hand-back. An
+                    // explicit stop, in contrast, cancels standby recovery.
+                    let cycle = self.rt.standby;
+                    self.queue(Work::Return);
+                    self.rt.standby = cycle;
                 } else if self.rt.wanted {
                     self.rt.retries += 1;
                     self.relaunch()
@@ -401,23 +455,22 @@ impl SupervisorInner {
             {
                 self.rt.hold = true;
             }
-            self.fault(
-                if !radio {
-                    "radio exited"
-                } else if !awdl && !startup_timed_out {
-                    "awdld exited"
-                } else {
-                    "radio startup timed out"
-                }
-                .into(),
-                now,
-            );
+            if !radio {
+                self.radio_fault("radio exited".into(), now, Some(exited.unwrap_or(now)));
+            } else if !awdl && !startup_timed_out {
+                self.fault("awdld exited".into(), now);
+            } else {
+                self.fault("radio startup timed out".into(), now);
+            }
             return;
         }
         if self.state != RadioState::On {
             return;
         }
         if age(now, self.started_at) > seconds(120) {
+            if self.rt.retries > 0 {
+                self.rt.standby.clear_failure();
+            }
             self.rt.retries = 0
         }
         if self.scanning
@@ -728,7 +781,15 @@ impl Supervisor {
                             "The Wi-Fi firmware stopped during startup. Select Retry to try again."
                                 .into()
                     }
-                    s.fault(msg, now);
+                    // A retryable bring-up report can continue the same
+                    // chain. Only a confirmed child exit can start one.
+                    if kind == "bringup_failed" && !msg.to_ascii_lowercase().contains("dma")
+                        && !msg.contains("lockable 4 KiB")
+                    {
+                        s.radio_fault(msg, now, self.hw.radio_exited_at());
+                    } else {
+                        s.fault(msg, now);
+                    }
                     changed = true
                 }
             }
@@ -897,13 +958,18 @@ impl Supervisor {
                 }
             }
         }
-        let (need, check) = {
+        let (need, check, observe_exit) = {
             let s = self.lock();
             (
                 s.rt.wanted && s.rt.pending.is_none(),
                 s.config.station_tap_id.filter(|_| s.rt.switch.is_some()),
+                s.state == RadioState::On && s.rt.retries == 0
+                    && s.effective_mode() == NetMode::Concurrent,
             )
         };
+        // Poll the handle before alive() can reap it. A process may have
+        // already exited before a late 506 reached this worker.
+        let exited = if need && observe_exit { self.hw.radio_exited_at() } else { None };
         let radio = need && self.hw.alive(true);
         let mut awdl = need && self.hw.alive(false);
         let start = {
@@ -938,7 +1004,7 @@ impl Supervisor {
                     self.lock().rt.awdl_started = true;
                     awdl = true
                 }
-                Err(e) => self.lock().fault(e, now),
+                Err(e) => self.lock().startup_fault(e, now),
             }
         }
         let tap = check.is_some_and(|id| self.hw.has_gateway(id));
@@ -948,10 +1014,11 @@ impl Supervisor {
         };
         let wired = should_scan && self.hw.wired();
         let woke = self.lock().rt.woke.is_some();
-        self.lock().watch(now, radio, awdl, tap, wired);
+        self.lock().watch(now, radio, awdl, tap, wired, exited);
         if woke && self.lock().rt.pending.is_some() {
             self.log("Windows woke from sleep; checking the Wi-Fi card again")
         }
+        let standby = self.standby_retry(now);
         self.probe(now);
         self.log_notes();
         let (work, epoch, commands) = {
@@ -970,10 +1037,12 @@ impl Supervisor {
         if matches!(work, Some(Work::Launch(_) | Work::Return)) {
             self.release_category();
         }
+        let verified = standby.filter(|v| v.epoch == epoch);
+        let standby_launch = verified.is_some();
         let result = match work {
             Some(Work::Launch(ch)) => {
                 self.lock().rt.awdl_started = false;
-                self.launch(epoch, ch, now)
+                self.launch(epoch, ch, now, verified)
             }
             Some(Work::Return) => self.hand_back(epoch, now),
             Some(Work::Switch(resume)) => {
@@ -993,8 +1062,12 @@ impl Supervisor {
                     s.rt.quit_return = false;
                     s.mode_changing = false;
                     s.detail = e
+                } else if standby_launch && s.rt.vendor_returned
+                    && !s.rt.bind_attempted && !s.rt.proxy_ready
+                {
+                    s.finish_unclaimed_standby(Some(e));
                 } else {
-                    s.fault(e, now)
+                    s.startup_fault(e, now)
                 }
             }
         }

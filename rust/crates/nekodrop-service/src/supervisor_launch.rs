@@ -11,6 +11,10 @@ impl SupervisorInner {
         }
     }
     pub(super) fn unsupported(&mut self, ssid: String, reason: String) {
+        self.remember_unsupported(ssid, reason);
+        self.stop()
+    }
+    fn remember_unsupported(&mut self, ssid: String, reason: String) {
         self.config.unsupported_networks.insert(
             ssid,
             crate::config::UnsupportedNetwork {
@@ -22,11 +26,17 @@ impl SupervisorInner {
             "Wi-Fi: this network cannot be joined beside AirDrop ({reason}); AirDrop runs on demand"
         ));
         self.concurrent_fallback = reason;
-        self.stop()
+    }
+    fn fallback_to_demand(&mut self, standby: bool) {
+        if standby {
+            self.finish_unclaimed_standby(None);
+        } else {
+            self.stop();
+        }
     }
 }
 impl Supervisor {
-    pub(super) fn launch(&self, epoch: u64, requested: i32, now: Instant) -> Result<()> {
+    pub(super) fn launch(&self, epoch: u64, requested: i32, now: Instant, verified: Option<StandbyLaunch>) -> Result<()> {
         self.wait_restore();
         let radio_alive = self.hw.alive(true);
         let (old, traits, generation, native_retry, continuing_proxy) = {
@@ -87,7 +97,9 @@ impl Supervisor {
             })
         };
         let fresh = old.is_none();
-        let c = match old.or_else(|| self.hw.find(None)) {
+        let deadline = verified.as_ref().map(|v| v.deadline);
+        let standby = deadline.is_some();
+        let c = match verified.map(|v| v.card).or(old).or_else(|| self.hw.find(None)) {
             Some(c) => c,
             None => {
                 // A power cycle while taken leaves a Realtek USB adapter in
@@ -182,12 +194,13 @@ impl Supervisor {
                                     "Wi-Fi: this network is remembered as unsupported ({reason}); AirDrop runs on demand"
                                 ));
                                 s.concurrent_fallback = reason;
-                                s.stop();
+                                s.fallback_to_demand(standby);
                                 return Ok(());
                             }
                             let bad = crate::wlan::unjoinable(&net).map(str::to_owned);
                             if let Some(reason) = bad {
-                                s.unsupported(net.ssid, reason);
+                                s.remember_unsupported(net.ssid, reason);
+                                s.fallback_to_demand(standby);
                                 self.save(&s);
                                 return Ok(());
                             }
@@ -241,15 +254,17 @@ impl Supervisor {
                 }
                 self.save(&s)
             }
-            self.hw.backup(&c)?;
+            if !standby { self.hw.backup(&c)?; }
         }
         let (net, cfg, gen) = {
             let mut s = self.lock();
             if s.rt.epoch != epoch {
                 return Ok(());
             }
-            s.rt.card = Some(c.clone());
-            s.rt.vendor_returned = false;
+            if !standby {
+                s.rt.card = Some(c.clone());
+                s.rt.vendor_returned = false;
+            }
             let n = if concurrent && !s.rt.user_off {
                 s.rt.net.clone()
             } else {
@@ -264,7 +279,7 @@ impl Supervisor {
                     n.channel
                 ));
                 s.concurrent_fallback = "channel".into();
-                s.stop();
+                s.fallback_to_demand(standby);
                 return Ok(());
             }
             s.ssid = n.as_ref().map(|n| n.ssid.clone()).unwrap_or_default();
@@ -274,14 +289,36 @@ impl Supervisor {
         if self.lock().rt.epoch != epoch {
             return Ok(());
         }
-        if let Err(e) = self.hw.ensure_firmware(&c) {
+        if standby {
+            // No native backup or profile migration on an on-demand fallback.
+            self.hw.backup(&c)?;
+        } else if let Err(e) = self.hw.ensure_firmware(&c, None) {
             self.log(&format!("firmware check failed: {e}"));
             return Err(e);
         }
+        // Native profile backup may also block. Check again at the actual
+        // ownership boundary, without ever falling back to a different card.
+        let current = deadline.and_then(|end| self.standby_before_bind(epoch, &c, end));
         let bind = {
             let mut s = self.lock();
             if s.rt.epoch != epoch {
                 return Ok(());
+            }
+            if standby && (deadline.is_some_and(|end| Instant::now() > end)
+                || s.rt.user_off || s.effective_mode() != NetMode::Concurrent
+                || s.rt.standby.sleeping() || s.config.card_off_bus
+                || s.config.power_cycle_required.contains_key(&c.instance_id.to_ascii_uppercase())
+                || !current.as_ref().is_some_and(|d| {
+                    d.hardware_id.eq_ignore_ascii_case(&c.hardware_id)
+                        && d.network_interface_id == c.network_interface_id
+                        && s.standby_card_allowed(d, &c.instance_id, &c.inf_path)
+                }))
+            {
+                return Err("Standby recovery cancelled before binding the native adapter".into());
+            }
+            if standby {
+                s.rt.card = Some(c.clone());
+                s.rt.vendor_returned = false;
             }
             let bind = !(s.rt.proxy_ready || (c.started && card::taken_by_our_proxy(&c)));
             if bind {

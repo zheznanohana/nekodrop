@@ -20,6 +20,8 @@ mod radio_launch_dump;
 mod radio_plugin_host;
 mod recovery;
 mod service_log;
+#[cfg(windows)]
+mod standby;
 mod station_dns;
 mod storage;
 mod supervisor;
@@ -344,18 +346,56 @@ async fn run_service_loop(
         let driver = sup.clone();
         let mut stop = stop_rx.clone();
         let worker = tokio::task::spawn_blocking(move || {
+            use std::time::{Duration, Instant};
+            const RESUBSCRIBE: Duration = Duration::from_secs(60);
+            let mut standby = None;
+            let mut subscribe_at = Instant::now();
+            let mut unavailable = false;
+            let mut rest = Instant::now();
             while !finish.load(std::sync::atomic::Ordering::Acquire) && !*stop.borrow_and_update() {
-                driver.tick(std::time::Instant::now());
-                let rest = std::time::Instant::now();
-                std::thread::sleep(std::time::Duration::from_millis(200));
-                if rest.elapsed() > std::time::Duration::from_secs(30) {
-                    driver.woke(rest)
+                let gap = rest.elapsed() > Duration::from_secs(30);
+                if standby.is_none() && Instant::now() >= subscribe_at {
+                    match standby::Monitor::new() {
+                        Ok(monitor) => standby = Some(monitor),
+                        Err(e) => {
+                            if !unavailable {
+                                tracing::warn!("Modern Standby events unavailable, retrying in 60s: {e}");
+                                unavailable = true;
+                            }
+                            subscribe_at = Instant::now() + RESUBSCRIBE;
+                        }
+                    }
+                }
+                if let Some(monitor) = standby.as_mut() {
+                    if let Err(e) = monitor.drain(|event| match event {
+                        Some((entering, at)) => driver.standby_changed(entering, at),
+                        None => driver.cancel_standby(),
+                    }) {
+                        if !unavailable {
+                            tracing::warn!("Lost Modern Standby events, cancelling pending recovery: {e}");
+                            unavailable = true;
+                        }
+                        driver.cancel_standby();
+                        standby = None;
+                        subscribe_at = Instant::now() + RESUBSCRIBE;
+                    } else if unavailable {
+                        tracing::info!("Modern Standby event subscription restored");
+                        unavailable = false;
+                    }
                 }
                 if wake.has_changed().unwrap_or(false) {
                     if let Some(at) = *wake.borrow_and_update() {
+                        driver.scm_resumed(at);
                         driver.woke(at)
                     }
                 }
+                // Check the inferred wake only after consuming queued power events.
+                if gap {
+                    driver.worker_gap(rest);
+                }
+                driver.tick(Instant::now());
+                rest = Instant::now();
+                std::thread::sleep(Duration::from_millis(200));
             }
             driver.shutdown()
         });

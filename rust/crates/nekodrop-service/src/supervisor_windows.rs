@@ -463,7 +463,7 @@ impl HardwareBackend for WindowsHardwareBackend {
         children.radio = Some(self.spawn(&exe, l.args, g, true)?);
         Ok(())
     }
-    fn ensure_firmware(&self, c: &CardInfo) -> Result<()> {
+    fn ensure_firmware(&self, c: &CardInfo, deadline: Option<Instant>) -> Result<()> {
         use crate::card_catalog::ChipKind;
         if matches!(
             c.profile.chip,
@@ -496,8 +496,13 @@ impl HardwareBackend for WindowsHardwareBackend {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let out = cmd
-            .output()
+        let out = if let Some(deadline) = deadline {
+            let secs = deadline.saturating_duration_since(Instant::now()).as_secs();
+            if secs == 0 { return Err("standby firmware check expired".into()); }
+            storage::run_output(cmd, secs)
+        } else {
+            cmd.output()
+        }
             .map_err(|e| format!("failed to launch firmware fetcher {}: {e}", program.display()))?;
         if out.status.success() {
             Ok(())
@@ -665,6 +670,10 @@ impl HardwareBackend for WindowsHardwareBackend {
         child
             .as_ref()
             .is_some_and(|p| matches!(block(p.try_exit_status()), Ok(None)))
+    }
+    #[cfg(windows)]
+    fn radio_exited_at(&self) -> Option<Instant> {
+        self.children.try_lock().ok()?.radio.as_ref()?.exited_at()
     }
     fn radio_present(&self) -> Option<bool> {
         match self.children.try_lock() {

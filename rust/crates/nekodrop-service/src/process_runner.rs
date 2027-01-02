@@ -502,6 +502,29 @@ impl DaemonChild {
         let _ = guard.take();
     }
 
+    /// Read the original process handle before try_wait can reap it. A PID
+    /// lookup might observe a different process after a long standby.
+    #[cfg(windows)]
+    pub(crate) fn exited_at(&self) -> Option<Instant> {
+        use windows_sys::Win32::Foundation::{FILETIME, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{GetProcessTimes, WaitForSingleObject};
+        let child = self.child.try_lock().ok()?;
+        let handle = child.raw_handle()?;
+        let mut times = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+        // The child guard keeps the handle open. The exit FILETIME is only
+        // defined for a terminated process. Never wait for a running radio.
+        if unsafe { WaitForSingleObject(handle, 0) } != WAIT_OBJECT_0
+            || unsafe { GetProcessTimes(handle, &mut times[0], &mut times[1],
+                &mut times[2], &mut times[3]) } == 0
+        {
+            return None;
+        }
+        let ticks = (u64::from(times[1].dwHighDateTime) << 32) | u64::from(times[1].dwLowDateTime);
+        let exit = crate::standby::file_time(ticks)?;
+        let age = SystemTime::now().duration_since(exit).ok()?;
+        Instant::now().checked_sub(age)
+    }
+
     /// Non-blocking poll for process exit.
     pub async fn try_exit_status(&self) -> io::Result<Option<ExitStatus>> {
         let mut child = self.child.lock().await;
@@ -768,6 +791,27 @@ mod tests {
         .unwrap();
         assert!(!probe_awdld_high_throughput(&lacks_bat));
         assert!(!probe_awdld_fixed_address(&lacks_bat));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn standby_child_exit_time_precedes_late_detection() {
+        let child = DaemonChild::spawn(Path::new(r"C:\Windows\System32\cmd.exe"),
+            ["/d", "/c", "set /p line= & exit /b 0"], |_| {}).unwrap();
+        assert!(child.exited_at().is_none());
+        let before = Instant::now();
+        child.send_stdin_line("done").await.unwrap();
+        let exit = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(at) = child.exited_at() { break at; }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        let tolerance = Duration::from_millis(20);
+        assert!(exit + tolerance >= before && exit <= Instant::now());
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(child.exited_at().unwrap() <= exit + tolerance);
+        assert!(child.try_exit_status().await.unwrap().unwrap().success());
     }
 
     #[cfg(windows)]

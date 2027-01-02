@@ -4,6 +4,9 @@ use crate::card_catalog::ChipKind;
 #[cfg(test)]
 #[path = "supervisor_channel_tests.rs"]
 mod channels;
+#[cfg(test)]
+#[path = "supervisor_standby_tests.rs"]
+mod standby;
 #[derive(Default)]
 struct Sim {
     ops: Vec<String>,
@@ -11,6 +14,9 @@ struct Sim {
     generation: u64,
     awdl_generation: u64,
     radio: bool,
+    // Windows retains a child handle until stop() drains an exited process.
+    radio_exited: bool,
+    exited_at: Option<Instant>,
     awdl: bool,
     proxy: bool,
     /// The next radio stop is unclean.
@@ -45,12 +51,17 @@ struct Sim {
     persist_error: bool,
     on_find: Option<Box<dyn FnOnce() + Send>>,
     on_firmware: Option<Box<dyn FnOnce() + Send>>,
+    async_jobs: bool,
+    on_backup: Option<Box<dyn FnOnce() + Send>>,
+    fail_backup: bool,
+    fail_awdl: bool,
     on_bind: Option<Box<dyn FnOnce() + Send>>,
     on_radio: Option<Box<dyn FnOnce() + Send>>,
     fail_radio: bool,
     instance_id: Option<String>,
     no_card: bool,
     native_inf: Option<String>,
+    native_starting: bool,
     manual_instances: HashMap<String, String>,
     manual_profiles: HashMap<String, AdapterProfile>,
     no_auto_saved: bool,
@@ -160,6 +171,9 @@ impl HardwareBackend for MockHardwareBackend {
         self.state().proxy_bind_pending
     }
     fn background(&self, job: Box<dyn FnOnce() + Send>) -> Option<std::thread::JoinHandle<()>> {
+        if self.state().async_jobs {
+            return Some(std::thread::spawn(job));
+        }
         job();
         None
     }
@@ -279,7 +293,7 @@ impl HardwareBackend for MockHardwareBackend {
             provider,
             network_interface_id: Some(Uuid::nil()),
             problem: if failed { 10 } else { 0 },
-            started: !failed,
+            started: !failed && !self.state().native_starting,
         })
     }
     fn find_stuck_proxy(&self) -> Option<CardInfo> {
@@ -369,6 +383,9 @@ impl HardwareBackend for MockHardwareBackend {
     }
     fn backup(&self, _: &CardInfo) -> Result<()> {
         self.record("backup");
+        let on_backup = self.state().on_backup.take();
+        if let Some(on_backup) = on_backup { on_backup(); }
+        if self.state().fail_backup { return Err("backup failed".into()); }
         self.record("save-ipv4");
         self.record("save-wake");
         Ok(())
@@ -389,7 +406,7 @@ impl HardwareBackend for MockHardwareBackend {
         m.proxy = true;
         Ok(())
     }
-    fn ensure_firmware(&self, _: &CardInfo) -> Result<()> {
+    fn ensure_firmware(&self, _: &CardInfo, _: Option<Instant>) -> Result<()> {
         let on_firmware = self.state().on_firmware.take();
         if let Some(on_firmware) = on_firmware { on_firmware(); }
         Ok(())
@@ -494,6 +511,10 @@ impl HardwareBackend for MockHardwareBackend {
         Ok(())
     }
     fn radio_present(&self) -> Option<bool> { Some(self.state().radio) }
+    fn radio_exited_at(&self) -> Option<Instant> {
+        let m = self.state();
+        m.exited_at.filter(|_| m.radio && m.radio_exited)
+    }
     fn awdl(&self, _: i32, _: bool, _: bool, _: bool, no_rotation: bool, no_ldpc: bool, g: u64) -> Result<()> {
         if no_rotation {
             self.record("awdld -R");
@@ -503,6 +524,7 @@ impl HardwareBackend for MockHardwareBackend {
         }
         self.record("awdld");
         let mut m = self.state();
+        if std::mem::take(&mut m.fail_awdl) { return Err("awdl spawn failed".into()); }
         m.awdl_generation = g;
         m.awdl = true;
         Ok(())
@@ -522,6 +544,8 @@ impl HardwareBackend for MockHardwareBackend {
                 m.lines.push(output);
             }
             clean = !(m.radio && std::mem::take(&mut m.dirty));
+            m.radio_exited = false;
+            m.exited_at = None;
             m.radio = false
         }
         m.awdl = false;
@@ -538,7 +562,7 @@ impl HardwareBackend for MockHardwareBackend {
     fn alive(&self, r: bool) -> bool {
         let m = self.state();
         if r {
-            m.radio
+            m.radio && !m.radio_exited
         } else {
             m.awdl
         }
