@@ -87,7 +87,8 @@ impl Supervisor {
             })
         };
         let fresh = old.is_none();
-        let c = match old.or(verified).or_else(|| self.hw.find(None)) {
+        let standby = verified.is_some();
+        let c = match verified.or(old).or_else(|| self.hw.find(None)) {
             Some(c) => c,
             None => {
                 // A power cycle while taken leaves a Realtek USB adapter in
@@ -278,10 +279,21 @@ impl Supervisor {
             self.log(&format!("firmware check failed: {e}"));
             return Err(e);
         }
+        // Native restore and firmware preparation may have blocked since
+        // the standby probe. Re-read only that device, never a substitute.
+        let current = if standby { self.hw.find(Some(&c.instance_id)) } else { None };
         let bind = {
             let mut s = self.lock();
             if s.rt.epoch != epoch {
                 return Ok(());
+            }
+            if standby && (s.rt.user_off || s.effective_mode() != NetMode::Concurrent
+                || !current.as_ref().is_some_and(|d| {
+                    d.hardware_id.eq_ignore_ascii_case(&c.hardware_id)
+                        && s.standby_card_allowed(d, &c.instance_id, &c.inf_path)
+                }))
+            {
+                return Err("Standby recovery cancelled: native adapter changed or blocked".into());
             }
             let bind = !(s.rt.proxy_ready || (c.started && card::taken_by_our_proxy(&c)));
             if bind {

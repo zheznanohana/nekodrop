@@ -2281,6 +2281,30 @@ fn standby_scm_resume_requires_its_own_matching_suspend() {
 }
 
 #[test]
+fn standby_revalidates_the_original_card_after_firmware_preparation() {
+    for case in ["blocked", "replacement", "code10", "driver"] {
+        let (s, h, t) = standby_failure(MockHardwareBackend::new(ChipKind::Iwx).profile, true);
+        let s = Arc::new(s);
+        s.standby_changed(false, t);
+        let client = s.clone();
+        let hw = h.clone();
+        h.state().on_firmware = Some(Box::new(move || match case {
+            "blocked" => client.lock().config.blocked_cards.push(hw.profile.hardware_id()),
+            "replacement" => hw.state().instance_id = Some("other".into()),
+            "code10" => hw.state().code10 = 1,
+            "driver" => hw.state().native_inf = Some("other.inf".into()),
+            _ => unreachable!(),
+        }));
+        let before = h.state().generation;
+        s.tick(t + sec(45));
+        assert!(h.state().on_firmware.is_none(), "{case}");
+        assert!(!h.state().proxy, "{case}");
+        assert_eq!(h.state().generation, before, "{case}");
+        assert!(s.lock().rt.hold, "{case}");
+    }
+}
+
+#[test]
 fn standby_permanent_gates_do_not_get_a_later_probe() {
     for case in ["replacement", "code10", "manual-disconnect"] {
         let (s, h, t) = standby_failure(MockHardwareBackend::new(ChipKind::Iwx).profile, true);
@@ -2326,6 +2350,28 @@ fn standby_waits_for_native_enumeration_without_more_takeovers() {
             assert_eq!(m.ops.iter().filter(|op| *op == "find").count(), 3);
         }
     }
+}
+
+#[test]
+fn standby_successful_retry_still_restarts_on_normal_wake() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    boot(&s, &h, t);
+    s.standby_changed(true, t);
+    h.state().radio_exited = true;
+    s.tick(t + sec(1));
+    s.tick(t + sec(6));
+    h.line("ready on channel 6");
+    s.tick(t + sec(6));
+    assert_eq!(s.lock().rt.retries, 1);
+    assert!(s.lock().rt.retry_at.is_none());
+    assert_eq!(s.snapshot()["radio"], "on");
+    let before = h.state().generation;
+    s.standby_changed(false, t + sec(15));
+    s.woke(t + sec(15));
+    s.tick(t + sec(16));
+    assert!(h.state().generation > before);
+    assert_eq!(s.lock().rt.retries, 0);
+    assert!(s.lock().rt.standby.first_exit.is_none());
 }
 
 #[test]

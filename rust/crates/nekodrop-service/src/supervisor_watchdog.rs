@@ -339,7 +339,7 @@ impl SupervisorInner {
         // fallback reports the same wake. The scheduled retry is already due.
         if self.rt.standby.first_exit.is_some()
             && (self.rt.standby.entered.is_some() || self.rt.standby.resumed.is_some())
-            && (self.rt.retry_at.is_some() || self.rt.retries > 0)
+            && self.rt.retry_at.is_some()
         {
             return false;
         }
@@ -350,6 +350,7 @@ impl SupervisorInner {
         if self.rt.retained {
             self.stop()
         } else {
+            self.rt.standby = Standby::default();
             self.rt.retries = 0;
             self.rt.failures = 0;
             self.rt.ipv6_retries = 0;
@@ -357,6 +358,12 @@ impl SupervisorInner {
             self.relaunch()
         }
         self.rt.pending.is_some()
+    }
+    pub(super) fn standby_card_allowed(&self, c: &CardInfo, id: &str, inf: &str) -> bool {
+        card::vendor_driver_started(Some(c), id, inf) && !card::bound_to_proxy(c)
+            && c.profile.capabilities.supports_concurrent_wifi
+            && !card::matches_blocked_list(&c.instance_id, &self.config.blocked_cards)
+            && !card::matches_blocked_list(&c.hardware_id, &self.config.blocked_cards)
     }
     fn can_retry_after_standby(&self, now: Instant) -> bool {
         self.state == RadioState::Error && self.rt.hold && self.rt.retries >= RADIO_RETRIES
@@ -970,11 +977,7 @@ impl Supervisor {
             }
             return None;
         };
-        if !card::vendor_driver_started(Some(&c), &id, &inf) || card::bound_to_proxy(&c)
-            || !c.profile.capabilities.supports_concurrent_wifi
-            || card::matches_blocked_list(&c.instance_id, &s.config.blocked_cards)
-            || card::matches_blocked_list(&c.hardware_id, &s.config.blocked_cards)
-        {
+        if !s.standby_card_allowed(&c, &id, &inf) {
             s.note("Standby recovery: original native adapter could not be verified");
             return None;
         }

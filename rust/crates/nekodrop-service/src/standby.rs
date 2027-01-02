@@ -45,7 +45,7 @@ impl Event {
         Self::new(event).map(Some)
     }
 
-    fn read(&self, context: &Event) -> io::Result<(u64, bool, Instant)> {
+    fn read(&self, context: &Event) -> io::Result<(u64, bool, SystemTime)> {
         // System properties only. Fail closed on oversized or malformed events.
         let mut values: [EVT_VARIANT; 256] = unsafe { std::mem::zeroed() };
         let (mut used, mut count) = (0, 0);
@@ -74,11 +74,16 @@ impl Event {
         let unix = ticks.checked_sub(116_444_736_000_000_000).ok_or(io::ErrorKind::InvalidData)?;
         let created = UNIX_EPOCH + Duration::from_secs(unix / 10_000_000)
             + Duration::from_nanos(unix % 10_000_000 * 100);
-        let now = Instant::now();
-        let age = SystemTime::now().duration_since(created).map_err(|_| io::ErrorKind::InvalidData)?;
-        let at = now.checked_sub(age).ok_or(io::ErrorKind::InvalidData)?;
-        Ok((record, id == 506, at))
+        Ok((record, id == 506, created))
     }
+}
+
+// A clock adjustment can make a valid event appear to come from the future.
+// Invalidate the pair, not the subscription. Moving a 507 to "now" could
+// incorrectly include a radio failure that actually happened after resume.
+fn transition(entering: bool, created: SystemTime, wall: SystemTime, now: Instant) -> Option<(bool, Instant)> {
+    let age = wall.duration_since(created).ok()?;
+    Some((entering, now.checked_sub(age)?))
 }
 
 pub(super) struct Monitor {
@@ -110,11 +115,11 @@ impl Monitor {
         Ok(Self { subscription, signal, context, last_record: 0 })
     }
 
-    pub fn drain(&mut self, deliver: impl FnMut(bool, Instant)) -> io::Result<()> {
+    pub fn drain(&mut self, deliver: impl FnMut(Option<(bool, Instant)>)) -> io::Result<()> {
         self.drain_batch(64, deliver)
     }
 
-    fn drain_batch(&mut self, limit: usize, mut deliver: impl FnMut(bool, Instant)) -> io::Result<()> {
+    fn drain_batch(&mut self, limit: usize, mut deliver: impl FnMut(Option<(bool, Instant)>)) -> io::Result<()> {
         match unsafe { WaitForSingleObject(self.signal.0, 0) } {
             WAIT_TIMEOUT => return Ok(()),
             WAIT_OBJECT_0 => {}
@@ -124,13 +129,13 @@ impl Monitor {
         // whole pending cycle on any error before it can tick the radio.
         for _ in 0..limit {
             let Some(event) = self.subscription.next()? else { return Ok(()) };
-            let (record, entering, at) = event.read(&self.context)?;
+            let (record, entering, created) = event.read(&self.context)?;
             if record < self.last_record {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             if record != self.last_record {
                 self.last_record = record;
-                deliver(entering, at);
+                deliver(transition(entering, created, SystemTime::now(), Instant::now()));
             }
         }
         Err(io::ErrorKind::InvalidData.into())
@@ -138,16 +143,26 @@ impl Monitor {
 }
 
 #[test]
+fn standby_clock_rollback_invalidates_only_the_ambiguous_transition() {
+    let now = Instant::now();
+    let wall = SystemTime::now();
+    let skew = Duration::from_millis(50);
+    assert_eq!(transition(false, wall + skew, wall, now), None);
+    assert_eq!(transition(true, wall, wall, now), Some((true, now)));
+    assert_eq!(transition(false, wall, wall + skew, now + skew), Some((false, now)));
+}
+
+#[test]
 #[ignore = "requires System log access and a recorded Modern Standby cycle"]
 fn standby_reads_recorded_power_events_in_order() {
     // Exercise both the live subscription and historical replay without
     // delivering any of these events to the actual radio.
-    Monitor::new().unwrap().drain(|_, _| {}).unwrap();
+    Monitor::new().unwrap().drain(|_| {}).unwrap();
     let mut monitor = Monitor::subscribe(EvtSubscribeStartAtOldestRecord).unwrap();
     let mut events = Vec::new();
-    monitor.drain_batch(8192, |enter, at| events.push((enter, at))).unwrap();
+    monitor.drain_batch(8192, |event| events.push(event.unwrap())).unwrap();
     assert!(events.windows(2).any(|w| w[0].0 && !w[1].0 && w[0].1 <= w[1].1));
     let count = events.len();
-    monitor.drain(|enter, at| events.push((enter, at))).unwrap();
+    monitor.drain(|event| events.push(event.unwrap())).unwrap();
     assert_eq!(events.len(), count);
 }

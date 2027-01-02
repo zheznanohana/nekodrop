@@ -346,15 +346,29 @@ async fn run_service_loop(
         let driver = sup.clone();
         let mut stop = stop_rx.clone();
         let worker = tokio::task::spawn_blocking(move || {
-            let mut standby = standby::Monitor::new().map_err(|e| {
-                tracing::warn!("Modern Standby events unavailable: {e}");
-            }).ok();
+            use std::time::{Duration, Instant};
+            const RESUBSCRIBE: Duration = Duration::from_secs(60);
+            let mut standby = None;
+            let mut subscribe_at = Instant::now();
             while !finish.load(std::sync::atomic::Ordering::Acquire) && !*stop.borrow_and_update() {
+                if standby.is_none() && Instant::now() >= subscribe_at {
+                    match standby::Monitor::new() {
+                        Ok(monitor) => standby = Some(monitor),
+                        Err(e) => {
+                            tracing::warn!("Modern Standby events unavailable, retrying in 60s: {e}");
+                            subscribe_at = Instant::now() + RESUBSCRIBE;
+                        }
+                    }
+                }
                 if let Some(monitor) = standby.as_mut() {
-                    if let Err(e) = monitor.drain(|entering, at| driver.standby_changed(entering, at)) {
+                    if let Err(e) = monitor.drain(|event| match event {
+                        Some((entering, at)) => driver.standby_changed(entering, at),
+                        None => driver.cancel_standby(),
+                    }) {
                         tracing::warn!("Lost Modern Standby events, cancelling pending recovery: {e}");
                         driver.cancel_standby();
                         standby = None;
+                        subscribe_at = Instant::now() + RESUBSCRIBE;
                     }
                 }
                 driver.tick(std::time::Instant::now());
