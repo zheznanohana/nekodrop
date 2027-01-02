@@ -30,6 +30,11 @@ if ($LASTEXITCODE -ne 0) { throw "cmake configure failed ($LASTEXITCODE)" }
 & $tools.CMake --build $build
 if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }
 
+$dmaTest = Join-Path $build 'qcaradio_dma_selftest.exe'
+if (-not (Test-Path $dmaTest)) { throw 'expected DMA self-test missing' }
+& $dmaTest
+if ($LASTEXITCODE -ne 0) { throw 'qcaradio offline DMA self-test failed' }
+
 $selftest = Join-Path $build 'qcaradio_selftest.exe'
 if (-not (Test-Path $selftest)) { throw "expected self-test missing: $selftest" }
 & $selftest
