@@ -173,10 +173,11 @@ std::vector<uint32_t> build_wcn7850_shadow_list();
 
 /* Atomically submit one HTC/WMI command on CE3_SRC (ring 5).
  * Checks CE3 slot availability BEFORE consuming HTC credits/sequence, and rolls back
- * HTC credits/sequence and CE posted index if descriptor setup or doorbell write fails. */
+ * HTC credits/sequence and CE posted index on descriptor/doorbell failure or expiry
+ * before notifying the device. Zero means no deadline. */
 bool submit_ce_wmi_cmd(WcnHtc &htc, WcnCeRing &ce3_tx, uint8_t *arena_cpu, uint64_t arena_pa,
                        uint32_t cmd_id, const void *body, size_t body_len, IQcaMmio &bus,
-                       IDmaHost &dma, std::string *err_out = nullptr);
+                       IDmaHost &dma, std::string *err_out = nullptr, uint64_t deadline_ms = 0);
 
 /* Run Checkpoints 1..9 sequentially with stage-labelled logging. */
 BringupResult run_stage3_bringup(IQcaMmio &bus, IDmaHost &dma, IContigAllocator &wlfw_alloc,

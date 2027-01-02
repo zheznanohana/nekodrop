@@ -35,6 +35,7 @@ enum class MgmtTxResult : uint8_t {
   Ok = 0,
   Busy = 1,   /* transient: MGMT TX DMA ring full or WMI transport busy */
   Reject = 2, /* permanent: invalid buffer/length or WMI command build failure */
+  Expired = 3, /* deadline reached before WMI submission */
 };
 
 struct TxSendParams {
@@ -112,6 +113,8 @@ struct PostReadyContext {
   std::vector<HwModeCap> hw_modes;
   std::vector<MacPhyFreqCap> mac_phys;
   uint32_t sbs_lower_band_end_freq = 0;
+  /* Nonblocking, with an absolute bus-clock deadline. Only for time-limited TX. */
+  std::function<bool(uint32_t, const void *, size_t, uint64_t)> try_wmi_until;
 };
 
 struct LmacRing {
@@ -288,11 +291,11 @@ public:
   MgmtTxResult submit_mgmt_tx_vdev_ex(PostReadyContext &ctx, uint32_t vdev_id,
                                       std::span<const uint8_t> frame, uint32_t freq_mhz,
                                       std::string &error, const TxSendParams *tx_params = nullptr,
-                                      uint32_t *desc_id_out = nullptr);
+                                      uint32_t *desc_id_out = nullptr, uint64_t deadline_ms = 0);
   MgmtTxResult submit_mgmt_tx_ex(PostReadyContext &ctx, std::span<const uint8_t> frame,
                                  uint32_t freq_mhz, std::string &error,
                                  const TxSendParams *tx_params = nullptr,
-                                 uint32_t *desc_id_out = nullptr);
+                                 uint32_t *desc_id_out = nullptr, uint64_t deadline_ms = 0);
   bool submit_mgmt_tx_async(PostReadyContext &ctx, std::span<const uint8_t> frame,
                             uint32_t freq_mhz, std::string &error,
                             const TxSendParams *tx_params = nullptr,

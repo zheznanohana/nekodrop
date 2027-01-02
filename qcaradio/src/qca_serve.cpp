@@ -434,11 +434,11 @@ uint32_t drain_mgmt_tx_queue(PostReadyContext &ctx, QcaMonSession &mon, const Qc
                              uint32_t &dropped_out, uint32_t &stale_dropped_out,
                              const LogFn &log) {
   uint32_t sent = 0u;
-  const uint64_t now_ms = ctx.bus.now_ms();
   const auto &vdev_mac = mon.vdev_mac();
   const bool check_vdev_mac = !is_all_zero(vdev_mac);
   auto has_credits = [&]() -> bool { return !ctx.wmi_credits || ctx.wmi_credits() > 0u; };
-  while (sent < max_send && !mgmt_tx_q.empty() && has_credits()) {
+  /* Discard stale heads even when no transmission can be attempted. */
+  while (!mgmt_tx_q.empty()) {
     const ServeQueuedTx &front = mgmt_tx_q.front();
     if (check_vdev_mac && front.frame.size() >= 16u &&
         std::memcmp(front.frame.data() + 10u, vdev_mac.data(), 6u) != 0) {
@@ -467,16 +467,21 @@ uint32_t drain_mgmt_tx_queue(PostReadyContext &ctx, QcaMonSession &mon, const Qc
       emit(log, "radio: serve: dropped superseded RX ADDBA-RESP (newer negotiation)");
       continue;
     }
-    if (front.deadline_ms != 0u && now_ms >= front.deadline_ms) {
+    if (front.deadline_ms != 0u && ctx.bus.now_ms() >= front.deadline_ms) {
       mgmt_tx_q.pop_front();
       ++stale_dropped_out;
       emit(log, "radio: serve: dropped expired RX ADDBA-RESP (past deadline)");
       continue;
     }
+    if (sent >= max_send || !has_credits()) break;
     std::string terr;
-    uint32_t did = 0u;
-    const MgmtTxResult res = mon.submit_mgmt_tx_ex(ctx, front.frame, 0u, terr, nullptr, &did);
-    if (res == MgmtTxResult::Ok) {
+    const MgmtTxResult res = mon.submit_mgmt_tx_ex(
+        ctx, front.frame, 0u, terr, nullptr, nullptr, front.deadline_ms);
+    if (res == MgmtTxResult::Expired) {
+      mgmt_tx_q.pop_front();
+      ++stale_dropped_out;
+      emit(log, "radio: serve: dropped expired RX ADDBA-RESP (before submission)");
+    } else if (res == MgmtTxResult::Ok) {
       mgmt_tx_q.pop_front();
       ++sent;
     } else if (res == MgmtTxResult::Busy) {

@@ -571,7 +571,7 @@ std::vector<uint32_t> build_wcn7850_shadow_list() {
 
 bool submit_ce_wmi_cmd(WcnHtc &htc, WcnCeRing &ce3_tx, uint8_t *arena_cpu, uint64_t arena_pa,
                        uint32_t cmd_id, const void *body, size_t body_len, IQcaMmio &bus,
-                       IDmaHost &dma, std::string *err_out) {
+                       IDmaHost &dma, std::string *err_out, uint64_t deadline_ms) {
   if (!arena_cpu || htc.wmi >= WcnHtcEndpoints || body_len + 4u + 8u > kCeRxBufSz) {
     if (err_out) *err_out = "invalid WMI command parameters";
     return false;
@@ -605,11 +605,12 @@ bool submit_ce_wmi_cmd(WcnHtc &htc, WcnCeRing &ce3_tx, uint8_t *arena_cpu, uint6
     return false;
   }
   dma.barrier();
-  if (!bus.write32(kHalShadowBase + 4u * 34u, ce3_tx.posted * ce3_tx.words)) {
+  const bool expired = deadline_ms && bus.now_ms() >= deadline_ms;
+  if (expired || !bus.write32(kHalShadowBase + 4u * 34u, ce3_tx.posted * ce3_tx.words)) {
     ep.credits = saved_credits;
     ep.sequence = saved_seq;
     ce3_tx.posted = saved_posted;
-    if (err_out) *err_out = "CE3_SRC doorbell write failed";
+    if (err_out) *err_out = expired ? "CE3_SRC deadline expired" : "CE3_SRC doorbell write failed";
     return false;
   }
   return true;
@@ -1938,6 +1939,13 @@ BringupResult run_stage3_bringup(IQcaMmio &bus, IDmaHost &dma, IContigAllocator 
     };
     pr.send_htt = [&](const void *body, size_t len) -> bool {
       return ce.send_htc(6u, res.htt_ep, static_cast<const uint8_t *>(body), len, bus, dma);
+    };
+    /* The normal setup path can poll for three seconds. RX ADDBA replies have
+     * a two-second lifetime and must return to the serve loop on a busy CE3. */
+    pr.try_wmi_until = [&](uint32_t id, const void *body, size_t len, uint64_t deadline) {
+      return !ipcr.syserr &&
+             submit_ce_wmi_cmd(htc, ce.layout.rings[5], ce.arena.cpu, ce.arena.pa,
+                               id, body, len, bus, dma, nullptr, deadline);
     };
     pr.send_wmi = [&](uint32_t cmd_id, const void *body, size_t len, const char *name) -> bool {
       if (len + 4u + 8u > kCeRxBufSz) return false;

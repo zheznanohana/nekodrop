@@ -1694,6 +1694,10 @@ void test_serve_and_dptx_robustness() {
     wmi_cmds.push_back(std::move(s));
     return true;
   };
+  ctx.try_wmi_until = [&](uint32_t id, const void *body, size_t len, uint64_t deadline) {
+    assert(id == 0x7008u && deadline > bus.clock_ms);
+    return ctx.send_wmi(id, body, len, "MGMT_TX_SEND");
+  };
 
   qca::QcaDpTxSession dptx;
   qca::DpTxConfig dcfg{};
@@ -2025,7 +2029,7 @@ void test_serve_and_dptx_robustness() {
   dptx.tick(ctx, 17510u, true);
   assert(dptx.ready_for(macD));
 
-  /* 3j. ADDBA-RESP SUCCESS queued at 1999 ms, drained at 2100 ms -> dropped past 2 s deadline. */
+  /* 3j. An RX ADDBA success can expire in the queue or just before CE3 publication. */
   wmi_cmds.clear();
   credits = 16u;
   *dp.rdp_slot(reo->ring_id) = reo->hp;
@@ -2038,9 +2042,38 @@ void test_serve_and_dptx_robustness() {
   wmi_cmds.clear();
   m_drop = 0u;
   m_stale = 0u;
-  bus.clock_ms = 22100u; /* 2100 ms after original ADDBA-REQ */
-  assert(qca::drain_mgmt_tx_queue(ctx, mon, &dptx, mgmt_q, 2u, m_drop, m_stale) == 0u);
-  assert(m_stale == 1u && m_drop == 0u && mgmt_q.empty() && wmi_cmds.empty());
+  {
+    const auto normal_try = ctx.try_wmi_until;
+    const auto reply = mgmt_q.front();
+    const auto before = mon.mgmt_inflight();
+    unsigned attempts = 0;
+    ctx.try_wmi_until = [&](uint32_t id, const void *, size_t, uint64_t deadline) {
+      assert(id == 0x7008u && deadline == 22000u);
+      ++attempts;
+      if (attempts == 2u) bus.sleep_ms(102u); /* deadline crossed during submission */
+      return false;
+    };
+    bus.clock_ms = 21999u;
+    /* Busy before expiry: retain the same reply without blocking or claiming a DMA slot. */
+    assert(!qca::drain_mgmt_tx_queue(ctx, mon, &dptx, mgmt_q, 2u, m_drop, m_stale));
+    assert(attempts == 1u && bus.clock_ms == 21999u && mgmt_q.size() == 1u && !m_stale);
+    assert(!qca::drain_mgmt_tx_queue(ctx, mon, &dptx, mgmt_q, 2u, m_drop, m_stale));
+    assert(attempts == 2u && m_stale == 1u && mgmt_q.empty());
+
+    /* No WMI credits: only an expired head can be discarded, never a live one. */
+    mgmt_q.push_back(reply);
+    mgmt_q.push_back(reply);
+    mgmt_q.back().deadline_ms = 23000u;
+    credits = 0u;
+    assert(!qca::drain_mgmt_tx_queue(ctx, mon, &dptx, mgmt_q, 2u, m_drop, m_stale));
+    assert(m_stale == 2u && mgmt_q.size() == 1u && mgmt_q.front().deadline_ms == 23000u);
+    credits = 16u;
+    bus.clock_ms = 23000u;
+    assert(!qca::drain_mgmt_tx_queue(ctx, mon, &dptx, mgmt_q, 0u, m_drop, m_stale));
+    assert(m_stale == 3u && !m_drop && mgmt_q.empty() && wmi_cmds.empty());
+    assert(mon.mgmt_inflight() == before && credits == 16u && attempts == 2u);
+    ctx.try_wmi_until = normal_try;
+  }
 
   /* 3k. PEER_STA_KICKOUT immediately revokes peer readiness/gen BEFORE dptx.tick(), so a
    *     queued ADDBA-RESP SUCCESS is dropped on the very next turn instead of transmitted. */
@@ -2483,9 +2516,18 @@ void test_serve_and_dptx_robustness() {
     assert(htc.endpoints[2].credits == 4u && htc.endpoints[2].sequence == 7u &&
            ce3.posted == ce3.slots - 1u);
 
-    /* 9c. Once bus.write32 succeeds, command submits cleanly with intact credit/seq state. */
+    /* Expiry at the CE3 doorbell must leave the descriptor unpublished and reusable. */
+    const int before_writes = bus.writes;
+    bus.clock_ms = 100000u;
+    assert(!qca::submit_ce_wmi_cmd(htc, ce3, ce_arena.cpu, ce_arena.pa, 0x7008u, wmi_body,
+                                   sizeof(wmi_body), bus, dma, &serr, bus.clock_ms));
+    assert(serr == "CE3_SRC deadline expired" && bus.writes == before_writes);
+    assert(htc.endpoints[2].credits == 4u && htc.endpoints[2].sequence == 7u &&
+           ce3.posted == ce3.slots - 1u);
+
+    /* 9c. A timely retry can consume this same slot with intact credit/seq state. */
     assert(qca::submit_ce_wmi_cmd(htc, ce3, ce_arena.cpu, ce_arena.pa, 0x7001u, wmi_body,
-                                  sizeof(wmi_body), bus, dma, &serr));
+                                  sizeof(wmi_body), bus, dma, &serr, bus.clock_ms + 1u));
     assert(htc.endpoints[2].credits == 3u && htc.endpoints[2].sequence == 8u && ce3.posted == 0u);
   }
 
