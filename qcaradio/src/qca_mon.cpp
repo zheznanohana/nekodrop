@@ -2534,7 +2534,7 @@ MgmtTxResult QcaMonSession::submit_mgmt_tx_vdev_ex(PostReadyContext &ctx, uint32
                                                    std::span<const uint8_t> frame,
                                                    uint32_t freq_mhz, std::string &error,
                                                    const TxSendParams *tx_params,
-                                                   uint32_t *desc_id_out) {
+                                                   uint32_t *desc_id_out, uint64_t deadline_ms) {
   if (!_mgmt_tx_buf || frame.empty() || frame.size() > kMgmtSlotBytes) {
     error = "invalid MGMT TX buffer/length";
     return MgmtTxResult::Reject;
@@ -2572,7 +2572,12 @@ MgmtTxResult QcaMonSession::submit_mgmt_tx_vdev_ex(PostReadyContext &ctx, uint32
     error = "build_wmi_mgmt_tx failed";
     return MgmtTxResult::Reject;
   }
-  if (!ctx.send_wmi(kWmiCmdMgmtTxSend, cmd, clen, "MGMT_TX_SEND")) {
+  if (deadline_ms) {
+    if (ctx.bus.now_ms() >= deadline_ms) return MgmtTxResult::Expired;
+    if (!ctx.try_wmi_until || !ctx.try_wmi_until(kWmiCmdMgmtTxSend, cmd, clen, deadline_ms)) {
+      return ctx.bus.now_ms() >= deadline_ms ? MgmtTxResult::Expired : MgmtTxResult::Busy;
+    }
+  } else if (!ctx.send_wmi(kWmiCmdMgmtTxSend, cmd, clen, "MGMT_TX_SEND")) {
     error = "MGMT_TX_SEND failed" + ctx.diag_suffix();
     return MgmtTxResult::Busy;
   }
@@ -2589,8 +2594,8 @@ MgmtTxResult QcaMonSession::submit_mgmt_tx_vdev_ex(PostReadyContext &ctx, uint32
 MgmtTxResult QcaMonSession::submit_mgmt_tx_ex(PostReadyContext &ctx,
                                               std::span<const uint8_t> frame, uint32_t freq_mhz,
                                               std::string &error, const TxSendParams *tx_params,
-                                              uint32_t *desc_id_out) {
-  return submit_mgmt_tx_vdev_ex(ctx, 0u, frame, freq_mhz, error, tx_params, desc_id_out);
+                                              uint32_t *desc_id_out, uint64_t deadline_ms) {
+  return submit_mgmt_tx_vdev_ex(ctx, 0u, frame, freq_mhz, error, tx_params, desc_id_out, deadline_ms);
 }
 
 bool QcaMonSession::submit_mgmt_tx_async(PostReadyContext &ctx, std::span<const uint8_t> frame,
