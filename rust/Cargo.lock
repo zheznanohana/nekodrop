@@ -4604,7 +4604,7 @@ dependencies = [
 
 [[package]]
 name = "nekodrop-mcp"
-version = "3.9.7"
+version = "3.9.8"
 dependencies = [
  "nekodrop-api",
  "serde_json",

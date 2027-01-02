@@ -6,6 +6,24 @@
 
 ---
 
+## v3.9.8 (Preview / 预览版)
+
+### 中文
+
+- **同时模式**：若网卡进程在现代待机期间反复退出、重试耗尽且原生驱动已恢复，唤醒后会重新核对原网卡状态，符合条件时只尝试重新接管一次。手动关闭或需要断电恢复时不会触发。感谢 @marc-shen（#961、#962）。
+- **华为分享**：修复部分 Mate 70 RS 文件夹因分组为空而在接收询问前被拒绝的问题（#828）。电脑向手机发送文件夹时会明确提示不能直接发送，请多选文件或先压缩为 ZIP（#956）。
+- **高通 WCN7850**：启动与诊断时，搜索 DMA 页的同时锁定量上限为 512 MiB；接收端不再提交已超时的聚合确认协商回复。感谢 @linyusenzz（#958、#960）。
+- **AirDrop**：仅在已识别的 AWDL 数据路径字段布局中写入 HE80 标志，保持其他布局不变。感谢 @linyusenzz（#959）。
+
+### English
+
+- **Concurrent mode**: After repeated radio exits during Modern Standby exhaust retries and Windows regains the adapter, nekodrop rechecks the original adapter on wake and may retry once. Manual disconnects and power-cycle requirements are respected. Thanks @marc-shen (#961, #962).
+- **Huawei Share**: Accept Mate 70 RS folder offers with an empty group map in the observed format (#828). Sending a folder from Windows now gives a clear message instead of “invalid payload”. Select the files or zip the folder first (#956).
+- **Qualcomm WCN7850**: Limit simultaneously locked pages during DMA searches to 512 MiB and discard expired RX ADDBA replies before submission. Thanks @linyusenzz (#958, #960).
+- **AirDrop**: Only set the HE80 flag in the recognized AWDL Data Path State layout. Thanks @linyusenzz (#959).
+
+---
+
 ## v3.9.7 (Preview / 预览版)
 
 ### 中文

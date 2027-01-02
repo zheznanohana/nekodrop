@@ -206,10 +206,10 @@ fn parse_offer(fields: &[(usize, &[u8])], desktop_sender: bool) -> io::Result<Of
         });
         match (repeated, grouped) {
             (Some(n), Some(sum)) if count == 0 && unique && valid(n) && n == sum => n,
-            // In the Mate 70 RS folder trace, field 7 counts one top-level
-            // item while field 6 counts its files. Match only that wire layout,
-            // not the sender identity hint. DFile checks the actual headers.
-            (Some(n), Some(1))
+            // Mate 70 RS folders can have an empty group map or a single
+            // top-level item (#828). Keep the exact tag order and file limit;
+            // DFile still verifies both count and byte total before storing.
+            (Some(n), Some(0 | 1))
                 if count == 0 && n > 1 && valid(n)
                     && fields.iter().map(|(tag, _)| *tag).eq([2, 3, 4, 5, 6, 7, 1]) => n,
             _ => {
@@ -398,6 +398,33 @@ mod tests {
     }
 
     #[test]
+    fn empty_folder_groups_require_the_observed_layout_and_bounded_count() {
+        for (n, total) in [(3usize, 2_891_339u64), (8, 349_302_134)] {
+            let count_text = n.to_string();
+            let total_text = total.to_string();
+            let fields: &[(usize, &[u8])] = &[
+                (2, b"device"), (3, b"0"), (4, total_text.as_bytes()), (5, b"0"),
+                (6, count_text.as_bytes()), (7, b"{}"), (1, b"3"),
+            ];
+            let raw: Vec<_> = fields.iter().flat_map(|(t, v)| tlv(*t, v)).collect();
+            let parsed = tlvs(&raw).unwrap();
+            let offer = parse_offer(&parsed, false).unwrap();
+            assert_eq!((offer.count, offer.total), (n, total));
+            let mut changed = fields.to_vec();
+            changed.swap(0, 1);
+            assert!(parse_offer(&changed, false).is_err());
+            for bad_count in ["0", "1", "65536", "bad"] {
+                let mut bad = fields.to_vec();
+                bad[4].1 = bad_count.as_bytes();
+                assert!(parse_offer(&bad, false).is_err());
+            }
+            let mut duplicate = fields.to_vec();
+            duplicate.push((7, b"{}"));
+            assert!(parse_offer(&duplicate, false).is_err());
+        }
+    }
+
+    #[test]
     fn zero_count_requires_matching_secondary_counts_for_other_offers() {
         // Use the reported field order, with synthetic file metadata.
         let fields: &[(usize, &[u8])] = &[
@@ -410,7 +437,7 @@ mod tests {
         assert_eq!((offer.count, offer.total, offer.desktop_sender), (3, 15, false));
         let invalid: &[(usize, &[u8])] = &[
             (3, b"65536"), (3, b"bad"), (4, b"-1"), (6, b"4"),
-            (6, b"0"), (7, b"{}"), (7, b"invalid"), (7, br#"{".private":0,"":3}"#),
+            (6, b"0"), (7, b"[]"), (7, b"invalid"), (7, br#"{".private":0,"":3}"#),
             (7, br#"{"a":18446744073709551615,"b":4}"#),
         ];
         for &(tag, value) in invalid {

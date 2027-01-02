@@ -1420,6 +1420,18 @@ impl Transfers {
                 });
                 continue;
             };
+            // Huawei Share accepts regular files only. Reject the whole
+            // selection before dispatch rather than silently flattening it.
+            if family(&p.protocol) == "huawei" && !urls
+                && files.iter().any(|item| Path::new(item).is_absolute() && Path::new(item).is_dir())
+            {
+                let reason = L::t("send.folderTitle");
+                eprintln!("huaweishare: send rejected before dispatch: folder selection");
+                p.state = "failed".into();
+                self.outcomes.insert(key, L::t("send.failed") + &reason);
+                errors.push(format!("{}: {reason}", p.name));
+                continue;
+            }
             let id = Uuid::new_v4().to_string();
             let payload = if urls { "urls" } else { "files" };
             let selector=if pinned && p.protocol=="localsend"{format!("pinned:{}",p.id)}else{p.id.clone()};
@@ -1722,6 +1734,28 @@ mod transfer_parity {
             phase(tr, "ask");
             air(core, tr, json!({"event":"send","id":"tx","state":"sending","done":0}));
             assert!(!tr.has_air_offer() && tr.radio_activity().0);
+        });
+    }
+
+    #[test]
+    fn huawei_folder_send_is_rejected_before_dispatch_with_localized_reason() {
+        with_airdrop(|core, tr| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("child.txt");
+            std::fs::write(&file, b"sample").unwrap();
+            for protocol in ["huawei", "huaweishare"] {
+                let key = format!("{protocol}:sample");
+                tr.peers.push(PeerDevice::new(&key, "Phone", protocol));
+                let folder = dir.path().to_string_lossy().into_owned();
+                for items in [vec![folder.clone()], vec![file.to_string_lossy().into_owned(), folder.clone()]] {
+                    let err = tr.send(core, items, vec![key.clone()]).unwrap_err();
+                    assert_eq!(err, format!("Phone: {}", L::t("send.folderTitle")));
+                    assert_eq!(tr.outcomes[&key], L::t("send.failed") + &L::t("send.folderTitle"));
+                    assert!(!tr.peers.last().unwrap().busy);
+                    assert!(tr.outgoing.is_empty());
+                    assert!(core.history().is_empty());
+                }
+            }
         });
     }
 
