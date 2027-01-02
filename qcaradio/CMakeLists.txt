@@ -55,6 +55,13 @@ add_executable(qcaradio_selftest tests/qcaradio_selftest.cpp)
 target_link_libraries(qcaradio_selftest PRIVATE qcaradio_core)
 target_compile_options(qcaradio_selftest PRIVATE /W4 /permissive- /utf-8 /EHsc /UNDEBUG)
 
+# Compile the allocator with fake AWE entry points in an isolated translation unit.
+add_executable(qcaradio_dma_selftest tests/qca_dma_selftest.cpp)
+target_include_directories(qcaradio_dma_selftest PRIVATE src third_party/wcn7850
+  ../radiocommon/include ../driver/regproxy)
+target_compile_options(qcaradio_dma_selftest PRIVATE /W4 /permissive- /utf-8 /EHsc /UNDEBUG)
+
 enable_testing()
+add_test(NAME qcaradio_dma_selftest COMMAND qcaradio_dma_selftest)
 add_test(NAME qcaradio_selftest COMMAND qcaradio_selftest
   --fw-dir "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/linux-firmware-wcn7850")
