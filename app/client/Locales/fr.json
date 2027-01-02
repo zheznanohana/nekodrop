@@ -1134,5 +1134,7 @@
   "mode.dedicated": "AirDrop seul, sans Wi-Fi",
   "mode.dedicated.short": "AirDrop seul, sans Wi-Fi",
   "mode.dedicated.hint": "Cette carte n’utilise pas le Wi-Fi. Passez par Ethernet ou une autre carte",
-  "wifi.dedicatedMode": "Le mode « AirDrop seul, sans Wi-Fi » est actif : cette carte ne se connecte pas au Wi-Fi. Pour l’utiliser en ligne, choisissez « Wi-Fi et AirDrop ensemble » ou « AirDrop pendant le partage » dans les paramètres."
+  "wifi.dedicatedMode": "Le mode « AirDrop seul, sans Wi-Fi » est actif : cette carte ne se connecte pas au Wi-Fi. Pour l’utiliser en ligne, choisissez « Wi-Fi et AirDrop ensemble » ou « AirDrop pendant le partage » dans les paramètres.",
+  "set.dragFloatEnhanced": "Glisser-déposer flottant amélioré et mise en attente sur carte",
+  "set.dragFloatEnhancedHint": "Récupère les glissements manqués de l'Explorateur, affiche la barre flottante même lorsque la fenêtre principale est visible et conserve les fichiers déposés sur la carte flottante au lieu d'ouvrir la fenêtre Envoyer. Désactivez pour le comportement par défaut."
 }

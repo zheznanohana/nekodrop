@@ -447,6 +447,8 @@
   "set.dragFloatDock.left": "Left",
   "set.dragFloatDock.top": "Top",
   "set.dragFloatDock.bottom": "Bottom",
+  "set.dragFloatEnhanced": "Enhanced floating drop and in-card staging",
+  "set.dragFloatEnhancedHint": "Recovers missed Explorer drags, shows the floating bar even when the main window is visible, and keeps dropped files on the floating card instead of opening the Send window. Turn off for the default behavior.",
   "set.defaultDevices": "Default send devices",
   "set.defaultDevicesHint": "Drop on the floating bar, right-click Send, or press the shortcut to automatically send to these devices (supports multiple targets; waits up to 12 s if offline).",
   "drag.pill": "Drop here to send to nearby devices",

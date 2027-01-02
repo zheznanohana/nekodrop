@@ -197,6 +197,19 @@ mod upgrade_parity {
     }
 
     #[test]
+    fn drag_float_enhanced_is_opt_in_and_survives_other_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = SettingsRepository(dir.path().join("settings.json"));
+        repo.update(&json!({"StartWithWindows":true})).unwrap();
+        assert!(!repo.load().unwrap().drag_float_enhanced);
+        repo.update(&json!({"DragFloatEnhanced":true})).unwrap();
+        repo.update(&json!({"StartWithWindows":false})).unwrap();
+        assert!(repo.load().unwrap().drag_float_enhanced);
+        repo.update(&json!({"DragFloatEnhanced":false})).unwrap();
+        assert!(!repo.load().unwrap().drag_float_enhanced);
+    }
+
+    #[test]
     fn xiaomi_interface_survives_unrelated_edits_and_can_be_cleared() {
         let dir = tempfile::tempdir().unwrap();
         let repo = SettingsRepository(dir.path().join("settings.json"));

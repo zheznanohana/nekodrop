@@ -1134,5 +1134,7 @@
   "mode.dedicated": "AirDrop だけを使う",
   "mode.dedicated.short": "AirDrop だけを使う",
   "mode.dedicated.hint": "このカードは Wi-Fi に接続しません。有線か別のカードをお使いください",
-  "wifi.dedicatedMode": "現在は「AirDrop だけを使う」モードのため、このカードは Wi-Fi に接続しません。このカードでネットを使うには、設定で「Wi-Fi と AirDrop を同時利用」または「共有するときだけ AirDrop」を選んでください。"
+  "wifi.dedicatedMode": "現在は「AirDrop だけを使う」モードのため、このカードは Wi-Fi に接続しません。このカードでネットを使うには、設定で「Wi-Fi と AirDrop を同時利用」または「共有するときだけ AirDrop」を選んでください。",
+  "set.dragFloatEnhanced": "フローティングウィンドウのドラッグ検出と一時保管を強化",
+  "set.dragFloatEnhancedHint": "検出漏れしたドラッグを補完し、メインウィンドウ表示中でもフローティングバーを表示します。ドロップしたファイルは送信ウィンドウを開かずカード内に一時保管します。オフにすると既定の動作に戻ります。"
 }

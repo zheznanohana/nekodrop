@@ -145,6 +145,7 @@ pub struct Snapshot {
     pub hub: usize,
     pub tray: usize,
     pub float_dock: String,
+    pub drag_float_enhanced: bool,
     pub client_info: String,
     pub user_agent: String,
     pub wifi: Value,
@@ -439,6 +440,7 @@ pub fn startup_appearance() -> Snapshot {
         if let Ok(settings) = nekodrop_core::persistence::SettingsRepository(paths.settings.clone()).load() {
             snapshot.apply_appearance(&settings);
             snapshot.quit_on_home_close = settings.quit_on_home_close;
+            snapshot.drag_float_enhanced = settings.drag_float_enhanced;
         }
         if load_enabled_modules(&paths.plugins.with_file_name("modules.json")).has(Modules::THEMES) {
             snapshot.themes = Arc::new(skins::discover(&paths.settings.with_file_name("themes")));
@@ -2230,6 +2232,7 @@ async fn run(
                     };
                     s.tray = usize::from(settings.tray_icon == "mono");
                     s.float_dock = settings.drag_float_dock.clone();
+                    s.drag_float_enhanced = settings.drag_float_enhanced;
                     s.client_info = settings.apple_id_client_info.clone();
                     s.user_agent = settings.apple_id_user_agent.clone();
                     s.name = settings.device_name.clone();

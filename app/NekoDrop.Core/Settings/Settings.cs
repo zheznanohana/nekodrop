@@ -103,6 +103,8 @@ public sealed class Settings
     public double DragFloatY { get; set; } = -1;
     /// <summary>Remember whether the drag floating window is pinned on top across sessions.</summary>
     public bool DragFloatPinned { get; set; }
+    /// <summary>Opt-in enhanced drag detection and in-card staging for the floating drop window.</summary>
+    public bool DragFloatEnhanced { get; set; }
     /// <summary>Show the Finder-style AirDrop window instead of the panel (Settings → General).</summary>
     public bool FinderLook { get; set; }
     /// <summary>The last Finder placement. A zero size means no placement has been saved.</summary>

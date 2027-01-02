@@ -10,6 +10,7 @@ pub struct General {
     pub focus: Option<FocusHandle>,
     startup: Option<bool>,
     quit_on_home_close: Option<bool>,
+    drag_float_enhanced: Option<bool>,
     hotkey: Option<bool>,
     keys: Option<String>,
     pub recording: bool,
@@ -69,6 +70,9 @@ impl General {
         }
         if let Some(v) = self.quit_on_home_close.filter(|v| *v != s.quit_on_home_close) {
             p["QuitOnHomeClose"] = json!(v);
+        }
+        if let Some(v) = self.drag_float_enhanced.filter(|v| *v != s.drag_float_enhanced) {
+            p["DragFloatEnhanced"] = json!(v);
         }
         if let Some(v) = self.hotkey.filter(|v| *v != s.global_hotkey) {
             p["Hotkey"] = json!(v);
@@ -452,6 +456,29 @@ impl Ui {
                         move |s, _, _| s.float_choice = Some(side),
                     ));
                 }
+                let enhanced = self
+                    .prefs
+                    .general
+                    .drag_float_enhanced
+                    .unwrap_or(self.state.drag_float_enhanced);
+                let label = L::t("set.dragFloatEnhanced");
+                let mid = float.row(
+                    cx,
+                    label.clone(),
+                    L::t("set.dragFloatEnhancedHint"),
+                    40.,
+                    true,
+                );
+                float.child(accessibility::toggle(
+                    click(
+                        pages::toggle(482., mid - 10., enhanced, self.still),
+                        86510,
+                        cx,
+                        move |s, _, _| s.prefs.general.drag_float_enhanced = Some(!enhanced),
+                    ),
+                    label,
+                    enhanced,
+                ));
             }
             root = float.place(root, &mut top);
         }
@@ -644,7 +671,8 @@ mod tests {
         g.hotkey = Some(true);
         g.startup = Some(true);
         g.quit_on_home_close = Some(true);
+        g.drag_float_enhanced = Some(true);
         g.patch(&state, &mut patch);
-        assert_eq!(patch, json!({"Hotkey":true,"StartWithWindows":true,"QuitOnHomeClose":true}));
+        assert_eq!(patch, json!({"Hotkey":true,"StartWithWindows":true,"QuitOnHomeClose":true,"DragFloatEnhanced":true}));
     }
 }

@@ -433,6 +433,8 @@ public static class L
         ["set.dragFloatDock.left"] = ("左侧", "Left"),
         ["set.dragFloatDock.top"] = ("顶部", "Top"),
         ["set.dragFloatDock.bottom"] = ("底部", "Bottom"),
+        ["set.dragFloatEnhanced"] = ("增强悬浮窗拖动与暂存", "Enhanced floating drop and in-card staging"),
+        ["set.dragFloatEnhancedHint"] = ("开启后补查漏弹的拖动、主窗口可见时也弹出悬浮窗，松手暂存后留在悬浮窗内而非切到发送窗口。关闭时恢复默认行为。", "Recovers missed Explorer drags, shows the floating bar even when the main window is visible, and keeps dropped files on the floating card instead of opening the Send window. Turn off for the default behavior."),
         ["set.defaultDevices"] = ("默认发送设备", "Default send devices"),
         ["set.defaultDevicesHint"] = ("拖到悬浮条松手、右键发送或按快捷键时，自动向这些设备传输（支持多台同时发送；未在线时自动等待 12 秒）。", "Drop on the floating bar, right-click Send, or press the shortcut to automatically send to these devices (supports multiple targets; waits up to 12 s if offline)."),
         ["drag.pill"] = ("拖到这里，发送到附近设备", "Drop here to send to nearby devices"),

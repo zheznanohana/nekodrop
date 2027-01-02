@@ -183,6 +183,14 @@ fn drop_panels(cx: &App) -> Vec<AnyWindowHandle> {
         .collect()
 }
 
+fn loose_drop_opens_send(items_empty: bool, pinned: bool, enhanced: bool) -> bool {
+    if enhanced {
+        items_empty
+    } else {
+        items_empty || !pinned
+    }
+}
+
 fn with_panels(mut s: ShellUiSnapshot, panels: &[(AnyWindowHandle, isize)]) -> ShellUiSnapshot {
     s.drop_windows = panels.iter().map(|(_, raw)| *raw).collect();
     s
@@ -322,9 +330,10 @@ async fn drive(
  E::DragFloatCancelDevice(id)=>l.send(Action::Transfer("arm_or_cancel_transfer",json!({"deviceId":id}))),
  E::DragFloatSend{items,target_ids}=>{
  if target_ids.is_empty() {
-     // Keep dropped files on the native card. Only the explicit open
-     // command (empty payload) switches to the full send window.
-     if items.is_empty() { open=Some(Send) } else { ui.stage_files(items) }
+     // Without enhanced drag-float, an unpinned loose drop opens the Send
+     // window like the Explorer menu; enhanced mode keeps it on the card.
+     if loose_drop_opens_send(items.is_empty(), settings.drag_float_pinned, settings.drag_float_enhanced) { open=Some(Send) }
+     if !items.is_empty() { ui.stage_files(items) }
  }
  else if linked::is_group_drop(&ui.state.links,&ui.state.raw_peers,&target_ids){
      ui.float_links(&target_ids,items);
@@ -585,6 +594,15 @@ mod transfer_tests {
         assert!(snapshot(&raw, &s).drag_float_enabled);
         s.options[super::preferences::FLOAT_OPTION] = false;
         assert!(!snapshot(&raw, &s).drag_float_enabled);
+    }
+
+    #[test]
+    fn loose_drop_switches_to_send_unless_pinned_or_enhanced() {
+        assert!(loose_drop_opens_send(false, false, false));
+        assert!(!loose_drop_opens_send(false, true, false));
+        assert!(!loose_drop_opens_send(false, false, true));
+        assert!(loose_drop_opens_send(true, false, true));
+        assert!(loose_drop_opens_send(true, true, false));
     }
 
     #[test]

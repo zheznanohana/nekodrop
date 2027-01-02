@@ -1134,5 +1134,7 @@
   "aid.plusContactKeySaveFailed": "Uygulamaya özel parola kaydedilemedi",
   "mta.emptyTitle": "Paylaşım veya aktarma modülü yüklü değil",
   "mta.emptyHint": "Eklentiler bölümünden OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share veya Aktarma ekleyin, ardından buradan anahtarlarını açın.",
-  "mta.openPlugins": "Eklentileri aç"
+  "mta.openPlugins": "Eklentileri aç",
+  "set.dragFloatEnhanced": "Gelişmiş kayan bırakma ve kart içi bekletme",
+  "set.dragFloatEnhancedHint": "Kaçırılan Gezgin sürüklemelerini yakalar, ana pencere görünürken bile kayan çubuğu gösterir ve bırakılan dosyaları Gönder penceresini açmak yerine kayan kartta tutar. Varsayılan davranış için kapatın."
 }

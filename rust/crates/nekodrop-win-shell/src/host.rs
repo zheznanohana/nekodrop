@@ -10,7 +10,10 @@ use crate::{
 };
 use nekodrop_core::{l10n::L, settings::Settings};
 use std::mem::size_of;
-use std::sync::{mpsc, Arc};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc, Arc,
+};
 use windows::{
     core::{w, HSTRING},
     Win32::{
@@ -131,17 +134,19 @@ impl NativeHost {
 }
 type Emit = Arc<dyn Fn(ShellEvent) + Send + Sync>;
 type Hotspots = Arc<std::sync::Mutex<Vec<(RECT, String)>>>;
-struct Target(isize, Emit, Hotspots);
+struct Target(isize, Emit, Hotspots, Arc<AtomicBool>);
 impl Target {
-    fn emit_drop(&self, items: Vec<String>, pt: POINT) -> u32 {
-        let target_ids = self
-            .2
+    fn hit_targets(&self, pt: POINT) -> Vec<String> {
+        self.2
             .lock()
             .unwrap()
             .iter()
             .filter(|(r, _)| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom)
             .map(|(_, id)| id.clone())
-            .collect::<Vec<_>>();
+            .collect()
+    }
+    fn emit_drop(&self, items: Vec<String>, pt: POINT) -> u32 {
+        let target_ids = self.hit_targets(pt);
         let message = if target_ids.is_empty() { STAGED } else { DIRECT_DROP };
         (self.1)(ShellEvent::DragFloatSend { target_ids, items });
         message
@@ -149,7 +154,11 @@ impl Target {
 }
 impl DropCallback for Target {
     fn on_drag_enter(&self, ok: bool, pt: POINT) -> DROPEFFECT {
-        post(self.0, if ok { EXPAND } else { INVALID_DROP });
+        if self.3.load(Ordering::Relaxed) {
+            post(self.0, if ok { EXPAND } else { INVALID_DROP });
+        } else if ok {
+            post(self.0, EXPAND);
+        }
         self.on_drag_over(ok, pt)
     }
     fn on_drag_over(&self, ok: bool, _: POINT) -> DROPEFFECT {
@@ -160,14 +169,36 @@ impl DropCallback for Target {
         }
     }
     fn on_drag_leave(&self) {
-        post(self.0, LEAVE_DROP);
+        post(
+            self.0,
+            if self.3.load(Ordering::Relaxed) {
+                LEAVE_DROP
+            } else {
+                PILL
+            },
+        );
     }
     fn on_drop(&self, data: ExtractedDrop, pt: POINT) -> DROPEFFECT {
-        if data.items.is_empty() || data.too_many_virtual {
-            post(self.0, INVALID_DROP);
+        if self.3.load(Ordering::Relaxed) {
+            if data.items.is_empty() || data.too_many_virtual {
+                post(self.0, INVALID_DROP);
+                return DROPEFFECT_NONE;
+            }
+            post(self.0, self.emit_drop(data.items, pt));
+            return DROPEFFECT_COPY;
+        }
+        if data.items.is_empty() {
             return DROPEFFECT_NONE;
         }
-        post(self.0, self.emit_drop(data.items, pt));
+        let target_ids = self.hit_targets(pt);
+        let loose = target_ids.is_empty();
+        (self.1)(ShellEvent::DragFloatSend {
+            target_ids,
+            items: data.items,
+        });
+        unsafe {
+            let _ = PostMessageW(HWND(self.0 as _), STAGED, WPARAM(loose as usize), LPARAM(0));
+        }
         DROPEFFECT_COPY
     }
 }
@@ -291,6 +322,7 @@ struct Popup {
     scale: f32,
     hover: Option<usize>,
     feedback: Feedback,
+    enhanced: bool,
     width: f32,
     height: f32,
     snap: ShellUiSnapshot,
@@ -388,7 +420,11 @@ impl Popup {
                 work.top,
                 work.right,
                 work.bottom,
-                0, // Extend the drop surface all the way to the work-area edge.
+                if s.drag_float_enhanced {
+                    0 // Extend the drop surface all the way to the work-area edge.
+                } else {
+                    (12. * scale) as i32
+                },
             )
         };
         Self {
@@ -401,6 +437,7 @@ impl Popup {
             scale,
             hover: None,
             feedback: Feedback::Idle,
+            enhanced: s.drag_float_enhanced,
             width,
             height,
             snap: snap.clone(),
@@ -640,7 +677,7 @@ impl Popup {
                 };
                 let ready = self.feedback == Feedback::Ready;
                 let invalid = self.feedback == Feedback::Invalid;
-                if !matches!(self.kind, Panel::Menu | Panel::Modes) {
+                if self.enhanced && !matches!(self.kind, Panel::Menu | Panel::Modes) {
                     // Alpha-zero pixels on layered windows pass OLE hits through to the desktop.
                     fill(0., 0., w, h, 0., fg.with_alpha(0.02));
                 }
@@ -1086,8 +1123,9 @@ fn run(
             move || post(raw, END_DRAG),
         );
         let zones = Hotspots::default();
+        let enhanced = Arc::new(AtomicBool::new(settings.drag_float_enhanced));
         let target: IDropTarget =
-            NativeDropTarget::new(Arc::new(Target(raw, emit.clone(), zones.clone()))).into();
+            NativeDropTarget::new(Arc::new(Target(raw, emit.clone(), zones.clone(), enhanced.clone()))).into();
         let mut registered = false;
         let mut panel: Option<Popup> = None;
         let mut selected = Vec::<String>::new();
@@ -1099,7 +1137,8 @@ fn run(
         let mut feedback = Feedback::Idle;
         let mut feedback_at = started;
         let mut released = None::<std::time::Instant>;
-        if settings.drag_float_window { SetTimer(hwnd, RECOVERY_TIMER, 80, None); }
+        let recovery_on = |s: &Settings| s.drag_float_window && s.drag_float_enhanced;
+        if recovery_on(&settings) { SetTimer(hwnd, RECOVERY_TIMER, 80, None); }
         let mut moving = None::<(i32, i32)>;
         let mut menu_cache = None;
         let mut pill_cache = None;
@@ -1145,9 +1184,20 @@ fn run(
                                     emit(ShellEvent::HotkeyRejected(new.hotkey_keys.clone()));
                                 }
                             }
-                            if settings.drag_float_window != new.drag_float_window {
-                                if new.drag_float_window { SetTimer(hwnd, RECOVERY_TIMER, 80, None); }
+                            if recovery_on(&settings) != recovery_on(&new) {
+                                if recovery_on(&new) { SetTimer(hwnd, RECOVERY_TIMER, 80, None); }
                                 else { let _ = KillTimer(hwnd, RECOVERY_TIMER); }
+                            }
+                            if settings.drag_float_enhanced != new.drag_float_enhanced {
+                                enhanced.store(new.drag_float_enhanced, Ordering::Relaxed);
+                                pill_cache = None;
+                                expand_cache = None;
+                                staged_cache = None;
+                                if !new.drag_float_enhanced {
+                                    feedback = Feedback::Idle;
+                                    released = None;
+                                    outside_click = OutsideClick::default();
+                                }
                             }
                             settings = new;
                             if tray.update(&snap, started.elapsed().as_millis() as u64, true) {
@@ -1191,48 +1241,77 @@ fn run(
                             });
                         }
                     }
-                    PILL if settings.drag_float_window && any_drag_button_down() && moving.is_none() => {
-                        released = None;
-                        outside_click.drag();
-                        show = drag_panel(panel.as_ref().map(|p| p.kind));
-                        if show == Some(Panel::Pill) {
+                    PILL if settings.drag_float_window && any_drag_button_down() => {
+                        if settings.drag_float_enhanced {
+                            if moving.is_none() {
+                                released = None;
+                                outside_click.drag();
+                                show = drag_panel(panel.as_ref().map(|p| p.kind));
+                                if show == Some(Panel::Pill) {
+                                    emit(ShellEvent::DragFloatLookingChanged(true));
+                                } else if show == Some(Panel::Staged) {
+                                    let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                                }
+                            }
+                        } else if !snapshot.drop_windows.iter().any(|w| mostly_visible(*w)) && panel.is_none() {
                             emit(ShellEvent::DragFloatLookingChanged(true));
-                        } else if show == Some(Panel::Staged) {
-                            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                            show = Some(Panel::Pill);
                         }
                     }
                     EXPAND | INVALID_DROP | LEAVE_DROP => {
-                        if let Some(p) = panel.as_ref().filter(|p| !matches!(p.kind, Panel::Menu | Panel::Modes)) {
-                            outside_click.drag();
-                            feedback_at = std::time::Instant::now();
-                            feedback = match msg.message {
-                                EXPAND => Feedback::Ready,
-                                INVALID_DROP => Feedback::Invalid,
-                                _ => Feedback::Idle,
-                            };
-                            // Keep geometry stable across child boundaries and brief leave/re-entry.
-                            show = Some(if p.should_expand(feedback, 0) {
-                                Panel::Expand
-                            } else { p.kind });
+                        if settings.drag_float_enhanced {
+                            if let Some(p) = panel.as_ref().filter(|p| !matches!(p.kind, Panel::Menu | Panel::Modes)) {
+                                outside_click.drag();
+                                feedback_at = std::time::Instant::now();
+                                feedback = match msg.message {
+                                    EXPAND => Feedback::Ready,
+                                    INVALID_DROP => Feedback::Invalid,
+                                    _ => Feedback::Idle,
+                                };
+                                // Keep geometry stable across child boundaries and brief leave/re-entry.
+                                show = Some(if p.should_expand(feedback, 0) {
+                                    Panel::Expand
+                                } else { p.kind });
+                            }
+                        } else if msg.message == EXPAND
+                            && !panel.as_ref().is_some_and(|p| p.kind == Panel::Staged)
+                        {
+                            show = Some(Panel::Expand);
                         }
                     }
                     STAGED | DIRECT_DROP => {
-                        outside_click.drag();
-                        feedback = Feedback::Idle;
-                        released = None;
-                        if msg.message == STAGED || panel.as_ref().is_some_and(|p| p.kind == Panel::Staged) {
-                            // Direct delivery must not discard an already visible file list.
-                            show = Some(Panel::Staged);
-                        } else {
-                            hide = panel.as_ref().is_some_and(|p| matches!(p.kind, Panel::Pill | Panel::Expand));
+                        if settings.drag_float_enhanced {
+                            outside_click.drag();
+                            feedback = Feedback::Idle;
+                            released = None;
+                            if msg.message == STAGED || panel.as_ref().is_some_and(|p| p.kind == Panel::Staged) {
+                                // Direct delivery must not discard an already visible file list.
+                                show = Some(Panel::Staged);
+                            } else {
+                                hide = panel.as_ref().is_some_and(|p| matches!(p.kind, Panel::Pill | Panel::Expand));
+                            }
+                        } else if msg.message == STAGED {
+                            // Files dropped without a device continue in the same send
+                            // window as the Explorer menu; the app opens it.
+                            if system_menu && msg.wParam.0 == 1 && !settings.drag_float_pinned {
+                                hide = true;
+                            } else {
+                                show = Some(Panel::Staged);
+                            }
                         }
                     }
                     END_DRAG => {
-                        released = Some(std::time::Instant::now());
+                        if settings.drag_float_enhanced {
+                            released = Some(std::time::Instant::now());
+                        } else {
+                            hide = panel
+                                .as_ref()
+                                .is_some_and(|p| matches!(p.kind, Panel::Pill | Panel::Expand));
+                        }
                     }
                     WM_TIMER if msg.wParam.0 == RECOVERY_TIMER => {
-                        if settings.drag_float_window && moving.is_none() { watcher.recover_drag(); }
+                        if recovery_on(&settings) && moving.is_none() { watcher.recover_drag(); }
                     }
                     WM_LBUTTONDOWN => {
                         if let Some(p) = panel
@@ -1446,28 +1525,40 @@ fn run(
                                 p.hover = hit;
                                 let _ = p.draw(&env, hwnd);
                             }
-                            let elapsed_ms = feedback_at.elapsed().as_millis();
-                            let held = any_drag_button_down();
-                            let next = feedback.after_tick(elapsed_ms, held);
-                            if next != feedback {
-                                feedback = next;
-                                p.feedback = next;
-                                let _ = p.draw(&env, hwnd);
+                            if settings.drag_float_enhanced {
+                                let elapsed_ms = feedback_at.elapsed().as_millis();
+                                let held = any_drag_button_down();
+                                let next = feedback.after_tick(elapsed_ms, held);
+                                if next != feedback {
+                                    feedback = next;
+                                    p.feedback = next;
+                                    let _ = p.draw(&env, hwnd);
+                                }
+                                if held && p.should_expand(feedback, elapsed_ms) {
+                                    show = Some(Panel::Expand);
+                                }
+                                let expired = released.is_some_and(|at| {
+                                    let elapsed = at.elapsed().as_millis();
+                                    expire_drag(p.kind, elapsed, held) && feedback != Feedback::Invalid
+                                });
+                                let down = left_button_down();
+                                let outside = hit.is_none() && moving.is_none();
+                                hide = expired || match p.kind {
+                                    Panel::Menu | Panel::Modes => (outside && down) || shown.elapsed().as_secs() > 30,
+                                    Panel::Staged => outside_click.tick(down, outside && !settings.drag_float_pinned),
+                                    _ => false,
+                                };
+                            } else {
+                                hide = moving.is_none()
+                                    && (hit.is_none()
+                                        && left_button_down()
+                                        && (matches!(p.kind, Panel::Menu | Panel::Modes)
+                                            || p.kind == Panel::Staged
+                                                && !settings.drag_float_pinned
+                                                && !watcher.needs_poll()))
+                                    || (matches!(p.kind, Panel::Menu | Panel::Modes)
+                                        && shown.elapsed().as_secs() > 30);
                             }
-                            if held && p.should_expand(feedback, elapsed_ms) {
-                                show = Some(Panel::Expand);
-                            }
-                            let expired = released.is_some_and(|at| {
-                                let elapsed = at.elapsed().as_millis();
-                                expire_drag(p.kind, elapsed, held) && feedback != Feedback::Invalid
-                            });
-                            let down = left_button_down();
-                            let outside = hit.is_none() && moving.is_none();
-                            hide = expired || match p.kind {
-                                Panel::Menu | Panel::Modes => (outside && down) || shown.elapsed().as_secs() > 30,
-                                Panel::Staged => outside_click.tick(down, outside && !settings.drag_float_pinned),
-                                _ => false,
-                            };
                         }
                     }
                     m if m == RESTORE_TRAY || taskbar_restart(m, explorer) => {
@@ -1849,9 +1940,23 @@ mod menu_tests {
     use super::*;
     fn drop_fixture() -> (Popup, Target, mpsc::Receiver<ShellEvent>) {
         let (tx, rx) = mpsc::channel();
-        let target = Target(0, Arc::new(move |event| tx.send(event).unwrap()), Hotspots::default());
-        let popup = Popup::new(HWND::default(), Panel::Pill, &Settings::default(), &ShellUiSnapshot::default());
+        let target = Target(
+            0,
+            Arc::new(move |event| tx.send(event).unwrap()),
+            Hotspots::default(),
+            Arc::new(AtomicBool::new(true)),
+        );
+        let settings = Settings { drag_float_enhanced: true, ..Default::default() };
+        let popup = Popup::new(HWND::default(), Panel::Pill, &settings, &ShellUiSnapshot::default());
         (popup, target, rx)
+    }
+
+    #[test]
+    fn dragfloat_enhanced_is_disabled_by_default() {
+        let settings = Settings::default();
+        assert!(!settings.drag_float_enhanced);
+        let popup = Popup::new(HWND::default(), Panel::Pill, &settings, &ShellUiSnapshot::default());
+        assert!(!popup.enhanced);
     }
 
     #[test]

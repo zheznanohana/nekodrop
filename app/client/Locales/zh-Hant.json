@@ -1134,5 +1134,7 @@
   "mode.dedicated": "只用 AirDrop",
   "mode.dedicated.short": "只用 AirDrop",
   "mode.dedicated.hint": "這張網卡不連 Wi-Fi，請用網路線或另一張網卡上網",
-  "wifi.dedicatedMode": "目前為「只用 AirDrop」模式，這張網卡不連線 Wi-Fi。如需用它上網，請在設定中選擇「上網和 AirDrop 同時用」或「傳檔案時才開 AirDrop」。"
+  "wifi.dedicatedMode": "目前為「只用 AirDrop」模式，這張網卡不連線 Wi-Fi。如需用它上網，請在設定中選擇「上網和 AirDrop 同時用」或「傳檔案時才開 AirDrop」。",
+  "set.dragFloatEnhanced": "增強懸浮視窗拖放與暫存",
+  "set.dragFloatEnhancedHint": "開啟後補查漏彈的拖曳、主視窗可見時也彈出懸浮視窗，放開暫存後留在懸浮視窗內而非切到傳送視窗。關閉時恢復預設行為。"
 }
