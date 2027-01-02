@@ -122,7 +122,7 @@ pub trait HardwareBackend: Send + Sync {
     fn wired(&self) -> bool;
     fn backup(&self, c: &CardInfo) -> Result<()>;
     /// Ensures required firmware blobs for `c` exist on disk before taking the card.
-    fn ensure_firmware(&self, _c: &CardInfo) -> Result<()> {
+    fn ensure_firmware(&self, _c: &CardInfo, _deadline: Option<Instant>) -> Result<()> {
         Ok(())
     }
     fn bind_proxy(&self, c: &CardInfo) -> Result<()>;
@@ -157,6 +157,8 @@ pub trait HardwareBackend: Send + Sync {
     /// Whether a radio handle exists; None means it cannot currently be checked.
     /// Unlike alive(), an exited process still has cleanup output to inspect.
     fn radio_present(&self) -> Option<bool> { Some(self.alive(true)) }
+    /// Non-blocking evidence from the current child, if it has already exited.
+    fn radio_exited_at(&self) -> Option<Instant> { None }
     fn awdl(
         &self,
         channel: i32,
@@ -262,7 +264,8 @@ struct SupervisorRuntime {
     /// When Windows woke from sleep, until the radio has been looked after.
     woke: Option<Instant>,
     standby: Standby,
-    last_standby_retry: Option<Instant>,
+    standby_probe: Option<standby_recovery::Probe>,
+    standby_cooldowns: HashMap<String, Instant>,
     /// The radio stopped without resetting the card, until Windows has reset it.
     unclean: bool,
     quick: Option<Instant>,
@@ -350,7 +353,8 @@ impl SupervisorRuntime {
             dma_until: None,
             woke: None,
             standby: Standby::default(),
-            last_standby_retry: None,
+            standby_probe: None,
+            standby_cooldowns: HashMap::new(),
             unclean: false,
             quick: None,
             stall: None,
@@ -457,7 +461,9 @@ impl SupervisorInner {
         )
     }
     fn card(&mut self, c: &CardInfo) -> bool {
-        if !self.active_instance_id.eq_ignore_ascii_case(&c.instance_id) {
+        if !self.active_instance_id.eq_ignore_ascii_case(&c.instance_id)
+            || self.active_profile.as_ref() != Some(&c.profile)
+        {
             self.rt.standby = Standby::default();
         }
         self.active_profile = Some(c.profile.clone());

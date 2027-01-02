@@ -137,7 +137,7 @@ impl Supervisor {
     pub(super) fn hand_back(&self, epoch: u64, now: Instant) -> Result<()> {
         self.wait_restore();
         let wired = self.hw.wired();
-        let (card, traits, mut cfg, before, preferred, reconnect, claimed, generation) = {
+        let (card, traits, mut cfg, before, preferred, reconnect, claimed, native_returned, generation) = {
             let mut s = self.lock();
             let generation = s.rt.generation;
             s.rt.generation += 1;
@@ -166,6 +166,8 @@ impl Supervisor {
                 // With a cable in, only a Wi-Fi network Windows itself was on comes back.
                 !s.rt.user_off && !(wired && s.rt.windows_ssid.is_empty()),
                 s.rt.bind_attempted || s.rt.proxy_ready,
+                s.rt.vendor_returned && !s.config.power_cycle_required
+                    .contains_key(&s.active_instance_id.to_ascii_uppercase()),
                 generation,
             )
         };
@@ -193,9 +195,14 @@ impl Supervisor {
         }
         let selected_card = card.is_some();
         let mut native_only_hold = false;
+        // Quit, shutdown or a superseding command can cancel a standby
+        // launch before binding. There is no new ownership to return. Keep
+        // startup/stranded-proxy recovery, never pick an unrelated native
+        // adapter for a second restore after a completed hand-back.
+        let needs_native = !native_returned || claimed || reset || cfg.card_off_bus;
         if let Some(c) = card
             .or_else(|| self.hw.find_stuck_proxy())
-            .or_else(|| self.hw.find(None))
+            .or_else(|| if needs_native { self.hw.find(None) } else { None })
         {
             let current = self.hw.find(Some(&c.instance_id));
             let native_locked = cfg.power_cycle_required.contains_key(&c.instance_id.to_ascii_uppercase());

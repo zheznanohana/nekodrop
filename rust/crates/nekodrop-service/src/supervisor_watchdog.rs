@@ -138,6 +138,22 @@ impl SupervisorInner {
             self.rt.standby = cycle;
         }
     }
+    fn radio_fault(&mut self, detail: String, now: Instant, exited: Option<Instant>) {
+        if let Some(exited) = exited {
+            self.remember_radio_exit(exited);
+        }
+        let mut cycle = self.rt.standby;
+        let track = cycle.first_exit.is_some() && !self.rt.hold && !self.rt.user_off
+            && self.effective_mode() == NetMode::Concurrent;
+        let exhausted = self.rt.retries >= RADIO_RETRIES;
+        self.fault(detail, now);
+        if track {
+            if exhausted {
+                cycle.exhausted = Some(now);
+            }
+            self.rt.standby = cycle;
+        }
+    }
     fn fault(&mut self, detail: String, now: Instant) {
         self.rt.standby.clear_failure();
         self.state = RadioState::Error;
@@ -286,6 +302,11 @@ impl SupervisorInner {
     }
     /// Looks after the card once Windows has woken; true when that queued work.
     fn wake_up(&mut self, at: Instant) -> bool {
+        if self.rt.standby.entered.iter().flatten().any(|&start| start > at) {
+            // An SCM resume can be delivered after a later Kernel-Power
+            // entry. It must not restart a healthy radio in the new sleep.
+            return false;
+        }
         if self.rt.shutdown || self.rt.stopping
             || self.rt.hold && self.config.card_off_bus && self.traits().quiesce_before_suspend {
             return false;
@@ -297,11 +318,13 @@ impl SupervisorInner {
             }
             return self.config.card_off_bus;
         }
-        // Do not reset a live standby backoff when SCM or the clock-gap
-        // fallback reports the same wake. The scheduled retry is already due.
-        if self.rt.standby.first_exit.is_some()
-            && (self.rt.standby.sleeping() || self.rt.standby.resumed.is_some())
-            && self.rt.retry_at.is_some()
+        // Keep a live backoff or an OS-confirmed exit still awaiting its
+        // first watchdog poll. A successful relaunch gets the normal wake.
+        let cycle = &self.rt.standby;
+        if cycle.first_exit.is_some_and(|r| {
+            self.rt.retry_at.is_some() && (cycle.sleeping() || cycle.resumed.is_some())
+                || self.rt.retries == 0 && cycle.resumed.is_some() && r.started == self.started_at
+        })
         {
             return false;
         }
@@ -348,10 +371,13 @@ impl SupervisorInner {
                         .iter()
                         .any(|k| k.has_key() && k.auto_connect))
     }
-    fn watch(&mut self, now: Instant, radio: bool, awdl: bool, tap: bool, wired: bool) {
+    fn watch(&mut self, now: Instant, radio: bool, awdl: bool, tap: bool, wired: bool, exited: Option<Instant>) {
         // Leases belong to control pipes, not a radio generation. Keep live
         // owners across restarts but expire them even when the radio is off.
         self.rt.air_leases.retain(|_, lease| lease.until > now);
+        if let Some(gap) = self.rt.standby.expire(now) {
+            self.rt.woke = self.rt.woke.max(Some(gap));
+        }
         if self.rt.pending.is_some() {
             return;
         }
@@ -429,29 +455,12 @@ impl SupervisorInner {
             {
                 self.rt.hold = true;
             }
-            let mut cycle = self.rt.standby;
-            let track = !radio && !self.rt.hold && !self.rt.user_off
-                && self.effective_mode() == NetMode::Concurrent;
-            if track && self.state == RadioState::On && !self.mode_changing && self.rt.retries == 0 {
-                cycle.first_exit = Some(RadioExit { started: self.started_at, exited: now });
-            }
-            let exhausted = self.rt.retries >= RADIO_RETRIES;
-            self.fault(
-                if !radio {
-                    "radio exited"
-                } else if !awdl && !startup_timed_out {
-                    "awdld exited"
-                } else {
-                    "radio startup timed out"
-                }
-                .into(),
-                now,
-            );
-            if track && cycle.first_exit.is_some() {
-                if exhausted {
-                    cycle.exhausted = Some(now);
-                }
-                self.rt.standby = cycle;
+            if !radio {
+                self.radio_fault("radio exited".into(), now, Some(exited.unwrap_or(now)));
+            } else if !awdl && !startup_timed_out {
+                self.fault("awdld exited".into(), now);
+            } else {
+                self.fault("radio startup timed out".into(), now);
             }
             return;
         }
@@ -772,7 +781,15 @@ impl Supervisor {
                             "The Wi-Fi firmware stopped during startup. Select Retry to try again."
                                 .into()
                     }
-                    s.fault(msg, now);
+                    // A retryable bring-up report can continue the same
+                    // chain. Only a confirmed child exit can start one.
+                    if kind == "bringup_failed" && !msg.to_ascii_lowercase().contains("dma")
+                        && !msg.contains("lockable 4 KiB")
+                    {
+                        s.radio_fault(msg, now, self.hw.radio_exited_at());
+                    } else {
+                        s.fault(msg, now);
+                    }
                     changed = true
                 }
             }
@@ -941,13 +958,18 @@ impl Supervisor {
                 }
             }
         }
-        let (need, check) = {
+        let (need, check, observe_exit) = {
             let s = self.lock();
             (
                 s.rt.wanted && s.rt.pending.is_none(),
                 s.config.station_tap_id.filter(|_| s.rt.switch.is_some()),
+                s.state == RadioState::On && s.rt.retries == 0
+                    && s.effective_mode() == NetMode::Concurrent,
             )
         };
+        // Poll the handle before alive() can reap it. A process may have
+        // already exited before a late 506 reached this worker.
+        let exited = if need && observe_exit { self.hw.radio_exited_at() } else { None };
         let radio = need && self.hw.alive(true);
         let mut awdl = need && self.hw.alive(false);
         let start = {
@@ -992,7 +1014,7 @@ impl Supervisor {
         };
         let wired = should_scan && self.hw.wired();
         let woke = self.lock().rt.woke.is_some();
-        self.lock().watch(now, radio, awdl, tap, wired);
+        self.lock().watch(now, radio, awdl, tap, wired, exited);
         if woke && self.lock().rt.pending.is_some() {
             self.log("Windows woke from sleep; checking the Wi-Fi card again")
         }
@@ -1043,17 +1065,7 @@ impl Supervisor {
                 } else if standby_launch && s.rt.vendor_returned
                     && !s.rt.bind_attempted && !s.rt.proxy_ready
                 {
-                    // A pre-bind failure must not schedule a second hand-back.
-                    s.state = RadioState::Error;
-                    s.detail = e;
-                    s.mode_changing = false;
-                    s.rt.wanted = false;
-                    s.rt.hold = true;
-                    s.rt.net = None;
-                    s.rt.enterprise = None;
-                    s.rt.pending_join = None;
-                    s.rt.pending_scan = None;
-                    s.ssid.clear();
+                    s.finish_unclaimed_standby(Some(e));
                 } else {
                     s.startup_fault(e, now)
                 }

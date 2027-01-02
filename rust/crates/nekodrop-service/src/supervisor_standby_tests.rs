@@ -37,6 +37,85 @@ fn exhaust_radio(s: &Supervisor, h: &MockHardwareBackend, mut t: Instant) -> Ins
 }
 
 #[test]
+fn standby_late_detection_requires_an_exit_inside_the_matched_interval() {
+    for source in [PowerSource::KernelPower, PowerSource::Scm] {
+        for (exit, expected) in [(Some(2), false), (Some(20), true), (Some(31), false), (None, false)] {
+            let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+            boot(&s, &h, t);
+            s.lock().rt.standby.enter(t + sec(5), source);
+            h.state().radio_exited = true;
+            h.state().exited_at = exit.map(|n| t + sec(n));
+            let wake = t + sec(30);
+            if source == PowerSource::Scm {
+                s.scm_resumed(wake);
+            } else {
+                s.standby_changed(false, wake);
+            }
+            s.woke(wake);
+            let before = h.state().generation;
+            s.tick(wake + sec(2));
+            assert_eq!(h.state().generation == before, expected, "exit={exit:?}");
+            if !expected {
+                assert!(s.lock().rt.standby.resumed.is_none());
+                continue;
+            }
+            assert_eq!(s.lock().rt.standby.first_exit.unwrap().exited, t + sec(20));
+            s.tick(wake + sec(7));
+            h.line("ready on channel 6");
+            s.tick(wake + sec(7));
+            for delay in [10, 20, 30, 30] {
+                let at = s.lock().started_at + sec(1);
+                h.state().radio_exited = true;
+                s.tick(at);
+                s.tick(at + sec(delay));
+                h.line("ready on channel 6");
+                s.tick(at + sec(delay));
+            }
+            let end = s.lock().started_at + sec(1);
+            h.state().radio_exited = true;
+            s.tick(end);
+            assert!(s.lock().rt.vendor_returned);
+            s.tick(end + sec(45));
+            assert!(h.state().proxy);
+        }
+    }
+}
+
+#[test]
+fn standby_retryable_reports_need_a_real_initial_exit_and_respect_dma_holds() {
+    for case in ["exited", "report-only", "exit-then-report", "dma", "unknown"] {
+        let (s, h, mut t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+        boot(&s, &h, t);
+        s.standby_changed(true, t);
+        for delay in [5, 10, 20, 30, 30, 0] {
+            t += sec(1);
+            if case != "report-only" {
+                h.state().radio_exited = true;
+                h.state().exited_at = Some(t);
+            }
+            if delay == 0 && case == "dma" {
+                h.line("bring-up failed: DMA memory is fragmented. Restart Windows and try again.");
+            } else if delay == 0 && case == "unknown" {
+                h.line(r#"{"event":"fault","kind":"unknown","detail":"unexpected"}"#);
+            } else if case != "exit-then-report" || delay != 5 {
+                h.line("bring-up failed: radio initialization failed");
+            }
+            s.tick(t);
+            if delay > 0 {
+                t += sec(delay);
+                s.tick(t);
+                h.line("ready on channel 6");
+                s.tick(t);
+            }
+        }
+        assert!(s.lock().rt.vendor_returned);
+        s.standby_changed(false, t);
+        s.tick(t + sec(45));
+        assert_eq!(h.state().proxy, matches!(case, "exited" | "exit-then-report"), "{case}");
+    }
+}
+
+#[test]
 fn standby_worker_gap_does_not_restart_the_radio_in_sleep() {
     let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
     boot(&s, &h, t);
@@ -51,6 +130,67 @@ fn standby_worker_gap_does_not_restart_the_radio_in_sleep() {
     assert!(!h.state().proxy);
     s.tick(wake + sec(45));
     assert!(h.state().proxy);
+}
+
+#[test]
+fn standby_on_demand_fallback_never_restores_or_binds_a_native_card() {
+    for remembered in [false, true] {
+        let (s, h, t) = standby_failure(MockHardwareBackend::new(ChipKind::Iwx).profile, true);
+        s.standby_changed(false, t);
+        if remembered {
+            s.lock().config.unsupported_networks.insert("Campus".into(),
+                crate::config::UnsupportedNetwork { reason: "enterprise".into(), seen_utc: utc(now_ms()) });
+        }
+        h.state().current = Some(WlanNetwork {
+            ssid: "Campus".into(), channel: 36, security: "WPA2-Enterprise".into(),
+            ..Default::default()
+        });
+        h.state().ops.clear();
+        for n in [45, 46, 55, 75] { s.tick(t + sec(n)); }
+        let snap = s.snapshot();
+        assert_eq!(snap["effectiveMode"], "ondemand");
+        assert_eq!(snap["concurrentFallback"], "enterprise");
+        assert_eq!(snap["radio"], "off");
+        assert!(s.lock().rt.vendor_returned);
+        let m = h.state();
+        assert!(!m.proxy);
+        assert!(!m.ops.iter().any(|op| matches!(op.as_str(),
+            "proxy" | "vendor" | "radio" | "restart" | "restore-ipv4" | "restore-wlan" | "sync-wake"
+        )), "{:?}", m.ops);
+    }
+}
+
+#[test]
+fn standby_native_driver_starting_without_a_problem_can_be_rechecked() {
+    for pending in [true, false] {
+        let (s, h, t) = standby_failure(MockHardwareBackend::new(ChipKind::Iwx).profile, true);
+        s.standby_changed(false, t);
+        h.state().ops.clear();
+        h.state().native_starting = !pending;
+        h.state().proxy_bind_pending = pending;
+        s.tick(t + sec(45));
+        assert!(!h.state().ops.iter().any(|op| op == "proxy" || op == "backup"));
+        h.state().native_starting = false;
+        h.state().proxy_bind_pending = false;
+        s.tick(t + sec(55));
+        assert!(h.state().proxy);
+    }
+}
+
+#[test]
+fn standby_expired_entry_releases_only_the_ordinary_wake() {
+    for has_exit in [true, false] {
+        let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+        boot(&s, &h, t);
+        let before = h.state().generation;
+        s.standby_changed(true, t);
+        s.worker_gap(t + sec(10));
+        let late = t + sec(48 * 3600 + 1);
+        if has_exit { s.standby_changed(false, late); }
+        s.tick(late);
+        assert!(h.state().generation > before, "exit={has_exit}");
+        assert!(s.lock().rt.standby.resumed.is_none());
+    }
 }
 
 #[test]
@@ -117,6 +257,51 @@ fn standby_delayed_old_pair_cannot_release_a_newer_suspend() {
 }
 
 #[test]
+fn standby_old_scm_resume_cannot_restart_a_newer_sleep() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    boot(&s, &h, t);
+    let before = h.state().generation;
+    s.lock().rt.standby.enter(t + sec(1), PowerSource::Scm);
+    s.standby_changed(true, t + sec(30));
+    s.worker_gap(t + sec(40));
+    s.scm_resumed(t + sec(20));
+    s.woke(t + sec(20));
+    s.tick(t + sec(50));
+    assert_eq!(h.state().generation, before);
+    s.standby_changed(false, t + sec(60));
+    s.tick(t + sec(61));
+    assert_eq!(h.state().generation, before + 1);
+}
+
+#[test]
+fn standby_replaced_entry_preserves_a_deferred_ordinary_wake() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    boot(&s, &h, t);
+    let before = h.state().generation;
+    s.standby_changed(true, t + sec(1));
+    s.worker_gap(t + sec(10));
+    s.standby_changed(true, t + sec(30));
+    s.tick(t + sec(40));
+    assert_eq!(h.state().generation, before);
+    s.standby_changed(false, t + sec(60));
+    s.tick(t + sec(61));
+    assert_eq!(h.state().generation, before + 1);
+}
+
+#[test]
+fn standby_detection_after_entry_does_not_move_an_earlier_exit_into_sleep() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    boot(&s, &h, t);
+    h.state().radio_exited = true;
+    h.state().exited_at = Some(t + sec(2));
+    s.standby_changed(true, t + sec(5));
+    let end = exhaust_radio(&s, &h, t + sec(10));
+    s.standby_changed(false, end + sec(1));
+    s.tick(end + sec(46));
+    assert!(!h.state().proxy);
+}
+
+#[test]
 fn standby_lost_subscription_preserves_only_the_ordinary_wake() {
     let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
     boot(&s, &h, t);
@@ -127,7 +312,102 @@ fn standby_lost_subscription_preserves_only_the_ordinary_wake() {
     s.tick(t + sec(45));
     assert!(h.state().generation > before);
     assert!(!s.lock().rt.standby.sleeping());
-    assert!(s.lock().rt.last_standby_retry.is_none());
+    assert!(s.lock().rt.standby_cooldowns.is_empty());
+}
+
+#[test]
+fn standby_slow_preparation_never_blocks_the_worker_or_binds_late() {
+    use std::sync::mpsc;
+    for stage in ["find", "firmware", "deadline", "sleep"] {
+        let (s, h, t) = standby_failure(MockHardwareBackend::new(ChipKind::Iwx).profile, true);
+        let s = Arc::new(s);
+        s.standby_changed(false, t);
+        let (started, running) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let block = Box::new(move || {
+            started.send(()).unwrap();
+            let _ = wait.recv_timeout(sec(5));
+        });
+        h.state().async_jobs = true;
+        h.state().ops.clear();
+        if stage == "find" {
+            h.state().on_find = Some(block);
+        } else {
+            h.state().on_firmware = Some(block);
+        }
+        let (done, ticked) = mpsc::channel();
+        let worker = s.clone();
+        let thread = std::thread::spawn(move || {
+            worker.tick(t + sec(45));
+            let _ = done.send(());
+        });
+        running.recv_timeout(sec(3)).unwrap();
+        let free = ticked.recv_timeout(sec(1)).is_ok();
+        if free {
+            assert!(s.worker.try_lock().is_ok());
+            s.tick(t + sec(46));
+            match stage {
+                "deadline" => s.tick(t + sec(91)),
+                "sleep" => s.standby_changed(true, t + sec(47)),
+                _ => { s.dispatch(1, &json!({"do":"client-quit"}), t + sec(47)); }
+            }
+        }
+        let _ = release.send(());
+        thread.join().unwrap();
+        assert!(free, "the {stage} probe held the serialized worker");
+        let check = t + sec(if stage == "deadline" { 92 } else { 48 });
+        for _ in 0..200 {
+            s.tick(check);
+            if s.lock().rt.standby_probe.is_none() { break; }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(s.lock().rt.standby_probe.is_none());
+        let m = h.state();
+        assert!(!m.proxy && !m.ops.iter().any(|op| matches!(op.as_str(),
+            "backup" | "proxy" | "restore-wlan" | "restore-ipv4" | "sync-wake"
+        )), "{stage}: {:?}", m.ops);
+        assert_eq!(m.ops.iter().filter(|op| *op == "find").count(), 1, "{stage}: {:?}", m.ops);
+    }
+}
+
+#[test]
+fn standby_async_probe_binds_once_and_discards_a_late_final_recheck() {
+    use std::sync::mpsc;
+    for slow in [false, true] {
+        let (s, h, t) = standby_failure(MockHardwareBackend::new(ChipKind::Iwx).profile, true);
+        s.standby_changed(false, t);
+        let (send, wait) = mpsc::channel();
+        let hw = h.clone();
+        h.state().async_jobs = true;
+        h.state().ops.clear();
+        if slow {
+            h.state().on_backup = Some(Box::new(move || {
+                hw.state().on_find = Some(Box::new(move || { let _ = wait.recv_timeout(sec(3)); }));
+            }));
+        }
+        let start = Instant::now();
+        while !h.state().ops.iter().any(|op| op == "backup") && start.elapsed() < sec(2) {
+            s.tick(t + sec(45));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(start.elapsed() < sec(2));
+        if slow {
+            assert!(s.lock().rt.hold);
+            assert!(s.lock().rt.standby_probe.is_some());
+            let _ = send.send(());
+        }
+        for _ in 0..200 {
+            s.tick(t + sec(46));
+            if s.lock().rt.standby_probe.is_none() { break; }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(s.lock().rt.standby_probe.is_none());
+        s.tick(t + sec(75));
+        let m = h.state();
+        assert_eq!(m.ops.iter().filter(|op| *op == "proxy").count(), usize::from(!slow));
+        assert_eq!(m.proxy, !slow);
+        assert!(!m.ops.iter().any(|op| matches!(op.as_str(), "restore-wlan" | "restore-ipv4" | "sync-wake")));
+    }
 }
 
 #[test]
@@ -231,7 +511,7 @@ fn standby_failed_spawn_during_backoff_keeps_the_original_exit() {
 
 #[test]
 fn standby_late_cancellation_never_restores_an_unclaimed_adapter() {
-    for case in ["blocked", "failed", "sleep"] {
+    for case in ["blocked", "failed", "sleep", "quit", "pending", "profile"] {
         let (s, h, t) = standby_failure(MockHardwareBackend::new(ChipKind::Iwx).profile, true);
         let s = Arc::new(s);
         s.standby_changed(false, t);
@@ -242,12 +522,24 @@ fn standby_late_cancellation_never_restores_an_unclaimed_adapter() {
             "blocked" => client.lock().config.blocked_cards.push(hw.profile.hardware_id()),
             "failed" => hw.state().fail_backup = true,
             "sleep" => client.suspend(),
+            "quit" => { client.dispatch(1, &json!({"do":"client-quit"}), t + sec(45)); }
+            "pending" => hw.state().proxy_bind_pending = true,
+            "profile" => {
+                let id = client.lock().active_instance_id.clone();
+                let mut changed = hw.profile.clone();
+                changed.radio_family = Some("different".into());
+                hw.state().manual_profiles.insert(id, changed);
+            }
             _ => unreachable!(),
         }));
         s.tick(t + sec(45));
         s.tick(t + sec(46));
         assert!(s.lock().rt.vendor_returned && !h.state().proxy, "{case}");
-        assert!(s.lock().rt.hold, "{case}");
+        if case == "quit" {
+            assert!(s.lock().config.paused_after_quit);
+        } else {
+            assert!(s.lock().rt.hold, "{case}");
+        }
         let m = h.state();
         assert!(m.ops.iter().any(|op| op == "backup"));
         assert!(!m.ops.iter().any(|op| matches!(op.as_str(),
@@ -343,7 +635,10 @@ fn standby_rechecks_intent_native_driver_and_safety_gates() {
             }
             "cleanup" => h.state().radio = true,
             "bus" => s.lock().config.card_off_bus = true,
-            "cooldown" => s.lock().rt.last_standby_retry = Some(t - sec(10)),
+            "cooldown" => {
+                let id = s.lock().active_instance_id.to_ascii_uppercase();
+                s.lock().rt.standby_cooldowns.insert(id, t + sec(890));
+            }
             "sleep-again" => s.standby_changed(true, t + sec(10)),
             _ => unreachable!(),
         }
@@ -353,6 +648,21 @@ fn standby_rechecks_intent_native_driver_and_safety_gates() {
         assert_eq!(h.state().generation, before, "{case}");
         assert!(!h.state().proxy, "{case}");
     }
+}
+
+#[test]
+fn standby_cooldown_is_per_instance_and_drops_expired_entries() {
+    let (s, h, t) = standby_failure(MockHardwareBackend::new(ChipKind::Iwx).profile, true);
+    s.standby_changed(false, t);
+    s.lock().rt.standby_cooldowns.insert("OTHER".into(), t + sec(890));
+    s.lock().rt.standby_cooldowns.insert("EXPIRED".into(), t - sec(1));
+    s.tick(t + sec(45));
+    assert!(h.state().proxy);
+    let state = s.lock();
+    let cooldowns = &state.rt.standby_cooldowns;
+    assert_eq!(cooldowns.len(), 2);
+    assert_eq!(cooldowns["OTHER"], t + sec(890));
+    assert_eq!(cooldowns[&state.active_instance_id.to_ascii_uppercase()], t + sec(945));
 }
 
 #[test]
@@ -410,7 +720,7 @@ fn standby_scm_resume_requires_its_own_matching_suspend() {
 
 #[test]
 fn standby_revalidates_the_original_card_after_firmware_preparation() {
-    for case in ["blocked", "replacement", "code10", "driver", "off"] {
+    for case in ["blocked", "replacement", "code10", "driver", "off", "profile"] {
         let (s, h, t) = standby_failure(MockHardwareBackend::new(ChipKind::Iwx).profile, true);
         let s = Arc::new(s);
         s.standby_changed(false, t);
@@ -421,6 +731,12 @@ fn standby_revalidates_the_original_card_after_firmware_preparation() {
             "blocked" => client.lock().config.blocked_cards.push(hw.profile.hardware_id()),
             "off" => client.lock().rt.user_off = true,
             "replacement" => hw.state().instance_id = Some("other".into()),
+            "profile" => {
+                let id = client.lock().active_instance_id.clone();
+                let mut changed = hw.profile.clone();
+                changed.radio_family = Some("different".into());
+                hw.state().manual_profiles.insert(id, changed);
+            }
             "code10" => hw.state().code10 = 1,
             "driver" => hw.state().native_inf = Some("other.inf".into()),
             _ => unreachable!(),

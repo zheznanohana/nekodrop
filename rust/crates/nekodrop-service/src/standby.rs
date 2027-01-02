@@ -71,11 +71,14 @@ impl Event {
         if !matches!(id, 506 | 507) {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let unix = ticks.checked_sub(116_444_736_000_000_000).ok_or(io::ErrorKind::InvalidData)?;
-        let created = UNIX_EPOCH + Duration::from_secs(unix / 10_000_000)
-            + Duration::from_nanos(unix % 10_000_000 * 100);
+        let created = file_time(ticks).ok_or(io::ErrorKind::InvalidData)?;
         Ok((record, id == 506, created))
     }
+}
+
+pub(super) fn file_time(ticks: u64) -> Option<SystemTime> {
+    let unix = ticks.checked_sub(116_444_736_000_000_000)?;
+    UNIX_EPOCH.checked_add(Duration::new(unix / 10_000_000, (unix % 10_000_000 * 100) as u32))
 }
 
 // A clock adjustment can make a valid event appear to come from the future.
@@ -138,7 +141,11 @@ impl Monitor {
                 deliver(transition(entering, created, SystemTime::now(), Instant::now()));
             }
         }
-        Err(io::ErrorKind::InvalidData.into())
+        // Exactly limit entries is a complete batch if the queue is empty.
+        match self.subscription.next()? {
+            None => Ok(()),
+            Some(_) => Err(io::ErrorKind::InvalidData.into()),
+        }
     }
 }
 
@@ -157,7 +164,7 @@ fn standby_clock_rollback_invalidates_only_the_ambiguous_transition() {
 fn standby_reads_recorded_power_events_in_order() {
     // Exercise both the live subscription and historical replay without
     // delivering any of these events to the actual radio.
-    Monitor::new().unwrap().drain(|_| {}).unwrap();
+    Monitor::new().unwrap().drain_batch(0, |_| unreachable!()).unwrap();
     let mut monitor = Monitor::subscribe(EvtSubscribeStartAtOldestRecord).unwrap();
     let mut events = Vec::new();
     monitor.drain_batch(8192, |event| events.push(event.unwrap())).unwrap();
