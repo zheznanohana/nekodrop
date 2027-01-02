@@ -435,6 +435,50 @@ patch_once(
     'frame_fixup_test.c verify 9-byte 2SS HT TLV, mid-frame shift + HE80, and VHT LDPC/STBC caps',
 )
 
+# Limit the fixed HE80 write to the layout emitted by awdl_init_data_path_state_tlv.
+# Use follow-up replacements so previously patched winawdl trees upgrade too.
+patch_once(
+    frame_fixup_c,
+    'dp_len == 15 && read_le16(dp_val) == 0x8f24u',
+    '\t\t\tif (dp_len >= 15 && (read_le16(dp_val) & 0x8000u))\n',
+    '\t\t\t/* OWL emits 0x8f24 with ext_flags at bytes 13..14. Other layouts can differ. */\n'
+    '\t\t\tif (dp_len == 15 && read_le16(dp_val) == 0x8f24u)\n',
+    'TLV 12 HE80 only on the OWL layout',
+)
+patch_once(
+    frame_fixup_test_c,
+    'dp_tlv[] = {12, 15, 0, 0x24, 0x8F',
+    '\tstatic const uint8_t dp_tlv[] = {12, 16, 0, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x00};\n',
+    '\tstatic const uint8_t dp_tlv[] = {12, 15, 0, 0x24, 0x8F, 0x55, 0x53, 0, 7, 0,\n'
+    '\t\t\t\t\t  2, 0, 0, 0, 0, 1, 0, 0};\n',
+    'use the OWL Data Path State fixture',
+)
+patch_once(
+    frame_fixup_test_c,
+    'HE80 preserves an unknown Data Path State layout',
+    '\t       "mid-frame 2SS HT growth shifts TLV 12/21 cleanly, sets HE80 bit, and appends VHT");\n',
+    '\t       "mid-frame 2SS HT growth shifts TLV 12/21 cleanly, sets HE80 bit, and appends VHT");\n'
+    '\n'
+    '\t/* Keep unfamiliar layouts byte-for-byte intact, even when their high flag bit is set. */\n'
+    '\tstatic const uint8_t other_dp[][19] = {\n'
+    '\t\t{12, 16, 0, 0x00, 0x80}, /* previous synthetic fixture */\n'
+    '\t\t{12, 15, 0, 0x00, 0x80}, /* matching size, different optional fields */\n'
+    '\t\t{12, 16, 0, 0x24, 0x8f}, /* matching flags, different size */\n'
+    '\t};\n'
+    '\tframe_fixup_set_he(1);\n'
+    '\tfor (size_t i = 0; i < sizeof(other_dp) / sizeof(other_dp[0]); ++i) {\n'
+    '\t\tconst int n = 3 + other_dp[i][1];\n'
+    '\t\tdp_start = add(frame, start_frame(frame, 0), ht_tlv, sizeof(ht_tlv));\n'
+    '\t\tsent = add(frame, dp_start, other_dp[i], n);\n'
+    '\t\tgrown = frame_fixup_sent(frame, sent, sizeof(frame));\n'
+    '\t\texpect(grown == sent + 1 + (int) sizeof(vht_two_streams) &&\n'
+    '\t\t\t       memcmp(frame + dp_start + 1, other_dp[i], n) == 0,\n'
+    '\t\t       "HE80 preserves an unknown Data Path State layout");\n'
+    '\t}\n'
+    '\tframe_fixup_set_he(0);\n',
+    'preserve unknown Data Path State layouts',
+)
+
 # 4. main.c: parse -H (HE80) and -M <mtu> CLI flags
 main_c = root / 'awdl' / 'win' / 'main.c'
 patch_once(

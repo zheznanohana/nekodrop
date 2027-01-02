@@ -85,7 +85,8 @@ static void check_slave_channel(struct awdl_chan chan, uint8_t expected_legacy_c
 	const uint8_t *t12_raw = find_tlv_hdr(frame, n_master, AWDL_DATA_PATH_STATE_TLV, &t12_len);
 	expect(t4_raw != NULL && t4_len >= 69, "master TLV4 present");
 	expect(t18_raw != NULL && t18_len >= 38, "master TLV18 present");
-	expect(t12_raw != NULL && t12_len >= 15, "master TLV12 present");
+	expect(t12_raw && t12_len == 15 && rd16(t12_raw + 3) == 0x8f24u,
+	       "master TLV12 matches the HE80 layout");
 	if (!t4_raw || !t18_raw || !t12_raw) {
 		awdl_peers_free(st.peers.peers);
 		return;
@@ -114,7 +115,8 @@ static void check_slave_channel(struct awdl_chan chan, uint8_t expected_legacy_c
 	t12_raw = find_tlv_hdr(frame, n_slave, AWDL_DATA_PATH_STATE_TLV, &t12_len);
 	expect(t4_raw != NULL && t4_len >= 69, "slave TLV4 present");
 	expect(t18_raw != NULL && t18_len >= 38, "slave TLV18 present");
-	expect(t12_raw != NULL && t12_len >= 15, "slave TLV12 present");
+	expect(t12_raw && t12_len == 15 && rd16(t12_raw + 3) == 0x8f24u,
+	       "slave TLV12 matches the HE80 layout");
 	if (!t4_raw || !t18_raw || !t12_raw) {
 		awdl_peers_free(st.peers.peers);
 		return;
@@ -172,7 +174,8 @@ static void check_slave_channel(struct awdl_chan chan, uint8_t expected_legacy_c
 	const uint8_t *pt12_raw = find_tlv_hdr(frame, n_psf, AWDL_DATA_PATH_STATE_TLV, &t12_len);
 	uint16_t pt7_len = 0;
 	const uint8_t *pt7_raw = find_tlv_hdr(frame, n_psf, AWDL_ENHANCED_DATA_RATE_CAPABILITIES_TLV, &pt7_len);
-	expect(pt4_raw != NULL && pt12_raw != NULL, "slave PSF carries TLV4 and TLV12");
+	expect(pt4_raw && pt12_raw && t12_len == 15 && rd16(pt12_raw + 3) == 0x8f24u,
+	       "slave PSF carries TLV4 and the HE80 TLV12 layout");
 	expect(pt7_raw != NULL && pt7_len == 8, "slave PSF carries HT Capabilities TLV 7");
 	if (pt4_raw && pt12_raw) {
 		const struct awdl_sync_params_tlv *pt4 = (const struct awdl_sync_params_tlv *) pt4_raw;
