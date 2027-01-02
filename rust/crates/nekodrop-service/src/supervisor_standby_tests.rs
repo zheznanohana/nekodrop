@@ -455,6 +455,35 @@ fn standby_transient_handback_or_dma_delay_only_defers_the_probe() {
 }
 
 #[test]
+fn standby_explicit_stop_while_return_pending_cancels_only_the_relaunch() {
+    for before_resume in [true, false] {
+        let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+        boot(&s, &h, t);
+        s.standby_changed(true, t);
+        h.state().proxy_bind_pending = true;
+        let wake = exhaust_radio(&s, &h, t) + sec(2);
+        assert!(s.lock().rt.stopping);
+        if before_resume {
+            s.dispatch(1, &json!({"do":"stop"}), wake - sec(1));
+        }
+        s.standby_changed(false, wake);
+        h.state().ops.clear();
+        s.tick(wake + sec(45));
+        if !before_resume {
+            s.dispatch(1, &json!({"do":"stop"}), wake + sec(46));
+        }
+        h.state().proxy_bind_pending = false;
+        s.tick(wake + sec(48));
+        assert!(s.lock().rt.vendor_returned);
+        for delay in [55, 75, 91] { s.tick(wake + sec(delay)); }
+        let m = h.state();
+        assert!(m.ops.iter().any(|op| op == "vendor"));
+        assert!(!m.proxy && !m.ops.iter().any(|op| op == "proxy" || op == "radio"),
+            "before_resume={before_resume}: {:?}", m.ops);
+    }
+}
+
+#[test]
 fn standby_waits_for_pending_vendor_bind_then_launches_once() {
     let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
     boot(&s, &h, t);

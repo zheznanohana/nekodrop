@@ -621,6 +621,9 @@ impl SupervisorInner {
         if !self.rt.wanted
             && (self.rt.stopping || self.rt.vendor_returned && self.state == RadioState::Off)
         {
+            // An explicit stop also cancels a delayed standby relaunch
+            // when the existing driver return must continue unchanged.
+            self.rt.standby = Standby::default();
             return;
         }
         self.queue(Work::Return)
