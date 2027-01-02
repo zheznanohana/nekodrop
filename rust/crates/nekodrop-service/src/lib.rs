@@ -20,6 +20,8 @@ mod radio_launch_dump;
 mod radio_plugin_host;
 mod recovery;
 mod service_log;
+#[cfg(windows)]
+mod standby;
 mod station_dns;
 mod storage;
 mod supervisor;
@@ -344,7 +346,13 @@ async fn run_service_loop(
         let driver = sup.clone();
         let mut stop = stop_rx.clone();
         let worker = tokio::task::spawn_blocking(move || {
+            let standby = standby::Monitor::new().map_err(|e| {
+                tracing::warn!("Modern Standby events unavailable: {e}");
+            }).ok();
             while !finish.load(std::sync::atomic::Ordering::Acquire) && !*stop.borrow_and_update() {
+                if let Some(entering) = standby.as_ref().and_then(standby::Monitor::take) {
+                    driver.standby_changed(entering, std::time::Instant::now());
+                }
                 driver.tick(std::time::Instant::now());
                 let rest = std::time::Instant::now();
                 std::thread::sleep(std::time::Duration::from_millis(200));
@@ -353,6 +361,7 @@ async fn run_service_loop(
                 }
                 if wake.has_changed().unwrap_or(false) {
                     if let Some(at) = *wake.borrow_and_update() {
+                        driver.standby_changed(false, at);
                         driver.woke(at)
                     }
                 }

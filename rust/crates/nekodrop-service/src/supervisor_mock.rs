@@ -11,6 +11,8 @@ struct Sim {
     generation: u64,
     awdl_generation: u64,
     radio: bool,
+    // Windows retains a child handle until stop() drains an exited process.
+    radio_exited: bool,
     awdl: bool,
     proxy: bool,
     /// The next radio stop is unclean.
@@ -522,6 +524,7 @@ impl HardwareBackend for MockHardwareBackend {
                 m.lines.push(output);
             }
             clean = !(m.radio && std::mem::take(&mut m.dirty));
+            m.radio_exited = false;
             m.radio = false
         }
         m.awdl = false;
@@ -538,7 +541,7 @@ impl HardwareBackend for MockHardwareBackend {
     fn alive(&self, r: bool) -> bool {
         let m = self.state();
         if r {
-            m.radio
+            m.radio && !m.radio_exited
         } else {
             m.awdl
         }
@@ -2094,6 +2097,136 @@ fn control_contract() {
         assert!(snapshot.get(key).is_some(), "{key}")
     }
 }
+#[cfg(test)]
+fn standby_failure(profile: AdapterProfile, during_sleep: bool) -> (Supervisor, Arc<MockHardwareBackend>, Instant) {
+    let id = format!(r"{}\MOCK", profile.hardware_id());
+    let mut cfg = ServiceConfig::default();
+    cfg.record_mode_choice(&id, NetMode::Concurrent);
+    let h = Arc::new(MockHardwareBackend::with_profile(profile));
+    h.state().instance_id = Some(id);
+    let s = Supervisor::with_backend(cfg, &RadioPluginHost::default(), h.clone());
+    let mut t = Instant::now();
+    boot(&s, &h, t);
+    if during_sleep {
+        s.standby_changed(true, t);
+    }
+    for delay in [5, 10, 20, 30, 30] {
+        h.state().radio_exited = true;
+        t += sec(1);
+        s.tick(t);
+        t += sec(delay);
+        s.tick(t);
+        h.line("ready on channel 6");
+        s.tick(t);
+    }
+    h.state().dirty = true;
+    h.state().radio_exited = true;
+    s.tick(t + sec(1));
+    assert_eq!(s.snapshot()["detail"], "the radio keeps failing");
+    assert!(s.lock().rt.vendor_returned);
+    assert!(!h.state().proxy);
+    (s, h, t + sec(600))
+}
+
+#[test]
+fn standby_retries_exhausted_concurrent_radio_once_across_backends() {
+    let profiles: Vec<_> = builtin_profiles().into_iter()
+        .filter(|p| p.capabilities.supports_concurrent_wifi).collect();
+    assert!(!profiles.is_empty());
+    eprintln!("Testing {} concurrent adapter profiles", profiles.len());
+    for profile in profiles {
+        let chip = profile.chip;
+        let (s, h, t) = standby_failure(profile, true);
+        let before = h.state().generation;
+        s.tick(t);
+        s.standby_changed(false, t);
+        s.standby_changed(false, t + sec(2));
+        s.tick(t + sec(44));
+        assert_eq!(h.state().generation, before);
+        s.tick(t + sec(45));
+        assert!(h.state().generation > before, "{chip:?}");
+        assert!(h.state().proxy);
+        h.line("ready on channel 6");
+        s.tick(t + sec(46));
+        assert_eq!(s.snapshot()["radio"], "on");
+        assert_eq!(s.snapshot()["effectiveMode"], "concurrent");
+
+        // A failed recovery must not buy another five automatic attempts.
+        h.state().radio_exited = true;
+        s.tick(t + sec(47));
+        s.standby_changed(false, t + sec(48));
+        s.tick(t + sec(1000));
+        assert!(!h.state().proxy);
+        assert!(s.lock().rt.retry_at.is_none());
+        assert!(s.lock().rt.hold);
+    }
+}
+
+#[test]
+fn standby_does_not_restart_healthy_or_previously_failed_radios() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    boot(&s, &h, t);
+    let before = h.state().generation;
+    s.standby_changed(true, t);
+    s.standby_changed(false, t + sec(20));
+    s.tick(t + sec(70));
+    assert_eq!(h.state().generation, before);
+    let (s, h, t) = standby_failure(h.profile.clone(), false);
+    s.standby_changed(true, t);
+    s.standby_changed(false, t + sec(20));
+    s.tick(t + sec(70));
+    assert!(!h.state().proxy);
+}
+
+#[test]
+fn standby_user_quit_during_native_probe_cancels_the_retry() {
+    let (s, h, t) = standby_failure(MockHardwareBackend::new(ChipKind::Iwx).profile, true);
+    let s = Arc::new(s);
+    s.standby_changed(false, t);
+    s.woke(t);
+    let before = h.state().generation;
+    let client = s.clone();
+    h.state().on_find = Some(Box::new(move || {
+        client.dispatch(1, &json!({"do":"client-quit"}), t + sec(45));
+    }));
+    s.tick(t + sec(45));
+    assert!(s.lock().config.paused_after_quit);
+    assert_eq!(h.state().generation, before);
+    assert!(!h.state().proxy);
+}
+
+#[test]
+fn standby_rechecks_intent_native_driver_and_safety_gates() {
+    for case in ["off", "quit", "ondemand", "user-off", "missing", "replacement", "driver",
+                 "code10", "locked", "cleanup", "bus", "cooldown", "sleep-again"] {
+        let (s, h, t) = standby_failure(MockHardwareBackend::new(ChipKind::Iwx).profile, true);
+        s.standby_changed(false, t);
+        match case {
+            "off" | "ondemand" => { s.dispatch(1, &json!({"do":"mode","mode":case}), t); }
+            "quit" => { s.dispatch(1, &json!({"do":"client-quit"}), t); }
+            "user-off" => s.lock().rt.user_off = true,
+            "missing" => h.state().no_card = true,
+            "replacement" => h.state().instance_id = Some("other".into()),
+            "driver" => h.state().native_inf = Some("other.inf".into()),
+            "code10" => h.state().code10 = 1,
+            "locked" => {
+                let id = s.lock().active_instance_id.to_ascii_uppercase();
+                s.lock().config.power_cycle_required.insert(id, "vendor.inf".into());
+            }
+            "cleanup" => h.state().radio = true,
+            "bus" => s.lock().config.card_off_bus = true,
+            "cooldown" => s.lock().rt.last_standby_retry = Some(t - sec(10)),
+            "sleep-again" => s.standby_changed(true, t + sec(10)),
+            _ => unreachable!(),
+        }
+        let before = h.state().generation;
+        s.tick(t + sec(46));
+        s.tick(t + sec(1100));
+        assert_eq!(h.state().generation, before, "{case}");
+        assert!(!h.state().proxy, "{case}");
+    }
+}
+
 #[cfg_attr(test, test)]
 fn sleep_and_wake() {
     let cfg = |off_bus| ServiceConfig {

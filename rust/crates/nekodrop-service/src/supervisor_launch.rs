@@ -26,7 +26,7 @@ impl SupervisorInner {
     }
 }
 impl Supervisor {
-    pub(super) fn launch(&self, epoch: u64, requested: i32, now: Instant) -> Result<()> {
+    pub(super) fn launch(&self, epoch: u64, requested: i32, now: Instant, verified: Option<CardInfo>) -> Result<()> {
         self.wait_restore();
         let radio_alive = self.hw.alive(true);
         let (old, traits, generation, native_retry, continuing_proxy) = {
@@ -87,7 +87,7 @@ impl Supervisor {
             })
         };
         let fresh = old.is_none();
-        let c = match old.or_else(|| self.hw.find(None)) {
+        let c = match old.or(verified).or_else(|| self.hw.find(None)) {
             Some(c) => c,
             None => {
                 // A power cycle while taken leaves a Realtek USB adapter in

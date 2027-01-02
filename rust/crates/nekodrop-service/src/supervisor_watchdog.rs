@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 use super::*;
 use crate::control_parser::normalize_radio_line;
+const RADIO_RETRIES: u32 = 5;
 fn age(now: Instant, t: Instant) -> Duration {
     now.saturating_duration_since(t)
 }
@@ -129,7 +130,7 @@ impl SupervisorInner {
         self.state = RadioState::Error;
         self.detail = detail;
         self.mode_changing = false;
-        if self.rt.hold || self.rt.retries >= 5 {
+        if self.rt.hold || self.rt.retries >= RADIO_RETRIES {
             if !self.rt.hold {
                 if self.detail.to_ascii_lowercase().contains("dma")
                     || self.detail.contains("lockable 4 KiB")
@@ -298,6 +299,20 @@ impl SupervisorInner {
         }
         self.rt.pending.is_some()
     }
+    fn can_retry_after_standby(&self, now: Instant) -> bool {
+        self.state == RadioState::Error && self.rt.hold && self.rt.retries >= RADIO_RETRIES
+            && self.effective_mode() == NetMode::Concurrent
+            && !self.rt.wanted && !self.rt.stopping && !self.mode_changing
+            && !self.rt.shutdown && !self.rt.suspended && !self.rt.quit_return
+            && !self.config.paused_after_quit && !self.rt.user_off
+            && self.rt.pending.is_none() && self.rt.retry_at.is_none()
+            && self.rt.vendor_returned && !self.rt.proxy_ready && !self.rt.bind_attempted
+            && self.rt.card.is_none()
+            && !self.rt.unclean && !self.config.card_off_bus
+            && !self.config.power_cycle_required.contains_key(&self.active_instance_id.to_ascii_uppercase())
+            && self.rt.dma_until.is_none_or(|until| now >= until)
+            && self.rt.last_standby_retry.is_none_or(|last| age(now, last) >= seconds(900))
+    }
     fn auto_scan_delay(&self) -> Duration {
         if self.traits().slow_scan {
             seconds((30u64 << self.rt.slow_scans.min(4)).min(300))
@@ -401,6 +416,10 @@ impl SupervisorInner {
             {
                 self.rt.hold = true;
             }
+            // Only a radio exit exhausting ordinary retries during this sleep.
+            // Permanent holds, DMA faults and awdld failures stay manual.
+            let exhausted = !radio && !self.rt.hold && self.rt.retries >= RADIO_RETRIES
+                && self.rt.standby == Standby::Watching;
             self.fault(
                 if !radio {
                     "radio exited"
@@ -412,6 +431,9 @@ impl SupervisorInner {
                 .into(),
                 now,
             );
+            if exhausted {
+                self.rt.standby = Standby::Exhausted;
+            }
             return;
         }
         if self.state != RadioState::On {
@@ -824,6 +846,73 @@ impl Supervisor {
             }
         }));
     }
+    /// Only explicit power transitions count. A stalled worker may look like
+    /// sleep to the normal watchdog, but must not clear a terminal hold.
+    pub fn standby_changed(&self, entering: bool, now: Instant) {
+        let mut s = self.lock();
+        if entering {
+            if matches!(s.rt.standby, Standby::Watching | Standby::Exhausted) {
+                return;
+            }
+            s.rt.standby = if s.state == RadioState::On && !s.mode_changing
+                && s.rt.wanted && !s.rt.hold && !s.rt.user_off
+                && s.effective_mode() == NetMode::Concurrent
+            {
+                Standby::Watching
+            } else {
+                Standby::Idle
+            };
+        } else if s.rt.standby == Standby::Exhausted {
+            s.rt.standby = Standby::CheckAt(now + seconds(45));
+        } else if s.rt.standby == Standby::Watching {
+            s.rt.standby = Standby::Idle;
+        }
+    }
+
+    fn standby_retry(&self, now: Instant) -> Option<(u64, CardInfo)> {
+        let (epoch, id, inf) = {
+            let mut s = self.lock();
+            let Standby::CheckAt(at) = s.rt.standby else { return None };
+            if now < at {
+                return None;
+            }
+            s.rt.standby = Standby::Idle;
+            if !s.can_retry_after_standby(now) {
+                return None;
+            }
+            (s.rt.epoch, s.active_instance_id.clone(), s.config.vendor_inf.clone())
+        };
+        // SetupAPI can block. Recheck user intent after the probe, and carry
+        // this exact device into launch instead of selecting a second adapter.
+        // A crash can have a nonzero exit status. Require the child handle
+        // to be gone and the native driver to have started on the same device.
+        if self.hw.radio_present() != Some(false) {
+            return None;
+        }
+        let c = self.hw.find(Some(&id))?;
+        if !card::vendor_driver_started(Some(&c), &id, &inf) || card::bound_to_proxy(&c)
+            || !c.profile.capabilities.supports_concurrent_wifi
+        {
+            return None;
+        }
+        let mut s = self.lock();
+        if s.rt.epoch != epoch || !s.can_retry_after_standby(now)
+            || s.active_instance_id != id || s.config.vendor_inf != inf
+            || card::matches_blocked_list(&c.instance_id, &s.config.blocked_cards)
+            || card::matches_blocked_list(&c.hardware_id, &s.config.blocked_cards)
+        {
+            return None;
+        }
+        s.rt.last_standby_retry = Some(now);
+        s.rt.hold = false;
+        // Preserve the exhausted budget. Failure returns the card immediately.
+        // Never grant the explicit native Code 10 override.
+        let ch = s.channel();
+        s.queue(Work::Launch(ch));
+        s.note("Windows resumed after repeated radio exits in standby; retrying once");
+        Some((s.rt.epoch, c))
+    }
+
     pub fn tick(&self, now: Instant) {
         {
             let mut s = self.lock();
@@ -952,6 +1041,7 @@ impl Supervisor {
         if woke && self.lock().rt.pending.is_some() {
             self.log("Windows woke from sleep; checking the Wi-Fi card again")
         }
+        let standby = self.standby_retry(now);
         self.probe(now);
         self.log_notes();
         let (work, epoch, commands) = {
@@ -973,7 +1063,8 @@ impl Supervisor {
         let result = match work {
             Some(Work::Launch(ch)) => {
                 self.lock().rt.awdl_started = false;
-                self.launch(epoch, ch, now)
+                let verified = standby.filter(|(e, _)| *e == epoch).map(|(_, c)| c);
+                self.launch(epoch, ch, now, verified)
             }
             Some(Work::Return) => self.hand_back(epoch, now),
             Some(Work::Switch(resume)) => {
