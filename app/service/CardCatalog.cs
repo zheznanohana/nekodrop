@@ -144,7 +144,7 @@ public static class CardCatalog
     static readonly string[] MediaTekProviders = ["MediaTek"];
     // 5 GHz stations only. Other MT7921 revisions and the RZ608 stay on demand (#72).
     const string Mt7921ConcurrentId = @"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_00";
-    // Only E0E617AA has concurrent WCN7850 hardware evidence; E0F7105B and 80001EAC stay on demand.
+    // Concurrent WCN7850 mode is opt-in on E0E617AA only.
     const string Wcn7850ConcurrentId = @"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA";
     internal static string? ConcurrentOptInKey(string instanceId) =>
         MatchesPrefixId(instanceId, Mt7921ConcurrentId) ? Mt7921ConcurrentId
@@ -354,6 +354,7 @@ public static class CardCatalog
         @"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B",
         @"PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC",
         @"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA",
+        @"PCI\VEN_17CB&DEV_1107&SUBSYS_E0FB105B",
     ];
     /// <summary>The listed WCN7850 board ID <paramref name="instanceId"/> belongs to, or null.</summary>
     internal static string? Wcn7850VerifiedSubsysId(string instanceId) =>
@@ -1000,6 +1001,14 @@ public static class CardCatalog
         Check(Wcn7850VerifiedSubsysId(qca17Aa + @"&REV_01\4&1") == qca17Aa, "E0E617AA must keep its own binding ID");
         Check(MatchActive(@"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E717AA&REV_01\4&1") is null, "sibling board E0E717AA must not be taken");
         Check(ConcurrentOptInKey(@"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E717AA&REV_01\4&1") is null, "sibling board E0E717AA must not opt in");
+        const string qcaE0fb = @"PCI\VEN_17CB&DEV_1107&SUBSYS_E0FB105B";
+        Check(qca is not null && MatchActive(qcaE0fb + @"&REV_01\4&1") == qca, "E0FB105B must use the on-demand WCN7850 profile");
+        Check(ManualProfile(qcaE0fb, "wcn7850") is { Chip: ChipKind.QcaWcn7850, RadioFamily: null },
+              "manual wcn7850 board E0FB105B profile");
+        Check(ConcurrentOptInKey(qcaE0fb) is null, "E0FB105B must not have a concurrent opt-in key");
+        Check(Wcn7850VerifiedSubsysId(qcaE0fb.ToLowerInvariant() + @"\4&1") == qcaE0fb, "E0FB105B must keep its own binding ID");
+        foreach (var other in new[] { @"PCI\VEN_17CB&DEV_1107&SUBSYS_E0FA105B", qcaE0fb + "0" })
+            Check(MatchActive(other) is null && ManualProfile(other, "wcn7850") is null, $"unlisted WCN7850 {other} must not be taken");
         Check(ManualProfile(@"PCI\VEN_17CB&DEV_1107", "wcn7850") is null,
               "manual wcn7850 rejects bare 17CB:1107 without verified subsystem");
         Check(ManualProfile(@"PCI\VEN_17CB&DEV_1107&SUBSYS_12341028", "wcn7850") is null,

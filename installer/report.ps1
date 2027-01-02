@@ -139,8 +139,8 @@ $WifiKinds = @{
   'supported-mt7927' = @('supported by nekodrop (experimental, on-demand AirDrop; built-in MediaTek MT7927 backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers. Please post a diagnostic report in an issue whether it works or not.')
   'supported-rtl' = @('supported by nekodrop (on-demand AirDrop, built-in Realtek devourer backend: RTL8821CE/RTL8822CE/RTL8852BE/RTL8852CE)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
   'supported-rtw89' = @('supported by nekodrop (on-demand AirDrop, built-in RTL8922AE backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
-  'supported-qca' = @('supported by nekodrop (on-demand AirDrop, plus opt-in experimental Concurrent Wi-Fi on E0E617AA; built-in Qualcomm WCN7850 backend; boards E0F7105B, 80001EAC and E0E617AA)', 'Runs on demand on E0F7105B and 80001EAC while Windows keeps Wi-Fi, and supports opt-in experimental Concurrent Wi-Fi (2.4 GHz DBS or 5 GHz) beside AirDrop on E0E617AA. Uses the exact BDF of the board (subsystem 105b:e0f7, 1eac:8000 or 17aa:e0e6, experimental; qmi-chip-id=2,qmi-board-id=255), never a generic one.')
-  'qcom-unverified' = @('not supported: unverified Qualcomm WCN7850 OEM board (keeping qcwlan)', 'Automatic takeover is currently restricted to subsystems E0F7105B, 80001EAC and E0E617AA. Keep Qualcomm qcwlan in place on other OEM boards until an exact BDF and hand-back are verified.')
+  'supported-qca' = @('supported by nekodrop (on-demand AirDrop, plus opt-in experimental Concurrent Wi-Fi on E0E617AA; built-in Qualcomm WCN7850 backend; boards E0F7105B, E0FB105B, 80001EAC and E0E617AA)', 'Runs on demand on E0F7105B, E0FB105B and 80001EAC while Windows keeps Wi-Fi, and supports opt-in experimental Concurrent Wi-Fi (2.4 GHz DBS or 5 GHz) beside AirDrop on E0E617AA. Uses the exact BDF of the board (subsystem 105b:e0f7, 105b:e0fb, 1eac:8000 or 17aa:e0e6, experimental; qmi-chip-id=2,qmi-board-id=255), never a generic one.')
+  'qcom-unverified' = @('not supported: unverified Qualcomm WCN7850 OEM board (keeping qcwlan)', 'Automatic takeover is currently restricted to subsystems E0F7105B, E0FB105B, 80001EAC and E0E617AA. Keep Qualcomm qcwlan in place on other OEM boards until an exact BDF and hand-back are verified.')
   'supported-rtl-usb' = @('supported by nekodrop (on-demand AirDrop, USB WinUSB backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the adapter only during AirDrop transfers.')
   'supported-aic-usb' = @('supported by nekodrop (experimental, on-demand AirDrop, 2.4 GHz channel 6; USB WinUSB backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the adapter only during AirDrop transfers.')
   'intel-fw'      = @('not supported: its firmware is not shipped upstream', 'nekodrop runs the Intel cards whose firmware ForbiddenItlwm ships (API 68); this one has none there.')
@@ -201,6 +201,7 @@ function Classify-WifiCard([string]$InstanceId, [string]$FriendlyName = '') {
     elseif ($id -match '^PCI\\VEN_8086&DEV_E440&SUBSYS_00948086(?=&|\\|$)') { $kind = 'supported'; $chip = 'Intel AX211 (Panther Lake GF)' }
     elseif ($vendor -eq '17CB' -and $device -eq '1107') {
       if ($id -match '^PCI\\VEN_17CB&DEV_1107&SUBSYS_E0F7105B(?=&|\\|$)') { $kind = 'supported-qca'; $chip = 'Qualcomm WCN7850 (FastConnect 7800, E0F7105B)' }
+      elseif ($id -match '^PCI\\VEN_17CB&DEV_1107&SUBSYS_E0FB105B(?=&|\\|$)') { $kind = 'supported-qca'; $chip = 'Qualcomm WCN7850 (FastConnect 7800, E0FB105B, experimental)' }
       elseif ($id -match '^PCI\\VEN_17CB&DEV_1107&SUBSYS_80001EAC(?=&|\\|$)') { $kind = 'supported-qca'; $chip = 'Qualcomm WCN7850 (FastConnect 7800, 80001EAC, experimental)' }
       elseif ($id -match '^PCI\\VEN_17CB&DEV_1107&SUBSYS_E0E617AA(?=&|\\|$)') { $kind = 'supported-qca'; $chip = 'Qualcomm WCN7850 (FastConnect 7800, E0E617AA, experimental)' }
       else { $kind = 'qcom-unverified'; $chip = 'Qualcomm WCN7850 (unverified OEM board)' }
@@ -613,6 +614,9 @@ if ($SelfTest) {
     @('PCI\VEN_14C3&DEV_7902&SUBSYS_790214C3\4&1', 'supported-mtk', 'MediaTek MT7902'),
     @('PCI\VEN_17CB&DEV_1103&SUBSYS_010817CB\4&1', 'qcom', 'Qualcomm WCN6855 (FastConnect 6800/6900)'),
     @('PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1', 'supported-qca', 'Qualcomm WCN7850 (FastConnect 7800, E0F7105B)'),
+    @('PCI\VEN_17CB&DEV_1107&SUBSYS_E0FB105B&REV_01\4&1', 'supported-qca', 'Qualcomm WCN7850 (FastConnect 7800, E0FB105B, experimental)'),
+    @('PCI\VEN_17CB&DEV_1107&SUBSYS_E0FA105B&REV_01\4&1', 'qcom-unverified', 'Qualcomm WCN7850 (unverified OEM board)'),
+    @('PCI\VEN_17CB&DEV_1107&SUBSYS_E0FB105B0&REV_01\4&1', 'qcom-unverified', 'Qualcomm WCN7850 (unverified OEM board)'),
     @('PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC&REV_01\4&1', 'supported-qca', 'Qualcomm WCN7850 (FastConnect 7800, 80001EAC, experimental)'),
     @('PCI\VEN_17CB&DEV_1107&SUBSYS_80011EAC&REV_01\4&1', 'qcom-unverified', 'Qualcomm WCN7850 (unverified OEM board)'),
     @('PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA&REV_01\4&1', 'supported-qca', 'Qualcomm WCN7850 (FastConnect 7800, E0E617AA, experimental)'),

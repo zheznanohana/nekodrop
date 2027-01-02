@@ -759,6 +759,7 @@ fn mt7921_rollout_does_not_change_other_boards() {
         r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_01",
         r"PCI\VEN_14C3&DEV_7961&SUBSYS_46821A3B&REV_00", r"PCI\VEN_14C3&DEV_0608",
         r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\TEST",
+        r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0FB105B&REV_01\TEST",
         r"PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC&REV_01\TEST"] {
         let profile = crate::card_catalog::match_active(id).unwrap();
         let supported = profile.capabilities.supports_concurrent_wifi;

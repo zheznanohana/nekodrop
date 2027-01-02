@@ -31,13 +31,14 @@ const AX201_SOF_HR_7A70_ID: &str = r"PCI\VEN_8086&DEV_7A70&SUBSYS_00748086";
 const E440_GF_SUBSYS_ID: &str = r"PCI\VEN_8086&DEV_E440&SUBSYS_00948086";
 /// Qualcomm WCN7850 boards allowed for automatic takeover, each with an exact BDF
 /// in linux-firmware's board-2.bin: `105B:E0F7` (MSI MS-7E59 / NCM865),
-/// `1EAC:8000` (ASUS TUF GAMING B650M-E, experimental), and
+/// `105B:E0FB` (experimental), `1EAC:8000` (ASUS TUF GAMING B650M-E, experimental), and
 /// `17AA:E0E6` (Lenovo ThinkPad T14s Gen 6 / NCM825, experimental). Other OEM boards stay on
 /// qcwlan until they have an exact BDF and qcwlan restore results.
-pub const WCN7850_VERIFIED_SUBSYS_IDS: [&str; 3] = [
+pub const WCN7850_VERIFIED_SUBSYS_IDS: [&str; 4] = [
     r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B",
     r"PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC",
     r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA",
+    r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0FB105B",
 ];
 /// 8086:A840 on these subsystems is an AX211 (GF radio), not a BE201 (Intel's netwtw6e.inf, #383).
 const AX211_BZ_SUBSYS_IDS: [&str; 4] = [
@@ -225,7 +226,7 @@ impl AdapterCapabilities {
         station_on_24ghz: true,
     };
     /// Qualcomm WCN7850 (FastConnect 7800, 17CB:1107): 2 MiB BAR0, on-demand 5 GHz VHT80 AWDL
-    /// by default so existing verified boards (E0F7105B, 80001EAC) keep on-demand behavior.
+    /// by default so existing verified boards (E0F7105B, E0FB105B, 80001EAC) keep on-demand behavior.
     pub const QCA_WCN7850: Self = Self {
         supports_concurrent_wifi: false,
         supports_fast_send: false,
@@ -433,7 +434,7 @@ fn is_rtl_composite_non_wlan_function(instance_id: &str) -> bool {
 
 // Other MT7921 revisions and the RZ608 keep the on-demand fallback (#72).
 const MT7921_CONCURRENT_ID: &str = r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_00";
-// Only E0E617AA has concurrent WCN7850 hardware evidence; E0F7105B and 80001EAC stay on demand.
+// Concurrent WCN7850 mode is opt-in on E0E617AA only.
 const WCN7850_CONCURRENT_ID: &str = r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA";
 
 /// Newly supported Concurrent boards must not inherit an old default as consent.
@@ -2106,6 +2107,37 @@ mod tests {
             assert!(match_active(other).is_none(), "{other} must stay on its own driver");
             assert!(manual_profile(other, "wcn7850").is_none(), "{other}");
             assert!(wcn7850_verified_subsys_id(other).is_none(), "{other}");
+        }
+    }
+
+    #[test]
+    fn qca_wcn7850_e0fb105b_is_on_demand_only_and_requires_an_exact_board() {
+        let board = r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0FB105B";
+        for id in [
+            board,
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0FB105B&REV_01\4&1",
+            r"pci\ven_17cb&dev_1107&subsys_e0fb105b\4&1",
+        ] {
+            let p = match_active(id).unwrap_or_else(|| panic!("{id} must be active"));
+            assert_eq!(p.chip, ChipKind::QcaWcn7850);
+            assert_eq!(effective_mode(NetMode::Concurrent, &p.capabilities), NetMode::OnDemand);
+            assert_eq!(wcn7850_verified_subsys_id(id), Some(board));
+            let manual = manual_profile(id, "wcn7850").expect("manual E0FB105B");
+            assert_eq!(manual.capabilities, AdapterCapabilities::QCA_WCN7850, "{id}");
+            assert!(concurrent_opt_in_key(id).is_none(), "{id}");
+            assert!(keep_ble_beacon_during_transfer(&p, id), "{id}");
+        }
+        for other in [
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0FA105B&REV_01\4&1",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_105BE0FB",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0FB105C",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0FB105B0",
+            r"PCI\VEN_17CB&DEV_1103&SUBSYS_E0FB105B",
+        ] {
+            assert!(match_active(other).is_none(), "{other} must stay on its own driver");
+            assert!(manual_profile(other, "wcn7850").is_none(), "{other}");
+            assert!(wcn7850_verified_subsys_id(other).is_none(), "{other}");
+            assert!(concurrent_opt_in_key(other).is_none(), "{other}");
         }
     }
 

@@ -36,7 +36,7 @@ $KnownUsbCatalogIds = @('A69C:88DE', '0DB0:991D', '2357:0150', '0BDA:C820', '0BD
 # and rust/crates/nekodrop-service/src/card_catalog.rs). Devices already bound
 # to nekodrop's proxy are always restored regardless of subsystem.
 $VerifiedSubsysCatalogIds = @{
-  '17CB:1107' = @('E0F7105B', '80001EAC', 'E0E617AA')
+  '17CB:1107' = @('E0F7105B', 'E0FB105B', '80001EAC', 'E0E617AA')
 }
 # Composite USB adapters whose Wi-Fi function is a specific interface (matching
 # driver/winusb/nekodrop_winusb.inf). Keeps Bluetooth / composite parent nodes
@@ -595,6 +595,21 @@ if ($SelfTest) {
   $wcn7850Id = 'PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\6&1'
   $pickedQca = Resolve-RestoreTargetDevice @((Dev $wcn7850Id 'qcwlan' 'oem28.inf' 'Qualcomm Technologies, Inc.')) @()
   if (-not $pickedQca -or $pickedQca.InstanceId -ne $wcn7850Id) { $fail += '17CB:1107 not selected for restore' }
+  $wcnE0fbId = 'PCI\VEN_17CB&DEV_1107&SUBSYS_E0FB105B&REV_01\6&1'
+  $wcnE0fbNative = Dev $wcnE0fbId 'qcwlan' 'oem61.inf' 'Qualcomm Technologies, Inc.' 'Qualcomm FastConnect 7800' 'OK'
+  $pickedE0fb = Resolve-RestoreTargetDevice @($wcnE0fbNative) @()
+  if (-not $pickedE0fb -or $pickedE0fb.InstanceId -ne $wcnE0fbId -or (Get-RestoreBindPlan $pickedE0fb).NeedsBind) {
+    $fail += 'E0FB105B on healthy qcwlan must be recognized without rebinding'
+  }
+  $wcnE0fbProxy = Dev $wcnE0fbId 'WUDFRd' 'oem42.inf' 'winairdrop project' 'Qualcomm WCN7850 proxy' 'OK'
+  $planE0fb = Get-RestoreBindPlan (Resolve-RestoreTargetDevice @($pickedQca, $wcnE0fbProxy) @('oem42.inf')) @('oem42.inf')
+  if (-not $planE0fb.NeedsBind -or $planE0fb.Mode -ne 'instance' -or $planE0fb.Target -ne $wcnE0fbId) {
+    $fail += 'E0FB105B proxy recovery must target its own instance only'
+  }
+  foreach ($sub in 'E0FA105B', 'E0FB105C', 'E0FB105B0') {
+    $sibling = Dev "PCI\VEN_17CB&DEV_1107&SUBSYS_$sub&REV_01\6&1" 'qcwlan' 'oem61.inf' 'Qualcomm Technologies, Inc.'
+    if ($null -ne (Resolve-RestoreTargetDevice @($sibling) @())) { $fail += "unlisted WCN7850 $sub selected for restore" }
+  }
   $wcn1EacId = 'PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC&REV_01\6&1'
   $picked1Eac = Resolve-RestoreTargetDevice @((Dev $wcn1EacId 'qcwlan' 'oem28.inf' 'Qualcomm Technologies, Inc.')) @()
   if (-not $picked1Eac -or $picked1Eac.InstanceId -ne $wcn1EacId) { $fail += '17CB:1107 board 80001EAC not selected for restore' }

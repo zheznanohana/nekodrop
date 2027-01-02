@@ -254,9 +254,10 @@ void test_wlfw_memory_plan_and_delayed_retry() {
   assert((r_pow2.segments[0].address & ((8u << 20) - 1u)) == 0u);
   assert(r_pow2.total_allocated_bytes == 7012352u + 65536u);
 
-  /* 1b. Board default policy: existing boards (E0F7105B, 80001EAC) keep Align64K;
+  /* 1b. Board default policy: on-demand boards (E0F7105B, E0FB105B, 80001EAC) keep Align64K;
    * new board E0E617AA uses AlignAuto (pow2 for >512 KiB, 64 KiB for <=512 KiB). */
   assert(qca::default_wlfw_align_for_board(0x105Bu, 0xE0F7u) == qca::AlignPolicy::Align64K);
+  assert(qca::default_wlfw_align_for_board(0x105Bu, 0xE0FBu) == qca::AlignPolicy::Align64K);
   assert(qca::default_wlfw_align_for_board(0x1EACu, 0x8000u) == qca::AlignPolicy::Align64K);
   assert(qca::default_wlfw_align_for_board(0x17AAu, 0xE0E6u) == qca::AlignPolicy::AlignAuto);
 
@@ -877,9 +878,10 @@ void test_stage3_e2e_simulation(const std::string &fw_dir) {
       qca::BoardEntry board_bdf{};
       assert(qca::select_bdf(fw.board2, b.subven, b.subdev, 2u, 255u, board_bdf));
       assert(!board_bdf.used_fallback && board_bdf.is_elf);
-      assert(board_bdf.matched_name.rfind(
-                 qca::format_board_name(b.subven, b.subdev, 2u, 255u), 0) == 0);
+      const auto name = qca::format_board_name(b.subven, b.subdev, 2u, 255u);
+      assert(board_bdf.matched_name == name || board_bdf.matched_name == name + ",variant=");
     }
+    assert(!qca::select_bdf(fw.board2, 0x105Bu, 0xE0FBu, 2u, 254u, bdf));
     pass("real WCN7850 firmware & board-2.bin lookup (exact BDF for every listed board)");
   } else {
     /* Minimal synthetic bundle when --fw-dir is omitted (valid QCA-ATH12K-BOARD
@@ -915,6 +917,8 @@ void test_stage3_e2e_simulation(const std::string &fw_dir) {
     fake_bdf[0] = 0x7Fu; fake_bdf[1] = 'E'; fake_bdf[2] = 'L'; fake_bdf[3] = 'F';
     append_ie(1u, "bus=pci", fake_regdb);
     append_ie(0u, qca::format_board_name(0x105Bu, 0xE0F7u, 2u, 255u), fake_bdf);
+    qca::BoardEntry missing{};
+    assert(!qca::select_bdf(fw.board2, 0x105Bu, 0xE0FBu, 2u, 255u, missing));
   }
 
   SimMappedHost dma;
@@ -956,6 +960,10 @@ void test_stage3_e2e_simulation(const std::string &fw_dir) {
   /* Verified-board guard, strict BDF (no silent generic fallback), and failed bring-up
    * on an unknown OEM board (e.g. 1028:1234) even when generic 17cb:1107/255 exists. */
   assert(qca::is_verified_board(0x105Bu, 0xE0F7u));
+  assert(qca::is_verified_board(0x105Bu, 0xE0FBu));
+  assert(!qca::is_verified_board(0x105Bu, 0xE0FAu));
+  assert(!qca::is_verified_board(0xE0FBu, 0x105Bu));
+  assert(!qca::is_verified_board(0x1EACu, 0xE0FBu));
   assert(!qca::is_verified_board(0x1028u, 0x1234u));
   assert(!qca::is_verified_board(0x17CBu, 0x1107u));
   assert(!qca::is_verified_board(0x0000u, 0x0000u));
@@ -970,6 +978,9 @@ void test_stage3_e2e_simulation(const std::string &fw_dir) {
   assert(!qca::is_verified_board(0x105Bu, 0xE0E6u));
   assert(qca::format_board_name(0x105Bu, 0xE0F7u, 2u, 255u) ==
          "bus=pci,vendor=17cb,device=1107,subsystem-vendor=105b,subsystem-device=e0f7,"
+         "qmi-chip-id=2,qmi-board-id=255");
+  assert(qca::format_board_name(0x105Bu, 0xE0FBu, 2u, 255u) ==
+         "bus=pci,vendor=17cb,device=1107,subsystem-vendor=105b,subsystem-device=e0fb,"
          "qmi-chip-id=2,qmi-board-id=255");
   assert(qca::format_board_name(0x1EACu, 0x8000u, 2u, 255u) ==
          "bus=pci,vendor=17cb,device=1107,subsystem-vendor=1eac,subsystem-device=8000,"

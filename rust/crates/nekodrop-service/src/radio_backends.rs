@@ -1903,9 +1903,10 @@ mod tests {
         assert_launch(&no_sta, "nekodrop-radio-qca.exe", &["44", "--width", "80"]);
         assert_eq!(no_sta.awdl_he80_override, Some(false));
 
-        // E0F7105B and 80001EAC keep on-demand behavior and strip --sta-config.
+        // E0F7105B, E0FB105B and 80001EAC keep on-demand behavior and strip --sta-config.
         for ondemand_id in [
             r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0FB105B&REV_01\4&1",
             r"PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC&REV_01\4&1",
         ] {
             let od = match_active(ondemand_id).expect("verified on-demand WCN7850 board");

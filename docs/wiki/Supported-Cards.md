@@ -64,6 +64,7 @@ TX / RX：竞速榜同时模式 AirDrop 累计均速各方向最高值，非峰�
 | Intel AC 9260 · Thunder Peak | 8086:2526 | 按需 | Bronze | 实验性按需，与 9560（A370）共用后端，使用官方 9260 固件。 [#777](https://github.com/zheznanohana/nekodrop/issues/777) |
 | Intel AC 8265 · 8000 family | 8086:24FD | 按需 🧪 | Bronze | 已接入 8000 系列 API 36 后端和固件；尚未在 8265 实机验证启动、双向传输或还卡。  |
 | Qualcomm WCN7850 · FastConnect 7800 | 17CB:1107 · E0F7105B | 按需 | Silver | 仅自动接管已验证的 E0F7105B（BDF：bus=pci,vendor=17cb,device=1107,subsystem-vendor=105b,subsystem-device=e0f7,qmi-chip-id=2,qmi-board-id=255）；单机双向实测（收 23.1 / 发 30.8 MiB/s）及 qcwlan 归还。 [#670](https://github.com/zheznanohana/nekodrop/issues/670) |
+| Qualcomm WCN7850 · FastConnect 7800 | 17CB:1107 · E0FB105B | 按需 | Silver | 单机实测（信道 149），与 MT7925 电脑及多部 iPhone 双向传输成功，已归还 qcwlan。另有一部 iPhone 传输失败。  |
 | Qualcomm WCN7850 · FastConnect 7800 | 17CB:1107 · 80001EAC | 按需 | Silver | 单机实测：iPhone 双向小文件（信道 44）及 qcwlan 归还；大文件与长时间运行待测。 [#743](https://github.com/zheznanohana/nekodrop/issues/743) |
 | Qualcomm WCN7850 · FastConnect 7800 | 17CB:1107 · E0E617AA | 同时 / 按需 🧪 | Silver | 单机实测（Lenovo ThinkPad T14s Gen 6 / NCM825）：按需模式 iPhone 双向传文件（信道 149，收 7.13 MB ~5.5 MiB/s、发 5.0 MiB 11.0 MiB/s）；并发模式实测 5 GHz 信道 36（80 MHz WPA2）与 AWDL 信道 149 同芯片跨信道并发（支持 VHT80 MCS9 与实验性 Wi-Fi 6 HE80 MCS11 LDPC、100% TX ACK、硬件 CCMP 加解密 0 错误、外网实测 13–16.9 Mbps，同时 iPhone 隔空投送 5.0 MiB 期间并发 Wi-Fi 0% 丢包）及 qcwlan 归还；大文件、信道 44 与休眠恢复待测。  |
 | Qualcomm WCN7850 · other boards | 17CB:1107 | 按需 | 适配中 | 未验证的 OEM 子系统不会自动接管（保持原厂 qcwlan，拒绝通用 BDF 回退）；需补充精确 BDF 与归还实测。 [#670](https://github.com/zheznanohana/nekodrop/issues/670) |

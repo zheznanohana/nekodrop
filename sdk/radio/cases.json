@@ -42,6 +42,23 @@
     "WCN7850 (FastConnect 7800)"
   ],
   [
+    "PCI\\VEN_17CB&DEV_1107&SUBSYS_E0FB105B&REV_01",
+    "listed",
+    "WCN7850 (FastConnect 7800)"
+  ],
+  [
+    "PCI\\VEN_17CB&DEV_1107&SUBSYS_E0FA105B&REV_01",
+    "unsupported-board"
+  ],
+  [
+    "PCI\\VEN_17CB&DEV_1107&SUBSYS_E0FB105C&REV_01",
+    "unsupported-board"
+  ],
+  [
+    "PCI\\VEN_17CB&DEV_1107&SUBSYS_E0FB105B0&REV_01",
+    "invalid"
+  ],
+  [
     "PCI\\VEN_17CB&DEV_1107&SUBSYS_80001EAC&REV_01",
     "listed",
     "WCN7850 (FastConnect 7800)"
