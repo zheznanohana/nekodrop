@@ -289,6 +289,7 @@ impl SupervisorInner {
     pub(super) fn disconnect(&mut self) {
         self.rt.resume_network = None;
         self.rt.user_off = true;
+        self.rt.standby = Standby::default();
         self.rt.manual = false;
         self.rt.auto_wifi_failures = 0;
         self.rt.net = None;

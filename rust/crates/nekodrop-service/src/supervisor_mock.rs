@@ -2227,6 +2227,143 @@ fn standby_rechecks_intent_native_driver_and_safety_gates() {
     }
 }
 
+#[test]
+fn standby_late_pair_uses_event_times_not_delivery_order() {
+    for (enter, exit, expected) in [(700, 0, true), (500, 0, false), (700, 600, false), (701, 0, false)] {
+        let (s, h, t) = standby_failure(MockHardwareBackend::new(ChipKind::Iwx).profile, false);
+        // The helper starts at t-700. Both records arrive after hand-back.
+        s.standby_changed(true, t - sec(enter));
+        s.standby_changed(false, t - sec(exit));
+        s.tick(t + sec(45));
+        assert_eq!(h.state().proxy, expected, "enter={enter}, exit={exit}");
+    }
+}
+
+#[test]
+fn standby_lost_exit_and_new_entry_never_reuse_an_old_failure() {
+    for case in ["new-cycle", "subscription-loss", "expired", "unpaired-scm"] {
+        let (s, h, t) = standby_failure(MockHardwareBackend::new(ChipKind::Iwx).profile, true);
+        match case {
+            "new-cycle" => s.standby_changed(true, t + sec(3600)),
+            "subscription-loss" => s.cancel_standby(),
+            "expired" => {
+                s.standby_changed(false, t + sec(48 * 3600));
+                s.tick(t + sec(48 * 3600 + 45));
+                assert!(!h.state().proxy);
+                continue;
+            }
+            "unpaired-scm" => {
+                s.scm_resumed(t);
+                s.woke(t);
+                s.tick(t + sec(45));
+                assert!(!h.state().proxy);
+                continue;
+            }
+            _ => unreachable!(),
+        }
+        s.standby_changed(false, t + sec(3700));
+        s.tick(t + sec(3745));
+        assert!(!h.state().proxy, "{case}");
+    }
+}
+
+#[test]
+fn standby_scm_resume_requires_its_own_matching_suspend() {
+    let (s, h, t) = standby_failure(MockHardwareBackend::new(ChipKind::Iwx).profile, false);
+    s.lock().rt.standby.enter(t - sec(700), PowerSource::Scm);
+    s.standby_changed(false, t - sec(1));
+    s.scm_resumed(t);
+    s.woke(t);
+    s.tick(t + sec(44));
+    assert!(!h.state().proxy);
+    s.tick(t + sec(45));
+    assert!(h.state().proxy);
+}
+
+#[test]
+fn standby_permanent_gates_do_not_get_a_later_probe() {
+    for case in ["replacement", "code10", "manual-disconnect"] {
+        let (s, h, t) = standby_failure(MockHardwareBackend::new(ChipKind::Iwx).profile, true);
+        s.standby_changed(false, t);
+        let id = h.state().instance_id.clone();
+        if case == "replacement" {
+            h.state().instance_id = Some("replacement".into());
+        } else if case == "code10" {
+            h.state().code10 = 1;
+        } else {
+            h.state().no_card = true;
+        }
+        s.tick(t + sec(45));
+        if case == "manual-disconnect" {
+            s.lock().disconnect();
+        }
+        h.state().no_card = false;
+        h.state().instance_id = id;
+        h.state().code10 = 0;
+        s.tick(t + sec(55));
+        s.tick(t + sec(75));
+        assert!(!h.state().proxy, "{case}");
+    }
+}
+
+#[test]
+fn standby_waits_for_native_enumeration_without_more_takeovers() {
+    for ready in [46, 56, 76] {
+        let (s, h, t) = standby_failure(MockHardwareBackend::new(ChipKind::Iwx).profile, true);
+        s.standby_changed(false, t);
+        h.state().ops.clear();
+        for n in 44..=90 {
+            h.state().no_card = n < ready;
+            s.tick(t + sec(n));
+            if h.state().proxy {
+                assert_eq!(n, if ready == 46 { 55 } else { 75 });
+                break;
+            }
+        }
+        let m = h.state();
+        assert_eq!(m.ops.iter().filter(|op| *op == "radio").count(), usize::from(ready < 76));
+        if ready == 76 {
+            assert_eq!(m.ops.iter().filter(|op| *op == "find").count(), 3);
+        }
+    }
+}
+
+#[test]
+fn standby_only_follows_a_backoff_that_began_before_wake() {
+    for (wake_during_backoff, after, expected) in [(true, 1, true), (true, 121, false), (false, 1, false)] {
+        let (s, h, mut t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+        boot(&s, &h, t);
+        s.standby_changed(true, t);
+        if !wake_during_backoff {
+            s.standby_changed(false, t);
+        }
+        for delay in [5, 10, 20, 30, 30] {
+            h.state().radio_exited = true;
+            t += sec(1);
+            s.tick(t);
+            if wake_during_backoff && s.lock().rt.retries == 4 {
+                s.scm_resumed(t + sec(1));
+                s.woke(t + sec(1));
+                s.standby_changed(false, t + sec(2));
+                s.tick(t + sec(2));
+                assert_eq!(s.lock().rt.retries, 4);
+            }
+            t += sec(delay);
+            s.tick(t);
+            h.line("ready on channel 6");
+            s.tick(t);
+        }
+        h.state().radio_exited = true;
+        t += sec(after);
+        s.tick(t);
+        assert!(s.lock().rt.vendor_returned);
+        s.tick(t + sec(44));
+        assert!(!h.state().proxy);
+        s.tick(t + sec(45));
+        assert_eq!(h.state().proxy, expected);
+    }
+}
+
 #[cfg_attr(test, test)]
 fn sleep_and_wake() {
     let cfg = |off_bus| ServiceConfig {

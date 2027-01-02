@@ -346,12 +346,16 @@ async fn run_service_loop(
         let driver = sup.clone();
         let mut stop = stop_rx.clone();
         let worker = tokio::task::spawn_blocking(move || {
-            let standby = standby::Monitor::new().map_err(|e| {
+            let mut standby = standby::Monitor::new().map_err(|e| {
                 tracing::warn!("Modern Standby events unavailable: {e}");
             }).ok();
             while !finish.load(std::sync::atomic::Ordering::Acquire) && !*stop.borrow_and_update() {
-                if let Some(entering) = standby.as_ref().and_then(standby::Monitor::take) {
-                    driver.standby_changed(entering, std::time::Instant::now());
+                if let Some(monitor) = standby.as_mut() {
+                    if let Err(e) = monitor.drain(|entering, at| driver.standby_changed(entering, at)) {
+                        tracing::warn!("Lost Modern Standby events, cancelling pending recovery: {e}");
+                        driver.cancel_standby();
+                        standby = None;
+                    }
                 }
                 driver.tick(std::time::Instant::now());
                 let rest = std::time::Instant::now();
@@ -361,7 +365,7 @@ async fn run_service_loop(
                 }
                 if wake.has_changed().unwrap_or(false) {
                     if let Some(at) = *wake.borrow_and_update() {
-                        driver.standby_changed(false, at);
+                        driver.scm_resumed(at);
                         driver.woke(at)
                     }
                 }

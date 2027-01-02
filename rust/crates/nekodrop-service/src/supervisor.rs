@@ -185,13 +185,27 @@ struct AirLease {
     connecting: bool,
 }
 
-#[derive(Default, PartialEq)]
-enum Standby {
-    #[default]
-    Idle,
-    Watching,
-    Exhausted,
-    CheckAt(Instant),
+#[derive(Clone, Copy, PartialEq)]
+enum PowerSource {
+    KernelPower,
+    Scm,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct RadioExit {
+    started: Instant,
+    exited: Instant,
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+struct Standby {
+    // Keep a radio failure independently of event delivery. The worker can
+    // receive both ends of a sleep interval after it returned the adapter.
+    entered: Option<(Instant, PowerSource)>,
+    first_exit: Option<RadioExit>,
+    exhausted: Option<Instant>,
+    resumed: Option<Instant>,
+    check: usize,
 }
 
 struct SupervisorRuntime {
@@ -326,7 +340,7 @@ impl SupervisorRuntime {
             retry_at: None,
             dma_until: None,
             woke: None,
-            standby: Standby::Idle,
+            standby: Standby::default(),
             last_standby_retry: None,
             unclean: false,
             quick: None,
@@ -435,7 +449,7 @@ impl SupervisorInner {
     }
     fn card(&mut self, c: &CardInfo) -> bool {
         if !self.active_instance_id.eq_ignore_ascii_case(&c.instance_id) {
-            self.rt.standby = Standby::Idle;
+            self.rt.standby = Standby::default();
         }
         self.active_profile = Some(c.profile.clone());
         self.active_instance_id = c.instance_id.clone();
@@ -444,7 +458,7 @@ impl SupervisorInner {
         self.config.apply_card_mode_default(&c.instance_id)
     }
     fn clear_card(&mut self) {
-        self.rt.standby = Standby::Idle;
+        self.rt.standby = Standby::default();
         self.active_profile = None;
         self.active_instance_id.clear();
         self.caps = AdapterCapabilities::INTEL_DEFAULT;
@@ -477,7 +491,7 @@ impl SupervisorInner {
         self.rt.ipv6_retry_at = None;
         self.rt.ipv6_in_flight = false;
         if self.rt.stopping {
-            self.rt.standby = Standby::Idle;
+            self.rt.standby = Standby::default();
             self.rt.probing = None;
             self.rt.ipv6_retries = 0;
             self.rt.ipv6_detail = false;
@@ -572,7 +586,7 @@ impl SupervisorInner {
             return;
         }
         self.rt.hold = false;
-        self.rt.standby = Standby::Idle;
+        self.rt.standby = Standby::default();
         self.rt.retries = 0;
         self.rt.dma_until = None;
         self.queue(Work::Launch(self.channel()))
@@ -601,6 +615,7 @@ impl SupervisorInner {
         let consent_changed = self.config.record_mode_choice(&self.active_instance_id, m);
         if !consent_changed && self.mode_selection_noop(m) { return false; }
         self.config.mode = m;
+        self.rt.standby = Standby::default();
         if m != NetMode::Concurrent {
             self.rt.resume_network = None;
         }
@@ -914,7 +929,7 @@ impl Supervisor {
     /// Complete the radio's DMA shutdown while the PCI device is still in D0.
     /// Driver binding is deferred until resume, outside the suspend callback.
     pub fn suspend(&self) {
-        self.standby_changed(true, Instant::now());
+        self.lock().rt.standby.enter(Instant::now(), PowerSource::Scm);
         let deadline = Instant::now() + SUSPEND_BUDGET;
         let (traits, generation, epoch) = {
             let mut s = self.lock();

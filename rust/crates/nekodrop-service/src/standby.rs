@@ -1,74 +1,153 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! S0 can keep the service running without SCM suspend/resume or a long tick gap.
-//! Observe future Kernel-Power transitions only. Never restart a healthy radio
-//! just because a Modern Standby session ended.
-use std::sync::atomic::{AtomicU8, Ordering};
+//! One pull subscription keeps 506/507 in Windows' event queue while the
+//! worker is busy. Only the worker touches the handles or the supervisor.
+use std::io;
+use std::ptr::null;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows_sys::core::{w, PCWSTR};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_NO_MORE_ITEMS, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::System::EventLog::*;
+use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-const ENTER: u8 = 1;
-const EXIT: u8 = 2;
-// One service worker per process. A late callback never touches a freed worker.
-static CHANGE: AtomicU8 = AtomicU8::new(0);
+const FILTER: PCWSTR = w!("*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and (EventID=506 or EventID=507)]]");
 
-unsafe extern "system" fn notify(
-    action: EVT_SUBSCRIBE_NOTIFY_ACTION,
-    context: *const std::ffi::c_void,
-    _: EVT_HANDLE,
-) -> u32 {
-    if action == EvtSubscribeActionDeliver {
-        CHANGE.store(context as u8, Ordering::Relaxed);
-    }
-    0
-}
+struct Event(EVT_HANDLE);
+struct Signal(HANDLE);
 
-struct Subscription(EVT_HANDLE);
-
-impl Subscription {
-    fn open(query: PCWSTR, change: u8) -> std::io::Result<Self> {
-        // The context is an integer tag, never dereferenced. Windows owns
-        // the delivered event handle for the duration of the callback.
-        let handle = unsafe {
-            EvtSubscribe(
-                0, std::ptr::null_mut(), w!("System"), query, 0,
-                change as *const _, Some(notify), EvtSubscribeToFutureEvents,
-            )
-        };
-        if handle == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(Self(handle))
-    }
-}
-
-impl Drop for Subscription {
+impl Drop for Event {
     fn drop(&mut self) {
         unsafe { EvtClose(self.0); }
     }
 }
 
-pub(super) struct Monitor(Subscription, Subscription);
+impl Drop for Signal {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0); }
+    }
+}
 
-impl Monitor {
-    pub fn new() -> std::io::Result<Self> {
-        CHANGE.store(0, Ordering::Relaxed);
-        Ok(Self(
-            Subscription::open(w!("*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=506]]"), ENTER)?,
-            Subscription::open(w!("*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=507]]"), EXIT)?,
-        ))
+impl Event {
+    fn new(handle: EVT_HANDLE) -> io::Result<Self> {
+        if handle == 0 { Err(io::Error::last_os_error()) } else { Ok(Self(handle)) }
     }
 
-    pub fn take(&self) -> Option<bool> {
-        match CHANGE.swap(0, Ordering::Relaxed) {
-            ENTER => Some(true),
-            EXIT => Some(false),
-            _ => None,
+    fn next(&self) -> io::Result<Option<Event>> {
+        let (mut event, mut count) = (0, 0);
+        if unsafe { EvtNext(self.0, 1, &mut event, 25, 0, &mut count) } == 0 {
+            let e = io::Error::last_os_error();
+            return match e.raw_os_error().map(|code| code as u32) {
+                Some(ERROR_NO_MORE_ITEMS) => Ok(None),
+                _ => Err(e),
+            };
         }
+        Self::new(event).map(Some)
+    }
+
+    fn read(&self, context: &Event) -> io::Result<(u64, bool, Instant)> {
+        // System properties only. Fail closed on oversized or malformed events.
+        let mut values: [EVT_VARIANT; 256] = unsafe { std::mem::zeroed() };
+        let (mut used, mut count) = (0, 0);
+        if unsafe {
+            EvtRender(context.0, self.0, EvtRenderEventValues,
+                std::mem::size_of_val(&values) as u32, values.as_mut_ptr().cast(),
+                &mut used, &mut count)
+        } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let id = values[EvtSystemEventID as usize];
+        let record = values[EvtSystemEventRecordId as usize];
+        let time = values[EvtSystemTimeCreated as usize];
+        if count <= EvtSystemEventRecordId as u32 || id.Type != EvtVarTypeUInt16 as u32
+            || record.Type != EvtVarTypeUInt64 as u32 || time.Type != EvtVarTypeFileTime as u32
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        // Read only the union fields whose types were verified above.
+        let (id, record, ticks) = unsafe {
+            (id.Anonymous.UInt16Val, record.Anonymous.UInt64Val, time.Anonymous.FileTimeVal)
+        };
+        if !matches!(id, 506 | 507) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let unix = ticks.checked_sub(116_444_736_000_000_000).ok_or(io::ErrorKind::InvalidData)?;
+        let created = UNIX_EPOCH + Duration::from_secs(unix / 10_000_000)
+            + Duration::from_nanos(unix % 10_000_000 * 100);
+        let now = Instant::now();
+        let age = SystemTime::now().duration_since(created).map_err(|_| io::ErrorKind::InvalidData)?;
+        let at = now.checked_sub(age).ok_or(io::ErrorKind::InvalidData)?;
+        Ok((record, id == 506, at))
+    }
+}
+
+pub(super) struct Monitor {
+    // Drop subscription before closing its signal.
+    subscription: Event,
+    signal: Signal,
+    context: Event,
+    last_record: u64,
+}
+
+impl Monitor {
+    pub fn new() -> io::Result<Self> {
+        Self::subscribe(EvtSubscribeToFutureEvents)
+    }
+
+    fn subscribe(origin: u32) -> io::Result<Self> {
+        // Start signaled to drain the initial result set. Auto-reset before
+        // draining so a concurrent arrival signals the next pass as well.
+        let signal = unsafe { CreateEventW(null(), 0, 1, null()) };
+        if signal.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let signal = Signal(signal);
+        let context = Event::new(unsafe { EvtCreateRenderContext(0, null(), EvtRenderContextSystem) })?;
+        let subscription = Event::new(unsafe {
+            EvtSubscribe(0, signal.0, w!("System"), FILTER, 0, null(), None,
+                origin | EvtSubscribeStrict)
+        })?;
+        Ok(Self { subscription, signal, context, last_record: 0 })
+    }
+
+    pub fn drain(&mut self, deliver: impl FnMut(bool, Instant)) -> io::Result<()> {
+        self.drain_batch(64, deliver)
+    }
+
+    fn drain_batch(&mut self, limit: usize, mut deliver: impl FnMut(bool, Instant)) -> io::Result<()> {
+        match unsafe { WaitForSingleObject(self.signal.0, 0) } {
+            WAIT_TIMEOUT => return Ok(()),
+            WAIT_OBJECT_0 => {}
+            _ => return Err(io::Error::last_os_error()),
+        }
+        // Bound work on a corrupt or flooded log. The caller invalidates the
+        // whole pending cycle on any error before it can tick the radio.
+        for _ in 0..limit {
+            let Some(event) = self.subscription.next()? else { return Ok(()) };
+            let (record, entering, at) = event.read(&self.context)?;
+            if record < self.last_record {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            if record != self.last_record {
+                self.last_record = record;
+                deliver(entering, at);
+            }
+        }
+        Err(io::ErrorKind::InvalidData.into())
     }
 }
 
 #[test]
-#[ignore = "requires access to the Windows System event log"]
-fn standby_subscriptions_open_and_close() {
-    drop(Monitor::new().unwrap());
+#[ignore = "requires System log access and a recorded Modern Standby cycle"]
+fn standby_reads_recorded_power_events_in_order() {
+    // Exercise both the live subscription and historical replay without
+    // delivering any of these events to the actual radio.
+    Monitor::new().unwrap().drain(|_, _| {}).unwrap();
+    let mut monitor = Monitor::subscribe(EvtSubscribeStartAtOldestRecord).unwrap();
+    let mut events = Vec::new();
+    monitor.drain_batch(8192, |enter, at| events.push((enter, at))).unwrap();
+    assert!(events.windows(2).any(|w| w[0].0 && !w[1].0 && w[0].1 <= w[1].1));
+    let count = events.len();
+    monitor.drain(|enter, at| events.push((enter, at))).unwrap();
+    assert_eq!(events.len(), count);
 }
