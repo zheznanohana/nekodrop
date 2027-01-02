@@ -187,7 +187,7 @@ impl DropCallback for Target {
             post(self.0, self.emit_drop(data.items, pt));
             return DROPEFFECT_COPY;
         }
-        if data.items.is_empty() {
+        if data.items.is_empty() || data.too_many_virtual {
             return DROPEFFECT_NONE;
         }
         let target_ids = self.hit_targets(pt);
@@ -1197,6 +1197,13 @@ fn run(
                                     feedback = Feedback::Idle;
                                     released = None;
                                     outside_click = OutsideClick::default();
+                                    if !any_drag_button_down()
+                                        && panel
+                                            .as_ref()
+                                            .is_some_and(|p| matches!(p.kind, Panel::Pill | Panel::Expand))
+                                    {
+                                        hide = true;
+                                    }
                                 }
                             }
                             settings = new;

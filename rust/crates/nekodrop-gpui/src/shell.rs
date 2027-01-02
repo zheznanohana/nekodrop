@@ -569,7 +569,7 @@ fn hex_digit(c: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod transfer_tests {
-    use super::{Settings, Snapshot, json, snapshot};
+    use super::{Settings, Snapshot, json, loose_drop_opens_send, snapshot};
     use nekodrop_win_shell::tray::{TrayReceiveState::*, tray_receive_status};
     #[test]
     fn settings_do_not_hold_the_radio_but_returning_to_radar_does() {
