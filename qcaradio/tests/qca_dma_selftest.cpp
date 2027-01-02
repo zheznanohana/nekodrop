@@ -31,6 +31,7 @@ struct Model {
   unsigned large_calls = 0, small_calls = 0;
   bool no_large = false, recycle = false, stale = false, low_base_only = false;
   bool fail_map = false, partial_release = false, pressure = false;
+  bool recycle_base_only = false, fail_recycled_release = false;
   std::vector<unsigned char> owned;
 } m;
 
@@ -68,6 +69,11 @@ BOOL WINAPI large(HANDLE, PULONG_PTR count, PULONG_PTR out, PMEM_EXTENDED_PARAME
 BOOL base_pages(HANDLE, PULONG_PTR count, PULONG_PTR out) {
   ++m.small_calls;
   if (m.low_base_only && m.small_calls == 1) m.high_prefix = m.acquired;
+  if (m.recycle_base_only && m.small_calls == 1) {
+    m.recycle = true;
+    m.high_prefix = 256u * MiB / page;
+  }
+  if (m.fail_recycled_release && m.held) m.partial_release = true;
   return provide(*count, out, 1u);
 }
 BOOL release(HANDLE, PULONG_PTR count, PULONG_PTR pfns) {
@@ -122,7 +128,7 @@ int main() {
   using namespace fake;
   using namespace qca;
   std::string error;
-  for (unsigned scenario = 0; scenario < 12; ++scenario) {
+  for (unsigned scenario = 0; scenario < 15; ++scenario) {
     m = {};
     bool expected = false;
     switch (scenario) {
@@ -147,10 +153,22 @@ int main() {
       expected = true;
       break;
     case 11: m.no_large = true; m.high_prefix = GiB / page; m.partial_release = true; break;
+    case 12: // Low base pages sit behind one recycled batch of high pages.
+    case 13: // Only one fallback window remains after an all-high large sweep.
+    case 14: // Final release fails while disjoint low pages are also held.
+      m.no_large = scenario != 13;
+      m.high_prefix = 4ull * GiB / page;
+      if (scenario == 13) m.available = 3ull * GiB;
+      m.recycle_base_only = true;
+      m.fail_recycled_release = scenario == 14;
+      expected = scenario != 14;
+      break;
     }
     AlignedDmaPool pool;
     const bool ok = pool.init(131072u, 4096u, kDma32Limit, error);
     const auto &scan = pool.scan();
+    if (ok != expected) std::fprintf(stderr, "DMA case %u: unexpected result %d: %s\n",
+                                     scenario, ok, error.c_str());
     assert(ok == expected && scan.acquired == m.acquired && scan.held_pages() == m.held);
     assert(scan.peak_pages == m.peak && scan.acquired * page <= scan.budget_bytes);
     if (scenario == 0 || scenario == 1) {
@@ -163,10 +181,19 @@ int main() {
     if (scenario == 5) assert(m.large_calls == 1 && !m.small_calls);
     if (scenario == 6) assert(scan.acquired * page == scan.budget_bytes);
     if (scenario == 10) assert(m.small_calls && m.held == 512u * MiB / page);
-    if (scenario == 8 || scenario == 11) {
+    if (scenario == 12 || scenario == 13) {
+      assert(!pool.stats().backed_by_large_pages && m.held == 256u * MiB / page);
+      assert(m.peak == 512u * MiB / page);
+      if (scenario == 12) assert(scan.recycled_small);
+      if (scenario == 13) assert(m.small_calls == 2u);
+    }
+    const bool partial = scenario == 8 || scenario == 11 || scenario == 14;
+    if (partial) {
       // The API reported a count but did not identify the released pages.
       const size_t held = m.held;
-      assert(pool.release_failed() && held && m.small_calls == (scenario == 8 ? 0u : 1u));
+      assert(pool.release_failed() && held);
+      if (scenario == 14) assert(held == 128u * MiB / page);
+      else assert(m.small_calls == (scenario == 8 ? 0u : 1u));
       assert(!pool.init(131072u, 4096u, kDma32Limit, error) && m.held == held);
     }
     if (scenario == 9) {
@@ -174,9 +201,9 @@ int main() {
       assert(held && pool.trim_unused() == held && !m.held && !pool.trim_unused());
     }
     pool.reset();
-    assert(scan.held_pages() == m.held && (scenario == 8 || scenario == 11 || !m.held));
+    assert(scan.held_pages() == m.held && (partial || !m.held));
     assert(std::count(m.owned.begin(), m.owned.end(), 1) == static_cast<ptrdiff_t>(m.held));
     std::printf("DMA case %u: peak=%zu MiB, remaining=%zu pages\n", scenario, m.peak * page / MiB, m.held);
   }
-  std::puts("qcaradio DMA self-test: 12 scenarios passed");
+  std::puts("qcaradio DMA self-test: 15 scenarios passed");
 }

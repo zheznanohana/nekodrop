@@ -397,6 +397,15 @@ bool AlignedDmaPool::init(size_t max_pages, size_t min_pages, uint64_t below, st
   std::vector<ULONG_PTR> low, rejected, batch(kMaxBatch);
   low.reserve(target);
   RecycledBatch recycle;
+  auto discard = [&]() {
+    if (!free_4k_pfns(rejected.data(), rejected.size(), _scan)) {
+      // Release only the disjoint low list if the rejected batch is ambiguous.
+      free_4k_pfns(low.data(), low.size(), _scan);
+      return release_error();
+    }
+    rejected.clear();
+    return true;
+  };
   size_t ask = kMaxBatch;
   for (size_t pass = 0; pass < kMaxScanCalls && low.size() < target; ++pass) {
     const size_t room = remaining_bytes(_scan, DmaScanStats::kBasePageWindowBytes) / kPageBytes;
@@ -411,21 +420,20 @@ bool AlignedDmaPool::init(size_t max_pages, size_t min_pages, uint64_t below, st
     ++_scan.small_batches;
     _scan.record_acquisition(got);
     const size_t before = low.size();
-    rejected.clear();
     for (ULONG_PTR j = 0; j < got; ++j) {
       if (batch[j] && batch[j] < limit_pfn && low.size() < target) low.push_back(batch[j]);
       else rejected.push_back(batch[j]);
     }
-    const bool repeated = recycle.repeated(rejected, low.size() != before);
-    if (!free_4k_pfns(rejected.data(), rejected.size(), _scan)) {
-      free_4k_pfns(low.data(), low.size(), _scan); // disjoint from rejected
-      return release_error();
-    }
-    if (repeated) {
-      _scan.recycled_small = true;
-      break;
-    }
+    // A LIFO allocator can keep handing back the same high PFNs. Keep
+    // rejects once repetition is confirmed, or if all remaining work fits
+    // in the window and there is no budget for a separate detection pass.
+    const size_t work_left = _scan.budget_bytes / kPageBytes - _scan.acquired;
+    const size_t room_left = kBasePageLimit - _scan.held_pages();
+    if (_scan.recycled_small || work_left <= room_left) continue;
+    _scan.recycled_small = recycle.repeated(rejected, low.size() != before);
+    if (!_scan.recycled_small && !discard()) return false;
   }
+  if (!discard()) return false;
 
   if (low.size() < min_pages) {
     char diag[192];
